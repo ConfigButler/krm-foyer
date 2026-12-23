@@ -209,7 +209,8 @@ bug in a single binary. So krm-foyer:
   Kubernetes clients never send these, because resource names cannot contain them.
   Rejecting removes the question of which normalization is right.
 - **builds the upstream URL from the path it checked,** never from the incoming request's
-  raw form. A fuzz test asserts that the path forwarded is byte-for-byte the path checked.
+  raw form. A fuzz test asserts that the path forwarded is byte-for-byte the path checked,
+  after the API server's own path when its URL has one.
 
 Two routing details still matter, for availability:
 

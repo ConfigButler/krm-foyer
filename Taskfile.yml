@@ -40,6 +40,8 @@ tasks:
       # the line above already runs. -fuzz takes one package and one target at a time.
       - go test -run '^$' -fuzz '^FuzzCheckPath$' -fuzztime 10s ./internal/proxy/
       - go test -run '^$' -fuzz '^FuzzCheckResponse$' -fuzztime 10s ./internal/proxy/
+      - go test -run '^$' -fuzz '^FuzzStaysUnderTheServersPath$' -fuzztime 10s ./internal/proxy/
+      - go test -run '^$' -fuzz '^FuzzServerURL$' -fuzztime 10s ./internal/upstream/
       - go test -run '^$' -fuzz '^FuzzCheckMutation$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzForgedCookie$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzLocalPath$' -fuzztime 10s ./internal/auth/
@@ -128,6 +130,7 @@ tasks:
       # The schema and the rendered arguments are tested in cmd/krm-foyer/chart_test.go.
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-brief-values.yaml
+      - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-path-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-room-values.yaml
 
   fmt:

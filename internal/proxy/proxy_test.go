@@ -843,7 +843,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{"http://api.example", "https://", "https://api.example/prefix",
+	for _, raw := range []string{"http://api.example", "https://", "https://api.example/prefix/", "https://api.example/a/../b",
 		"https://api.example?x=1", "https://u:p@api.example"} {
 		u, _ := url.Parse(raw)
 		if _, err := New(Config{Server: u, Gate: g}); err == nil {

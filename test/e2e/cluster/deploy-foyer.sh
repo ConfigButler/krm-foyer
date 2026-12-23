@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Deploys krm-foyer into the e2e fixture that start-cluster.sh brought up, with the chart
-# (charts/krm-foyer), as two releases: krm-foyer (foyer-values.yaml) and krm-foyer-brief
-# (foyer-brief-values.yaml on top). Safe to rerun: a Deployment rolls only when the
-# image, the chart, the certificate or a secret changed.
+# (charts/krm-foyer), as three releases: krm-foyer (foyer-values.yaml), krm-foyer-brief
+# (foyer-brief-values.yaml on top) and krm-foyer-path (foyer-path-values.yaml on top).
+# Safe to rerun: a Deployment rolls only when the image, the chart, the certificate or a
+# secret changed.
 #
 # IMAGE is the image to deploy, as `task image` built it. It is imported into the
 # cluster with `k3d image import` under a tag derived from its ID, so a rebuilt image is
@@ -25,6 +26,8 @@ NODE_PORT=30443
 BRIEF_NODE_PORT=30444
 # docs/ingress.md's nginx recipe in front of the main krm-foyer (front-door.sh).
 NGINX_NODE_PORT=30445
+# A third krm-foyer, whose API server is at a path (foyer-path-values.yaml).
+PATH_NODE_PORT=30446
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -88,7 +91,7 @@ apply create secret generic krm-foyer-oidc --from-literal=client-secret=krm-foye
 apply create configmap krm-foyer-issuer-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
 # Session keys, one per release, made once and never replaced: a redeploy keeps every
 # session, as an upgrade must.
-for keys in krm-foyer-session-keys krm-foyer-brief-session-keys; do
+for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-session-keys; do
   if ! kubectl -n krm-foyer get secret "$keys" >/dev/null 2>&1; then
     kubectl -n krm-foyer create secret generic "$keys" \
       --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)" >/dev/null
@@ -112,9 +115,12 @@ install() {
     exit 1
   fi
 }
-# The brief release uses the main release's service accounts, so it goes second.
+# The other releases use the main release's service accounts, so it goes first.
 install krm-foyer foyer-values.yaml
 install krm-foyer-brief foyer-values.yaml foyer-brief-values.yaml
+echo "== the API server at a path, and krm-foyer in front of it there"
+"$here/api-path.sh"
+install krm-foyer-path foyer-values.yaml foyer-path-values.yaml
 
 server_ip="${API_SERVER#https://}"
 server_ip="${server_ip%:*}"
@@ -123,6 +129,7 @@ FOYER_URL=$FOYER_URL
 FOYER_ADDR=$server_ip:$NODE_PORT
 FOYER_BRIEF_ADDR=$server_ip:$BRIEF_NODE_PORT
 FOYER_NGINX_ADDR=$server_ip:$NGINX_NODE_PORT
+FOYER_PATH_ADDR=$server_ip:$PATH_NODE_PORT
 FOYER_NAMESPACE=krm-foyer
 FOYER_IMAGE=$tag
 FOYER_SERVICE_ACCOUNT=system:serviceaccount:krm-foyer:krm-foyer

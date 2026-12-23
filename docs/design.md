@@ -33,6 +33,14 @@ boundary, since it can act as the signed-in user; see
 The initial design uses one configured cluster per deployment and a configurable OIDC
 provider. No particular identity provider or frontend framework is required.
 
+The cluster is an https URL, and may have a path, for an API server that shares its host
+with others: with `https://api.example.com/clusters/team-a`, the browser's `/k8s/api/v1/…`
+is asked at `/clusters/team-a/api/v1/…`, and so is everything krm-foyer asks itself:
+streams, shared watches, reviews and who the user is. The path is configuration, never the
+browser's to choose or leave ([path hygiene](#access)). It is not an access rule: what a
+user may do at the host's other paths is decided there. Whatever serves the path receives
+every user's token, so it must be as trusted as the API server.
+
 krm-foyer terminates TLS itself from a mounted certificate, or
 sits behind an ingress that terminates TLS. Certificates are currently read at startup;
 reload on rotation is a planned requirement. Both network models are supported, but
@@ -268,8 +276,11 @@ What krm-foyer still does on every request, none of it an access decision:
   of characters that need none (letters, digits, `-`, `.`, `_`, `~`), lower-case or
   malformed percent-encoding, and raw characters RFC 3986 does not allow in a path
   segment. The path forwarded is byte-for-byte the path received, minus the `/k8s`
-  prefix. Real Kubernetes clients never send such paths, and a scope layer added later
-  can rely on there being one parse.
+  prefix, after the API server's own path when it has one. Real Kubernetes clients never
+  send such paths, and a scope layer added later can rely on there being one parse. The
+  configured path is held to more: no percent-encoding, and no trailing slash, since
+  client-go would write those differently from the proxy. krm-foyer does not start with
+  one it refuses.
 - **Request headers are allowlisted.** `Accept`, `Content-Type`, `User-Agent` and
   [`Audit-ID`](#audit-id) go to the API server, with the user's token as the only
   `Authorization`. Everything else the browser sends is dropped: its own

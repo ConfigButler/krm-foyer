@@ -224,6 +224,12 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 			t.Fatalf("shared %+v", cfg.login.shared)
 		}
 	})
+	t.Run("e2e fixture with the API server at a path", func(t *testing.T) {
+		cfg := parseRendered(t, render(t, []string{e2e + "foyer-values.yaml", e2e + "foyer-path-values.yaml"}))
+		if got := cfg.login.kubernetes.Server.String(); got != "https://api-path.fixture.svc/clusters/e2e" {
+			t.Fatalf("API server %q", got)
+		}
+	})
 	t.Run("e2e Room Pass fixture", func(t *testing.T) {
 		cfg := parseRendered(t, render(t, []string{e2e + "foyer-room-values.yaml"}))
 		l := cfg.login.auth

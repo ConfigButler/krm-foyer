@@ -68,6 +68,9 @@ type fixture struct {
 	// nginxTransport reaches krm-foyer's name through docs/ingress.md's nginx recipe
 	// (nginx-door.conf), in front of the main krm-foyer.
 	nginxTransport http.RoundTripper
+	// pathTransport reaches the krm-foyer whose API server is at a path
+	// (foyer-path-values.yaml), instead of the main one.
+	pathTransport http.RoundTripper
 	// rehearsalUsers is how many rehearsal users Dex has: rehearsal-001@example.com
 	// and on, with alice's password (start-cluster.sh).
 	rehearsalUsers int
@@ -142,6 +145,7 @@ func loadFixture() *fixture {
 	// that it never appears.
 	Expect(env["FOYER_SHARED_ACCOUNT"]).NotTo(BeEmpty(), "FOYER_SHARED_ACCOUNT in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	Expect(env["FOYER_PATH_ADDR"]).NotTo(BeEmpty(), "FOYER_PATH_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	foyer, err := url.Parse(env["FOYER_URL"])
 
 	Expect(err).NotTo(HaveOccurred())
@@ -187,6 +191,7 @@ func loadFixture() *fixture {
 		// reaches it.
 		frontDoorTransport: transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
 		nginxTransport:     transportTo(env["FOYER_NGINX_ADDR"]),
+		pathTransport:      transportTo(env["FOYER_PATH_ADDR"]),
 		rehearsalUsers:     rehearsalUsers,
 		client: &http.Client{
 			Transport: transport,

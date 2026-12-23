@@ -1,0 +1,78 @@
+# The suite's API server at a path of another host (api-path-nginx.conf). api-path.sh
+# fills in the image and the configuration hash, and creates the ConfigMap and Secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-path
+  namespace: fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api-path
+  template:
+    metadata:
+      labels:
+        app: api-path
+      annotations:
+        krm-foyer.test/config-hash: CONFIG_HASH
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: NGINX_IMAGE
+          command: [nginx, -c, /etc/api-path/conf/nginx.conf, -g, "daemon off;"]
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/api-path/conf
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /etc/api-path/cluster-ca
+              readOnly: true
+            - name: tls
+              mountPath: /etc/api-path/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: api-path
+        - name: cluster-ca
+          configMap:
+            name: kube-root-ca.crt
+        - name: tls
+          secret:
+            secretName: api-path-tls
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-path
+  namespace: fixture
+spec:
+  selector:
+    app: api-path
+  ports:
+    - name: https
+      port: 443
+      targetPort: https

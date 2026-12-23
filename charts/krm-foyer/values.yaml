@@ -55,7 +55,9 @@ login:
   # /federated_claims/connector_id with Dex.
   sessionClaims: {}
 
-# The API server every request goes to, with the user's own token.
+# The API server every request goes to, with the user's own token: an https URL, with the
+# path the API is at when the host serves more than one, such as
+# https://api.example.com/clusters/team-a (no trailing slash).
 kubernetes:
   server: https://kubernetes.default.svc
   # The CA that signs the API server's certificate. Every namespace has
