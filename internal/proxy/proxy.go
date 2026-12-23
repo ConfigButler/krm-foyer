@@ -133,10 +133,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if refused := checkAuditID(r.Header); refused != nil {
-		p.interrupt(w, r, refused)
-		return
-	}
 
 	a := p.gate.Admit(w, r)
 	if a == nil {
@@ -144,6 +140,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.Close()
 	r, cred := a.Request, a.Credential
+	// Once the user is known, so that the refusal's log line names them.
+	if refused := checkAuditID(r.Header); refused != nil {
+		a.Interrupt(w, refused)
+		return
+	}
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
