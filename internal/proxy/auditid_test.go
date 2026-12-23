@@ -81,11 +81,28 @@ func TestRefusesAnUnusableAuditID(t *testing.T) {
 			if n := len(api.received()); n != 0 {
 				t.Errorf("%d requests reached the API server", n)
 			}
+			if n := len(logLines(t, f.logs.String(), map[string]any{"msg": "refused", "by": "krm-foyer", "user": testUser})); n != 1 {
+				t.Errorf("%d log lines name the user refused, want 1:\n%s", n, f.logs)
+			}
 			for _, id := range ids {
 				if id != "" && (strings.Contains(resp.Body, id) || strings.Contains(f.logs.String(), id)) {
 					t.Errorf("the refused Audit-ID %q is repeated", id)
 				}
 			}
 		})
+	}
+}
+
+// Who is asking comes first: without a session the answer is to sign in, whatever the
+// Audit-ID.
+func TestAnUnusableAuditIDWithoutASessionIsNotSignedIn(t *testing.T) {
+	api := newAPIServer(t, nil)
+	f := newFoyer(t, api, credentials{refused: interruption.NotSignedIn()})
+	resp := f.request(t, http.MethodGet, "/k8s/api/v1/configmaps", nil, http.Header{"Audit-Id": {"a", "b"}})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", resp.StatusCode)
+	}
+	if n := len(api.received()); n != 0 {
+		t.Errorf("%d requests reached the API server", n)
 	}
 }
