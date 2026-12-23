@@ -204,6 +204,9 @@ Security items need tests that try to get past the boundary.
 - [x] Browser-supplied `Authorization`, `Impersonate-*` and forwarding headers are
       stripped, and the session cookie never reaches Kubernetes (unit tests, and e2e with
       the audit log as witness)
+- [x] A page's own `Audit-ID` reaches the API server, for tools that follow a change by it;
+      one that is repeated, empty, too long or not plain is refused (unit tests; e2e with
+      the audit log as witness that it changes no identity)
 - [x] Upstream responses: redirects are not followed or passed on, `Set-Cookie` and CORS
       headers are dropped, and every response is `Cache-Control: no-store`. See
       [upstream responses](design.md#upstream-responses)
