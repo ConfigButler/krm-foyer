@@ -116,7 +116,15 @@ var _ = Describe("krm-foyer's identity", Label("foyer"), func() {
 			UserInfo json.RawMessage `json:"userInfo"`
 		}
 		Expect(json.Unmarshal(a.Body, &viaFoyer)).To(Succeed())
-		Expect(viaFoyer.UserInfo).To(MatchJSON(review.Status.UserInfo))
+		var got, want any
+		Expect(json.Unmarshal(viaFoyer.UserInfo, &got)).To(Succeed())
+		Expect(json.Unmarshal(review.Status.UserInfo, &want)).To(Succeed())
+		setAsideCredentialID(got)
+		setAsideCredentialID(want)
+		Expect(got).To(Equal(want))
+
+		By("naming the session's own token, as the API server audited it")
+		assertAuditedCredential(ctx, a.Marker, viaFoyer.UserInfo)
 
 		By("answering a browser without a session with 401, and asking the API server nothing")
 		out := fx.browser().get(ctx, "/auth/whoami")

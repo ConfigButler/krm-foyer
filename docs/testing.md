@@ -26,10 +26,13 @@ for successes as much as for refusals: transparent answers are the promise, and 
 or altered object would break it as surely as a wrong status. Only what the API server
 generates afresh for each request is set aside, and named: a list's `resourceVersion`,
 and on a write the new object's `uid`, `creationTimestamp`, `resourceVersion`,
-`managedFields` times and generated name. If krm-foyer made any decision of its own, or
-changed what it passed on, the two would differ. This one technique covers most of "does
-not invent authorization", and it needs no list of expected answers to maintain: the API
-server supplies the expected answer.
+`managedFields` times and generated name. A SelfSubjectReview also names the token it was
+asked with (the `credential-id` extra, from the token's `jti`), and the suite's token and
+the session's come from two logins. So that ID is set aside too, only when it is well
+formed, and must equal the one in the audit event of the same request. If krm-foyer made
+any decision of its own, or changed what it passed on, the two would differ. This one
+technique covers most of "does not invent authorization", and it needs no list of expected
+answers to maintain: the API server supplies the expected answer.
 
 **The audit log as witness.** The fixture's API server writes an audit log. krm-foyer can
 influence what it sends, but not what the API server writes down, so the log settles
