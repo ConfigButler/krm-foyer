@@ -3,6 +3,8 @@ package proxy
 import (
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -65,7 +67,9 @@ func TestNoRequestLeavesTheServersPath(t *testing.T) {
 		"/k8s/api/%2E%2E/%2E%2E/other/api/v1/secrets",
 		"/k8s/api/%2e%2e/%2e%2e/other/api/v1/secrets",
 		"/k8s/api/..%2F..%2Fother/api/v1/secrets",
-		"/k8s/api/..%5C..%5Cother/api/v1/secrets/..",
+		"/k8s/api/..%5C..%5Cother/api/v1/secrets",
+		"/k8s/api/..;/..;/other/api/v1/secrets",
+		"/k8s/api/%252E%252E/%252E%252E/other/api/v1/secrets",
 		"/k8s/../../api/v1/secrets",
 		"/k8s/clusters/other/api/v1/secrets",
 		"/k8s/clusters/team-a/api/v1/secrets",
@@ -86,10 +90,12 @@ func TestNoRequestLeavesTheServersPath(t *testing.T) {
 }
 
 // Whatever a browser asks for, a request that goes upstream goes to the configured path
-// and one of the API's own routes below it, also for a server that decodes and cleans it.
+// and one of the API's own routes below it: also for a server that decodes and cleans it,
+// and for one that does so more than once, takes "\" for "/" and drops ";" parameters.
 func FuzzStaysUnderTheServersPath(f *testing.F) {
 	for _, seed := range []string{
 		"/k8s/api/v1/namespaces", "/k8s/api/../../other/api", "/k8s/api/%2E%2E/%2E%2E/other", "/k8s/clusters/other/api", "/k8s//other", "/k8s/version",
+		"/k8s/api/..%5C..%5Cother", "/k8s/api/..;/..;/other", "/k8s/api/%252E%252E/%252E%252E/other", "/k8s/api/..%2F..%2Fother",
 	} {
 		f.Add(seed)
 	}
@@ -108,8 +114,24 @@ func FuzzStaysUnderTheServersPath(f *testing.F) {
 		if err != nil {
 			t.Fatalf("%q is sent as %q, which does not parse: %v", raw, sent, err)
 		}
-		if cleaned := parsed.JoinPath().Path; !strings.HasPrefix(cleaned, serverPath+"/") {
-			t.Fatalf("%q is sent as %q, which a server may clean to %q", raw, sent, cleaned)
+		for _, read := range []string{parsed.Path, lenient(parsed.Path)} {
+			if cleaned := path.Clean(read); !strings.HasPrefix(cleaned, serverPath+"/") {
+				t.Fatalf("%q is sent as %q, which a server may clean to %q", raw, sent, cleaned)
+			}
 		}
 	})
+}
+
+var (
+	encoded    = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	parameters = regexp.MustCompile(`;[^/]*`)
+)
+
+// lenient reads a path as the least strict server might: decoded until nothing is left
+// to decode, with "\" for "/", and without ";" parameters.
+func lenient(p string) string {
+	for encoded.MatchString(p) {
+		p = encoded.ReplaceAllStringFunc(p, func(e string) string { return string([]byte{unhex(e[1])<<4 | unhex(e[2])}) })
+	}
+	return parameters.ReplaceAllString(strings.ReplaceAll(p, `\`, "/"), "")
 }

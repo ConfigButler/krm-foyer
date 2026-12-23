@@ -274,8 +274,9 @@ What krm-foyer still does on every request, none of it an access decision:
 - **Path hygiene.** Non-canonical paths are rejected rather than normalized: encoded
   slashes, dot segments, empty segments (repeated or trailing slashes), percent-encoding
   of characters that need none (letters, digits, `-`, `.`, `_`, `~`), lower-case or
-  malformed percent-encoding, and raw characters RFC 3986 does not allow in a path
-  segment. The path forwarded is byte-for-byte the path received, minus the `/k8s`
+  malformed percent-encoding, raw characters RFC 3986 does not allow in a path
+  segment, and what a less strict server could read as a dot segment (`..;`, `..%5C`,
+  `%252E%252E`). The path forwarded is byte-for-byte the path received, minus the `/k8s`
   prefix, after the API server's own path when it has one. Real Kubernetes clients never
   send such paths, and a scope layer added later can rely on there being one parse. The
   configured path is held to more: no percent-encoding, and no trailing slash, since

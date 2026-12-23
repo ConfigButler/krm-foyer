@@ -5,7 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -75,6 +75,19 @@ var _ = Describe("krm-foyer with its API server at a path", Label("foyer"), func
 		Expect(changed[len(changed)-1].Object.Data).To(HaveKeyWithValue("text", "changed"))
 		changed = shared.until("modified")
 		Expect(changed[len(changed)-1].Object.Spec).To(HaveKeyWithValue("text", "changed"))
+
+		By("the notes watched as the shared identity, not as bob")
+		// A watch is in the audit log once it has ended.
+		_ = shared.resp.Body.Close()
+		_, _ = shared.end(10 * time.Second)
+		var events []auditEvent
+		eventually(ctx, func() []auditEvent {
+			events = fx.audited("/apis/hello.krm-foyer.example/v1/namespaces/" + ns + "/notes?")
+			return events
+		}).ShouldNot(BeEmpty())
+		for _, e := range events {
+			Expect(e.User.Username).To(Equal(fx.sharedAccount), "%s %s", e.Verb, e.RequestURI)
+		}
 	})
 
 	It("refuses a shared stream to a user RBAC does not let watch, from there too", func(ctx SpecContext) {
@@ -85,6 +98,14 @@ var _ = Describe("krm-foyer with its API server at a path", Label("foyer"), func
 		e := s.krmEvent()
 		Expect(e.Type).To(Equal("error"))
 		Expect(e.Code).To(Equal("FORBIDDEN"))
-		Expect(strings.Contains(s.read.String(), "hidden")).To(BeFalse())
+		Expect(s.read.String()).NotTo(ContainSubstring("hidden"))
+
+		By("alice's token went with the review of who alice is, and nothing else")
+		var events []auditEvent
+		eventually(ctx, func() []auditEvent { events = fx.audited(s.Marker); return events }).ShouldNot(BeEmpty())
+		for _, ev := range events {
+			Expect(ev.User.Username).To(Equal(aliceK8sName))
+			Expect(ev.RequestURI).To(Equal("/apis/authentication.k8s.io/v1/selfsubjectreviews"))
+		}
 	})
 })

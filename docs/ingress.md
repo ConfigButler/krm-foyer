@@ -205,7 +205,8 @@ now applies inside krm-foyer: Go keeps a decoded path (`URL.Path`) and an escape
 bug in a single binary. So krm-foyer:
 
 - **rejects non-canonical paths instead of normalizing them:** encoded slashes, dot
-  segments, repeated slashes, and percent-encoding of characters that need none. Real
+  segments and what a less strict server could read as one, repeated slashes, and
+  percent-encoding of characters that need none. Real
   Kubernetes clients never send these, because resource names cannot contain them.
   Rejecting removes the question of which normalization is right.
 - **builds the upstream URL from the path it checked,** never from the incoming request's
