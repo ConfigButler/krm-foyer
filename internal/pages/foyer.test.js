@@ -105,6 +105,15 @@ test('reads carry no proof and are never resent', async () => {
   assert.equal(sent[0].headers.get(csrfHeader), null);
 });
 
+test('auditID is sent as the Audit-ID, also when the change is resent, and only when given', async () => {
+  let answers = [staleProof(), json(200, { kind: 'Note' }), json(200, { kind: 'Note' })];
+  const sent = foyer(() => answers.shift());
+  const { k8s } = await helper();
+  await k8s(path, { method: 'POST', body: {}, auditID: 'chg-a.1' });
+  await k8s(path);
+  assert.deepEqual(sent.map((r) => r.headers.get('Audit-ID')), ['chg-a.1', 'chg-a.1', null]);
+});
+
 test('login goes to /auth/login with the return path, and extra parameters as oidc.<name>', async () => {
   foyer(() => json(200, {}));
   const assigned = [];

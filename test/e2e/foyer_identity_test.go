@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,6 +148,28 @@ var _ = Describe("krm-foyer's identity", Label("foyer"), func() {
 				Expect(strings.Join(v, ",")).NotTo(ContainSubstring("mallory"), k)
 			}
 		}
+	})
+
+	It("records a write under the Audit-ID its page chose, as the user the token names", func(ctx SpecContext) {
+		ns := fx.namespace()
+		fx.grant(ns, aliceK8sName, "configmaps", "create")
+		alice := signIn(ctx, alice)
+		path := "/api/v1/namespaces/" + ns + "/configmaps"
+
+		id := "chg-" + randomID() + ".1"
+		header := maps.Clone(spoofedIdentity)
+		header["Audit-Id"] = []string{id}
+		a := alice.viaFoyer(ctx, http.MethodPost, path, configMap("named"), header)
+		Expect(a.Code).To(Equal(http.StatusCreated), "%s", a.Body)
+		Expect(a.Header.Values("Audit-Id")).To(Equal([]string{id}))
+		assertAuditedAs(ctx, a.Marker, aliceK8sName, http.StatusCreated)
+		Expect(fx.audited(a.Marker)[0].AuditID).To(Equal(id))
+
+		By("refusing two, before the API server sees the write")
+		header["Audit-Id"] = []string{id, "chg-" + randomID() + ".1"}
+		twice := alice.viaFoyer(ctx, http.MethodPost, path, configMap("named-twice"), header)
+		Expect(twice.Code).To(Equal(http.StatusBadRequest), "%s", twice.Body)
+		assertNeverAudited(ctx, twice.Marker)
 	})
 
 	It("leaves an extra out when the signed token has no such claim, and lets nothing else fill it", func(ctx SpecContext) {

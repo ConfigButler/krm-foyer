@@ -78,7 +78,8 @@ separate:
    helper. The
    last puts the CSRF header on every change and reports each answer as an outcome
    (`ok`, `signed-out`, `refused`, `missing`, `conflict`, `invalid`, `error`) with the
-   `Status` message, without retrying anything Kubernetes answered. Its one resend is of
+   `Status` message, without retrying anything Kubernetes answered. Its `auditID` option
+   sends an [`Audit-ID`](design.md#audit-id). Its one resend is of
    a change krm-foyer refused for a stale CSRF token, which never reached Kubernetes. It
    knows that refusal by the `Krm-Foyer-Interruption` header, never by the body, which an
    aggregated API could copy (see [interruptions](design.md#interruptions)).

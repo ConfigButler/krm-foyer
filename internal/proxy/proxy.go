@@ -94,8 +94,8 @@ func New(cfg Config) (*Proxy, error) {
 
 // requestHeaders are the only browser headers that go upstream. Everything else is
 // dropped: Authorization, Impersonate-*, Cookie, forwarding headers and
-// Accept-Encoding among them.
-var requestHeaders = []string{"Accept", "Content-Type", "User-Agent"}
+// Accept-Encoding among them. checkAuditID has been at Audit-Id.
+var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Audit-Id"}
 
 // responseHeaders are the only upstream headers that reach the browser.
 var responseHeaders = []string{
@@ -131,6 +131,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Status: http.StatusNotImplemented, Reason: "NotImplemented",
 			Message: "upgrade protocols (exec, attach, port-forward, WebSocket) are not supported by krm-foyer",
 		})
+		return
+	}
+	if refused := checkAuditID(r.Header); refused != nil {
+		p.interrupt(w, r, refused)
 		return
 	}
 
@@ -185,6 +189,30 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	rp.ServeHTTP(&headWriter{ResponseWriter: w}, r)
+}
+
+// maxAuditIDBytes is the longest Audit-ID passed on. A UUID has 36, and
+// gitops-reverser's longest, "chg-", a change key of 63 and a number, about 80.
+const maxAuditIDBytes = 128
+
+// checkAuditID refuses an Audit-ID that is not one plain value: the ID the API server
+// records the request under, which a client may choose and which says nothing about
+// who it is. Dropping a bad one instead would let a write succeed without the link to
+// it that its sender relies on, and passing on a repeated one would let the API server
+// choose.
+func checkAuditID(h http.Header) *interruption.Interruption {
+	ids, sent := h["Audit-Id"]
+	if !sent {
+		return nil
+	}
+	if len(ids) == 1 && ids[0] != "" && len(ids[0]) <= maxAuditIDBytes &&
+		!strings.ContainsFunc(ids[0], func(c rune) bool { return c <= ' ' || c > '~' }) {
+		return nil
+	}
+	return &interruption.Interruption{
+		Status: http.StatusBadRequest, Reason: "BadRequest",
+		Message: fmt.Sprintf("the Audit-ID header must be sent once, with 1 to %d printable ASCII characters and no spaces", maxAuditIDBytes),
+	}
 }
 
 // refusals are the API server's answers that refuse the user, rather than fail:

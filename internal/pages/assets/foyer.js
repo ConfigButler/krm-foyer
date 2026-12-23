@@ -110,9 +110,15 @@ const outcomes = {
  *   await k8s('/api/v1/namespaces/default/configmaps')
  *   await k8s(path, { method: 'PUT', body: object })
  *   await k8s(path, { method: 'PATCH', body: patch, contentType: 'application/merge-patch+json' })
+ *
+ * auditID names the request in the API server's audit log, for a tool that follows a
+ * change by it. Use a new one for each request: it is up to you that it is unique.
  */
-export async function k8s(path, { method = 'GET', body, contentType = 'application/json' } = {}) {
+export async function k8s(path, { method = 'GET', body, contentType = 'application/json', auditID } = {}) {
   const init = { method, headers: { Accept: 'application/json' } };
+  if (auditID !== undefined) {
+    init.headers['Audit-ID'] = auditID;
+  }
   if (body !== undefined) {
     init.headers['Content-Type'] = contentType;
     init.body = JSON.stringify(body);

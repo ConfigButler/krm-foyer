@@ -196,6 +196,7 @@ answer, it says so in a form the requester can read:
 | Upstream content held back | 502 | `Status` with the content type | A page naming the content type. Later: the response as escaped text, truncated at a bound | Yes |
 | Session cannot be checked | 503 | `Status` | A page saying so, with no retry loop | No |
 | Non-canonical path | 400 | `Status` naming the [path rule](#access) | A page saying so | No |
+| An [`Audit-ID`](#audit-id) that is not one plain value | 400 | `Status` | A page saying so | No |
 | Path under `/k8s` that is not an [API route](#api-contract) | 404 | `Status`, reason `NotFound` | A page saying so | No |
 | Missing CSRF proof or cross-origin request | 403 | `Status` with reason `CSRFProofRequired` or `CrossOriginRequest`, never RBAC's `Forbidden` | A page saying so | No |
 | Unsupported protocol or subresource | 501 | `Status` naming what is unsupported | A page saying so | No |
@@ -269,10 +270,11 @@ What krm-foyer still does on every request, none of it an access decision:
   segment. The path forwarded is byte-for-byte the path received, minus the `/k8s`
   prefix. Real Kubernetes clients never send such paths, and a scope layer added later
   can rely on there being one parse.
-- **Request headers are allowlisted.** `Accept`, `Content-Type` and `User-Agent` go to
-  the API server, with the user's token as the only `Authorization`. Everything else the
-  browser sends is dropped: its own `Authorization`, `Impersonate-*`, `Cookie`,
-  forwarding headers and `Accept-Encoding` among them.
+- **Request headers are allowlisted.** `Accept`, `Content-Type`, `User-Agent` and
+  [`Audit-ID`](#audit-id) go to the API server, with the user's token as the only
+  `Authorization`. Everything else the browser sends is dropped: its own
+  `Authorization`, `Impersonate-*`, `Cookie`, forwarding headers and `Accept-Encoding`
+  among them.
 - **[Bounds](bounds.md)** on the request rate per session, concurrent requests per
   session and per replica, response duration and response bytes, each configurable with
   a documented default. Native watches are requests like any other: krm-foyer does not
@@ -493,6 +495,22 @@ impersonation or front-proxy authentication would change who establishes identit
 Nothing a link, a query or a header says reaches the author. `/auth/whoami` shows the
 mapped extras; the e2e suite also checks them in the audit event of an accepted write
 and in the admission request a validating admission policy received.
+
+### Audit-ID
+
+Kubernetes lets a client choose the ID its request has in the audit log, with an
+`Audit-ID` header. A page may do so through `/k8s`, so that a tool reading the audit log
+can tell which change a write belongs to: gitops-reverser reads a change key from
+`chg-<key>.<n>`. krm-foyer passes the header on byte for byte and never makes one up;
+without it the API server uses a UUID. The response's `Audit-Id` says which ID was used.
+
+**It is a label, never an identity.** The audit event names the user the API server
+authenticated, whatever the ID says. Nor is it unique unless its sender makes it so: use
+a new one for each request, and never treat one from the log as proof of who wrote it.
+
+It must be sent once, as 1 to 128 printable ASCII characters without spaces. Anything
+else is refused before Kubernetes sees the request, not dropped: a write that lost its ID
+would succeed without the link its sender relies on.
 
 ### Sessions
 
