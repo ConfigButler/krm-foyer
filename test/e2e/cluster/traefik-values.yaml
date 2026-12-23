@@ -1,5 +1,4 @@
-# Traefik for the e2e fixture: the same chart (39.0.5) gitops-reverser's e2e installs,
-# here as a Gateway API implementation only. install-traefik.sh installs it with Helm.
+# Traefik for the e2e fixture: the official chart, here as a Gateway API implementation only. install-traefik.sh installs it with Helm.
 #
 # The fixture's routing is Gateway API (gateway.yaml): a Gateway and HTTPRoutes, the
 # portable form docs/ingress.md recommends. traefik-routes.yaml adds the routes behind
@@ -9,11 +8,9 @@ global:
   sendAnonymousUsage: false
 
 image:
-  registry: docker.io
-  repository: traefik
   # Pinned by digest; versionOverride below tells the chart which version that is.
-  tag: v3.6.10@sha256:c549d482c55d7a797398562064f35428cc53e748d84d7190997930e7b31bcc32
-versionOverride: v3.6.10
+  digest: sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+versionOverride: v3.8.3
 
 deployment:
   kind: Deployment
@@ -58,8 +55,8 @@ ports:
 # k3s's ServiceLB is disabled, so a LoadBalancer would stay pending. A browser reaches
 # Traefik through kubectl port-forward (port-forward.sh).
 service:
-  type: ClusterIP
+  spec:
+    type: ClusterIP
 
-logs:
-  access:
-    enabled: true
+accessLog:
+  enabled: true

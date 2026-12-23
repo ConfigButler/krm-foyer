@@ -162,7 +162,7 @@ tasks:
       # Probing from a container on a private network, not through a published port:
       # in the devcontainer Docker runs beside us (docker-outside-of-docker), so a
       # port published on the host's 127.0.0.1 is not reachable from here.
-      CURL: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+      CURL: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     cmds:
       - |
         set -euo pipefail

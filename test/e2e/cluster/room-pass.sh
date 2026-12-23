@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Room Pass's QR login in the e2e fixture (docs/room-pass.md): Room Pass 2.1.0 and the
+# Room Pass's QR login in the e2e fixture (docs/room-pass.md): Room Pass 2.2.0 and the
 # Dex behind it (room-pass/room-pass.yaml), its CRDs and a Room, a test application with
 # the QR entry point (room-pass/room-app.yaml), the two hosts' routes in Traefik
 # (room-pass/routes.yaml), and a third krm-foyer on the application's host
@@ -11,12 +11,12 @@
 # Writes E2E_DIR/room-env: where the suite finds it.
 set -euo pipefail
 
-# Room Pass 2.1.0 (df2070d0ed55ba110e9716efd76479b2db4a922b), the release
+# Room Pass 2.2.0 (847fe5fc4e626582de0d0ff423d79a56cc6c383b), the release
 # room-pass/crds.yaml is from.
-ROOM_PASS_IMAGE="ghcr.io/sunib/room-pass:2.1.0@sha256:346b4422278dc7b2f6f2f20d52bee59874916e3021fb477321c0aacca19e58de"
+ROOM_PASS_IMAGE="ghcr.io/sunib/room-pass:2.2.0@sha256:6571a6318ddace93ff6ae14e7863e73f4f1e24b116c8610f0ae9ad7ea617ecc1"
 # The same Dex and nginx as start-cluster.sh.
-DEX_IMAGE="ghcr.io/dexidp/dex:v2.45.1@sha256:8499afd690c437f52301efd2b05b2455da5bd2dfc20332cd697dc9937f808462"
-NGINX_IMAGE="nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2"
+DEX_IMAGE="ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab"
+NGINX_IMAGE="nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8"
 # The application's host, which krm-foyer, Room Pass's /join and the test application
 # share, and the issuer's: with the front door's port, which is part of each origin.
 ROOM_HOST="room.localhost:8443"
