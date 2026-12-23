@@ -390,7 +390,8 @@ seconds after login, a session check every second, responses cut short after 20
 seconds, and per session two requests in flight and ten at once, then one a second. The specs that wait for a session to expire or a bound to be reached use it, on
 a NodePort of its own, so no other spec has to race its session.
 
-The front door is Gateway API, implemented by Traefik: the official chart. k3s's own Traefik is disabled, so k3s stays minimal, and
+The front door is Gateway API, implemented by Traefik: the official chart. k3s's own
+Traefik is disabled, so k3s stays minimal, and
 [install-traefik.sh](../test/e2e/cluster/install-traefik.sh) installs Traefik with Helm
 and [traefik-values.yaml](../test/e2e/cluster/traefik-values.yaml) (`task e2e-up` runs
 it). The Gateway API CRDs are the ones k3s brings.
