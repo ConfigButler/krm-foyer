@@ -9,8 +9,11 @@ global:
 
 image:
   # Pinned by digest; versionOverride below tells the chart which version that is.
-  digest: sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
-versionOverride: v3.8.3
+  # 3.7, not 3.8: the fixture serves foyer.localhost from a Gateway and from an IngressRoute
+  # (traefik-routes.yaml), and 3.8 then drops the Gateway's routes
+  # (https://github.com/traefik/traefik/issues/14432).
+  digest: sha256:b6dce0b5902ca369f049d44a97f4932856472682764e2572f760694a9e61c968
+versionOverride: v3.7.23
 
 deployment:
   kind: Deployment

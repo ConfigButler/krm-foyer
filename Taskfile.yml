@@ -7,8 +7,8 @@ vars:
   IMAGE: '{{.IMAGE | default "ghcr.io/configbutler/krm-foyer"}}'
   # The krm-stream browser bundle the hello example vendors, and npm's integrity for
   # its package. Bump both together, then `task vendor-krm-stream`.
-  KRM_STREAM_VERSION: 0.10.0
-  KRM_STREAM_INTEGRITY: sha512-Wjl0sq6he959ximL+0wHU1on+mfVfT+MyrJucp+sfd7idepOdBFjwWSv43L34oVRsY/1+QFZcheaoiubPlmEFQ==
+  KRM_STREAM_VERSION: 0.11.0
+  KRM_STREAM_INTEGRITY: sha512-f4/9vLF1BBQL0NRA44i9aZEZz6kIbAd2ozjlyCAIDX1gTfI6eMSsbfgS8Lf5VdLz9mlYacR4jwhxvb9eyTMYzA==
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo dev
 
