@@ -174,6 +174,20 @@ bugs are here, where they are cheap to find:
   again on the same stream, as the user, with a fresh snapshot of what changed in
   between, and without the wait or the warning of a failure. Each was seen to fail against a
   build broken on purpose.
+- **The recheck** ([internal/recheck](../internal/recheck), and the tests named
+  `recheck_test.go` in [internal/proxy](../internal/proxy/recheck_test.go) and
+  [internal/stream](../internal/stream/recheck_test.go)), against an `httptest` API server
+  that answers SelfSubjectAccessReviews. A native watch, a followed log, a slow list and a
+  per-user stream each end once the API server says no, and once it gives no answer: an
+  error, a timeout, a refused review, a redirect. Each question carries that user's own
+  token, and names what the API server was asked for at opening
+  ([question_test.go](../internal/proxy/question_test.go) lists the paths and selectors).
+  An answer is never reused for another token, API server, verb, resource, name or
+  selector. Nothing is asked before the first interval, nor about writes and discovery.
+  Thirty builds broken on purpose, one for each part of the key and each fail-closed branch
+  among them, each failed. Reading a path as the API server does was also compared with
+  Kubernetes' own `RequestInfoFactory`, once and by hand (2026-12-24): 2.5 million fuzzed
+  requests, no difference.
 - **Shared watches** ([internal/stream](../internal/stream/shared_test.go)), against an
   `httptest` API server that also answers SelfSubjectReviews and SubjectAccessReviews.
   Six streams of two users on one scope are one watch, opened with the shared token, two
@@ -281,6 +295,12 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   two streams open, its limit, may still open two native watches, and its third stream
   is krm-foyer's 429 and never reaches the API server; the build before stream limits
   failed it.
+- **The recheck** (in the `foyer` label), on the brief instance, which asks every 2
+  seconds. bob has native watches open in every spelling [bounds](bounds.md#native-watches)
+  lists, a followed log and a per-user stream; the RoleBindings are removed, and each ends
+  within 8 seconds, the stream with `FORBIDDEN`. The audit log shows the questions asked as
+  bob. A role that names one object keeps its watch and its stream of that object past
+  several checks.
 - **Shared watches** (in the `foyer` label; notes are shared in the fixture, with an
   identity of their own beside the cluster-admin bait): three streams each for alice
   and bob are one watch at the API server, six subscriptions, every user resolved once a
@@ -296,8 +316,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   own, and streams of shared notes, one watch for all of them. It fails unless one
   change reaches all of them, every stream is aborted within the session-check interval
   of its logout, and streams, watches at the API server and goroutines all return to
-  where they were; the shared run also holds every stream past a recheck interval and
-  counts the access checks. What it
+  where they were; both runs also hold every stream past a recheck interval and
+  count the access checks, and per-user streams cost none while opening. What it
   measured is in [bounds](bounds.md#measured-the-rehearsal). Dex has its 200 users from
   `start-cluster.sh`, which `task demo` uses too.
 - **The hello example** (label `browser`) is the claim that krm-foyer is usable, not

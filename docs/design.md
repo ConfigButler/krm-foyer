@@ -71,7 +71,8 @@ its own terms (no session, not from this origin, no CSRF proof), with no HTTP an
 `internal/auth` serves the login routes and is the credential interface: it is the one
 place a session error becomes an answer. `internal/gate` asks that interface for a token
 or an answer, holds every request to the [bounds](bounds.md), and cuts an open response
-short when its session ends; `/k8s` and `/stream` share it. `internal/proxy` takes a
+short when its session or its user's access ends; `/k8s` and `/stream` share it.
+`internal/recheck` asks the API server whether a user may still read what they have open. `internal/proxy` takes a
 request the gate let through, with its token, and knows nothing of sessions.
 `internal/interruption` writes what
 krm-foyer answers instead of the API server, as a `Status` or a page. `cmd/krm-foyer`
@@ -632,15 +633,15 @@ tracks the rest.
 | A key removed | Every session it sealed ends at once, for everyone; there is no per-user revocation |
 | Token or session expiry | API requests get 401; open responses and streams are cut short within the session-check interval of the token's expiry or the session's, whichever comes first, whether or not krm-foyer ran in between |
 | Logout during a refresh | Planned with refresh: logout wins, and a refreshed token never becomes a cookie the logout cleared |
-| RBAC change | Kubernetes applies it on the next request. A shared stream applies it within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write; a per-user watch is checked again when it reopens |
+| RBAC change | Kubernetes applies it on the next request. Everything open, streams, native watches and followed logs alike, is [checked again](bounds.md#the-recheck) and ends within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write |
 | Issuer refuses a refresh | Planned with refresh: the session ends at once, API requests get 401 and its streams close. krm-foyer never retries a refusal into a success or keeps using the old token past its expiry |
 | User disabled at the issuer | Provider-dependent; see below. The only bound krm-foyer itself guarantees is the session's absolute expiry |
 
 Today, without refresh, disablement at the issuer does not actively end a session:
 the earlier of session expiry and ID-token expiry ends its use here, and so for a copied
-cookie. A shared stream's
-reviews recheck permissions for the subject captured when it opened; they do not
-re-resolve issuer group membership.
+cookie. The [recheck](bounds.md#the-recheck) of an open answer asks about the token, or for
+a shared stream the subject, it was opened with; it does not re-resolve issuer group
+membership.
 
 With refresh implemented, disabling a user can reach krm-foyer as a refused refresh.
 Until then the API server
@@ -665,7 +666,10 @@ resources it may stream. **What a user may watch is what RBAC lets them watch.**
 stream of a resource that is not [shared](#shared-watches) opens its watch with the
 user's own token, built for that stream alone with nothing from the environment: no
 kubeconfig, no in-cluster service account, no proxy. So krm-foyer's authorizer allows
-every such scope, and the API server decides, as for `/k8s`.
+every such scope to open, and the API server decides, as for `/k8s`. Kubernetes checks a
+watch only when it starts, so while the watch is open the authorizer [asks
+again](bounds.md#the-recheck) with the user's own token, and a no ends the stream with
+`FORBIDDEN`.
 krm-stream asks its host for a list of resources; krm-foyer keeps none, and admits the
 one resource asked for. The gateway still checks the request itself, and ends any
 scope it will not serve with a terminal `SCOPE_INVALID`: an API-server address or a
@@ -742,9 +746,9 @@ identity reads more than any one user, so the API server is asked about each use
   krm-foyer reads or anything the browser sends.
 - **Whether they may** comes from two SubjectAccessReviews, `list` and `watch` on the
   scope, sent by the shared-watch identity, before the stream is served from the shared
-  watch, at every new snapshot, and every `-shared-watch-recheck-interval`. A denial
+  watch, at every new snapshot, and every `-recheck-interval`. A denial
   ends that user's stream with `FORBIDDEN` and nobody else's; a review that cannot be
-  completed is never an allow. A decision is reused for `-shared-watch-decision-ttl`
+  completed is never an allow. A decision is reused for `-recheck-decision-ttl`
   for exactly the question the reviews ask (the subject; the scope but its label
   selector, which RBAC cannot grant by), never after an error.
 - **Revocation** reaches an open shared stream within the recheck interval plus the
@@ -808,8 +812,8 @@ versioned image and documented supported protocols.
   beyond RBAC, and why krm-foyer starts without it.
 - [Several clusters](clusters.md): the planned way to name a cluster in the address, and
   to choose the path the API is at. Not built.
-- [Access that ends when it should](live-access.md): the planned recheck of every open
-  answer, and a design for refresh that waits. Not built.
+- [Access that ends when it should](live-access.md): why every open answer is checked
+  again, and a design for refresh that waits and is not built.
 - [Ingress and TLS](ingress.md): both TLS models, sharing one domain, the login gate,
   and why an ingress never makes the access decision.
 - [Bounds](bounds.md): what krm-foyer limits and why, what it leaves to the API server,

@@ -20,14 +20,14 @@ day.** Two designs that belong together, built as two pull requests and released
 
 | | What | Design |
 | --- | --- | --- |
-| 1 | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
+| 1, built | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
 | 2 | **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
 
-The first does not need the second, and closes a gap that exists today.
+The first does not need the second, and closed a gap of its own.
 
 **Refresh is designed and waits (2026-12-24).** [Live access, part 2](live-access.md#part-2-refresh)
 has the design. Until it is built, a longer ID token with a matching
-`-session-absolute-timeout` keeps a page signed in, and the first item still ends lost
+`-session-absolute-timeout` keeps a page signed in, and the first item ends lost
 cluster access within a minute.
 
 **It is done when one e2e spec tells this story.** Alice has a page open on two clusters that
@@ -251,8 +251,9 @@ Security items need tests that try to get past the boundary.
 - [x] The same scan opens nothing up for the session cookie: its value, as set and as
       decoded, holds no token or secret (unit tests; e2e)
 - [ ] The same for tokens obtained by refresh
-- [ ] Per-user streams, native watches and followed logs end within a minute of lost access
-      ([live access](live-access.md))
+- [x] Per-user streams, native watches and followed logs end within a minute of lost access
+      ([the recheck](bounds.md#the-recheck); unit tests; e2e with every spelling of a watch
+      and the audit log as witness; its load measured by the rehearsal)
 - [ ] A [configurable API path](clusters.md), and several clusters named in it, with nothing
       learned on one used on another
 - [x] Upstream bodies reach the browser decoded: the browser's `Accept-Encoding` is

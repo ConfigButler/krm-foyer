@@ -18,6 +18,10 @@ A *bound* is something krm-foyer limits, such as how long a response may stay op
   session, concurrent requests per session and per replica, how long a response may
   stay open, and the bytes of a response, counted decoded. On top of them, every open
   response ends when its session ends.
+- **Every open answer is checked again** (2026-12-24): every 30 seconds krm-foyer asks the
+  API server whether its user may still read it, and a no ends it. This is not a bound of
+  krm-foyer's but the API server's own answer, asked more than once. See
+  [the recheck](#the-recheck).
 - **A response cut short is aborted, never ended cleanly**, so a part of an answer can
   never pass for the whole of it. See [cutting a response short](#cutting-a-response-short).
 - **A response too large gets a 502 only when its size is known before it starts.**
@@ -80,9 +84,11 @@ all. **They stay**, for three reasons:
   krm-foyer refusing a verb that RBAC allows is exactly the second set of rules the
   design avoids. krm-foyer blocks as little as possible.
 - **They work today**, against the real API server, and a spec proves it.
-- **They cost almost nothing extra.** What they need, an end when the session ends and
-  cancellation at the API server, every long response needs too: a followed log, or a
-  slow list open at logout. krm-stream's per-user streams use the same gate.
+- **They cost almost nothing extra.** What they need, an end when the session or the
+  user's access ends and cancellation at the API server, every long response needs too: a
+  followed log, or a slow list open at logout. krm-stream's per-user streams use the same gate.
+- **They are no way around a check.** An open native watch is [checked
+  again](#the-recheck) as a stream is, so refusing them would protect nothing.
 
 There is no watch client in the [browser helper](frontend.md), or an example that reads
 native watches. The [requested native connector](investigations/krm-stream-native-connector-request.md)
@@ -103,8 +109,8 @@ the real API server (k3s in the e2e fixture, 2026-10-02) showed why it should no
   the kind krm-foyer [avoids for paths](design.md#access).
 
 So the bounds are written not to need it. Concurrency counts every request in flight,
-the duration and the session check apply to every response, and a response cut short is
-aborted whatever it is. A watch is simply a request that stays open.
+the duration, the session check and the recheck apply to every response, and a response
+cut short is aborted whatever it is. A watch is simply a request that stays open.
 
 krm-stream's streams are bounded on their own: see [streams](#streams).
 
@@ -120,6 +126,7 @@ krm-stream's streams are bounded on their own: see [streams](#streams).
 | Response duration | `-max-response-duration` | 30 minutes | The response is [cut short](#cutting-a-response-short) |
 | Response bytes, decoded | `-max-response-bytes` | 32 MiB | 502 `ResponseTooLarge` if known in advance; otherwise [cut short](#cutting-a-response-short) |
 | Session check | `-session-check-interval` | 5 seconds | An open response whose session has ended is [cut short](#the-session-check) |
+| Recheck | `-recheck-interval`, `-recheck-decision-ttl` | 30 seconds, answers reused for 10 | An open answer its user may no longer read [ends](#the-recheck) |
 | One write of a stream | `-stream-write-timeout` | 10 seconds | The stream ends: its browser stopped reading |
 
 Why these defaults:
@@ -157,6 +164,9 @@ Why these defaults:
   after some 32 KiB of what the API server sent.
 - **A session check every 5 seconds.** Logout and expiry cut open responses short within
   that time, or twice it at worst (see [the session check](#the-session-check)).
+- **A recheck every 30 seconds, an answer reused for 10.** Lost access ends an open answer
+  within a minute. [Measured](#measured-what-rechecking-costs), 200 users with nine
+  different questions each cost 58 small reviews a second.
 
 ### How a bound answers
 
@@ -188,7 +198,7 @@ concurrency slot frees when another request ends, and nobody knows when that wil
 
 ### Cutting a response short
 
-A response can end in five ways:
+A response can end in six ways:
 
 | Cause | What the browser sees |
 | --- | --- |
@@ -197,6 +207,7 @@ A response can end in five ways:
 | The response duration is reached | An aborted response |
 | The response-byte bound is reached | An aborted response |
 | Its session ends: logout or a new login in this process, or absolute or token expiry | An aborted response, within the [session check](#the-session-check) |
+| Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why |
 
 When krm-foyer cuts a response short, it does two things:
 
@@ -211,7 +222,8 @@ are watches, and for anything else a clean end would make the first part of an a
 look like the whole of it. For a watch the abort makes no difference: Kubernetes clients
 resume after a broken connection exactly as after an end, from the last
 `resourceVersion` they saw. If the session has ended, the resumed request gets the 401
-[interruption](design.md#interruptions), and the application signs in again.
+[interruption](design.md#interruptions), and the application signs in again. If access
+has ended, it gets Kubernetes' own 403.
 
 Both steps must work while the response is blocked. A read from the API server is
 unblocked by cancelling its request. A write to a browser that has stopped reading is
@@ -235,6 +247,53 @@ most one more for a check that hangs: 5 seconds normally, 10 at worst, with the 
 The check reads nothing: it compares two times and a flag, in memory. More replicas
 would need logout to reach the others' registries, a design the
 [roadmap](roadmap.md#order-of-work) leaves for when they are needed.
+
+### The recheck
+
+Kubernetes checks a watch when it starts and never again. So while an answer is open,
+krm-foyer asks the API server every `-recheck-interval` whether its user may still read it:
+a SelfSubjectAccessReview, sent with the user's own token. Only a yes lets the answer go on.
+([Why, and what was decided](live-access.md#part-1-every-open-answer-is-checked-again).)
+
+| Open answer | Asked: may the user | On a no |
+| --- | --- | --- |
+| Native watch, or a list still being sent | `list` or `watch` what its path names | [Cut short](#cutting-a-response-short); a retry gets Kubernetes' 403 |
+| Followed log, or another `GET` of one object or subresource | `get` it | The same |
+| Per-user stream | `list` or `watch` its scope | `FORBIDDEN`, terminal |
+| [Shared stream](watches.md#what-happens-for-each-stream) | `list` and `watch` its scope, asked by the shared-watch identity | `FORBIDDEN`, terminal |
+| A write, or discovery | Nothing: a write has happened, and discovery holds no objects | |
+
+- **`list` or `watch` is enough**, because krm-foyer [does not tell a watch from a
+  list](#native-watches), and whoever may still list a resource can read all a watch of it
+  would say. `watch` is asked only when `list` is refused, so most checks are one review.
+- **The question is the request's own.** The resource, namespace, name and subresource are
+  read from the path that was checked and forwarded, as the API server reads them. A field
+  selector that requires one `metadata.name` counts as the name, so a role that names one
+  object keeps a watch of it. Both selectors go along, for authorizers that use them.
+- **Nothing is asked at opening.** The API server has just decided the request itself, so the
+  first question comes one interval later. The same holds when a per-user stream opens its watch
+  again. (A shared stream's watch is another identity's, so its user is asked about first.)
+- **No answer is not a yes.** When a review fails, or takes more than 10 seconds, the answer
+  ends as one that may be tried again: a stream with `UPSTREAM_UNAVAILABLE`, not terminal,
+  and anything else is cut short. The API server decides on the retry.
+- **An answer is reused** for `-recheck-decision-ttl` for exactly the same question: the API
+  server, the token, the verbs, the resource and both selectors. Ten tabs on one list ask once.
+  A review that failed is never reused.
+
+Lost access therefore ends an open answer within the interval, plus the reuse of an answer,
+plus one check of at most 10 seconds: 50 seconds at the defaults. A stream may add one write
+in progress, at most `-stream-write-timeout`: 60 seconds in all. An authorization webhook
+adds whatever time the API server caches that webhook's answers
+(`--authorization-webhook-cache-authorized-ttl`, 5 minutes unless set): krm-foyer asks the
+API server, and cannot see past its cache.
+
+`-recheck-interval=0` turns the recheck off, and an open answer then outlives lost access for
+up to the response duration. krm-foyer refuses to start with that setting and
+[shared watches](watches.md) together: nothing else would check a shared stream.
+
+**The user must be allowed to ask.** Kubernetes grants every signed-in user `create` on
+`selfsubjectaccessreviews` through the `system:basic-user` ClusterRole. In a cluster that
+withdrew it, every open answer ends at its first check, and the log says so by name.
 
 ### Response bytes
 
@@ -291,10 +350,11 @@ apart again:
   `/k8s` and `/stream`, so a page that reconnects in a loop meets the rate bound. A
   stream that fails in a way that may pass closes, and krm-stream's browser client opens
   it again after a wait, so its retries are requests too, and meet the same bound.
-- **The response duration and the session check** hold a stream as they hold every
-  response: it is cut short at 30 minutes, and krm-stream's client opens it again with a
-  fresh snapshot, with the same session; and it is cut short within
-  the session-check interval of its session ending.
+- **The response duration, the session check and [the recheck](#the-recheck)** hold a stream
+  as they hold every response: it is cut short at 30 minutes, and krm-stream's client opens it again with a
+  fresh snapshot, with the same session; it is cut short within
+  the session-check interval of its session ending; and it ends with `FORBIDDEN` once its
+  user may no longer read it.
 - **The response-byte bound does not apply.** It bounds one answer, and a stream is not
   one: it is many snapshots and changes over half an hour. The size of a snapshot is
   the size of a list, which the API server answers the same way through `/k8s`.
@@ -309,9 +369,9 @@ apart again:
 
 - **Each write of a stream is bounded** (`-stream-write-timeout`, 10 seconds). A tab
   that stops reading ends its stream within that once the buffers between are full,
-  rather than holding its slot until the response duration. It matters most for a
-  [shared](watches.md) stream: krm-stream delivers and rechecks one at a time, so a
-  blocked write would also hold off the recheck that applies a revoked grant. A test
+  rather than holding its slot until the response duration. It also keeps the recheck on
+  time: krm-stream delivers and rechecks one at a time, so a
+  blocked write would hold off the recheck that applies a revoked grant. A test
   stops reading, fills the buffers, revokes the grant and sees the stream end.
 - **Sessions cost krm-foyer nothing to hold.** Each is in its own cookie, so there is
   no count to bound; what a session can do here is bounded per session above, and its
@@ -322,7 +382,7 @@ apart again:
 What is not bounded yet:
 
 - A native watch through `/k8s` whose tab stops reading has no separate write timeout;
-  its session ending or response duration still cuts it short.
+  its session or its user's access ending, or the response duration, still cuts it short.
 - Snapshot size, per-stream object bookkeeping and shared-cache bytes have no foyer
   limit. `-max-response-bytes` applies only to `/k8s`; it does not protect `/stream`.
   A few large scopes can therefore exhaust memory below the stream-count limit.
@@ -408,6 +468,33 @@ watches through `/k8s`, many replicas, many scopes per shared resource, a slow o
 distant API server, and the browser's side. A real cluster's
 numbers belong next to these when someone measures them.
 
+### Measured: what rechecking costs
+
+One run each on 2026-12-24, when per-user streams came to be [checked again](#the-recheck)
+(krm-stream 0.11.0, the same fixture and host). Every stream is held for 31 seconds, so each is
+asked about once. The middle column is a one-off: every one of an identity's nine streams had
+a label selector of its own, so no answer could be reused.
+
+| Measured | Per-user, one question an identity | Per-user, nine questions an identity | Shared (notes) |
+| --- | --- | --- | --- |
+| Checks while opening 1800 streams | none | none | 200 asked, 1600 reused |
+| Checks while held | 200 asked, 1600 reused | 1800 asked, none reused | 200 asked, 1600 reused |
+| Reviews a second | 6.5 | 58.1 | 12.9 (two reviews a check) |
+| One check, on average | 1.0 to 2.7 ms | 2.2 ms, all under 25 ms | 6.2 ms |
+| krm-foyer's CPU meanwhile | 0.02 to 0.03 cores | 0.04 cores | 0.02 cores |
+| The API server's CPU, before and during | 0.06 and 0.08 cores | 0.06 and 0.11 cores | not measured |
+| Resident memory with 1800 streams | 306 to 308 MiB, about 151 KiB per stream | 361 MiB, about 182 KiB per stream | 252 MiB, about 119 KiB per stream |
+| Goroutines per open stream | 7 | 7 | 5 |
+
+So rechecking is on by default. The API server here authorizes with RBAC alone, in memory. With
+a webhook authorizer, a review can be a call to that webhook: measure
+`krm_foyer_access_check_duration_seconds` there. The estimate for a deployment is one review a
+second for every 30 different questions open, up to three when several answers to one question
+were opened at scattered times. A longer interval lowers it in proportion.
+
+What this does not cover is native watches in such numbers: they are asked about in the same
+way, from the gate rather than from krm-stream.
+
 ## Left out: a bound on page size
 
 A Kubernetes list takes `limit`, the most items to return in one page; the API server
@@ -470,7 +557,7 @@ What is left out on purpose:
 - **No automatic HTTP instrumentation.** Middleware of that kind labels requests by
   route, and under `/k8s` the path names namespaces and objects: unbounded label values,
   and a record of what each user looks at, kept outside the audit log. krm-foyer's
-  metrics use fixed label sets: bound, cause, interruption reason, watch identity
+  metrics use fixed label sets: bound, cause, interruption reason, identity
   class, access-check source and result. They never label a series with a user or scope. Details of a single request belong in its log line.
 - **No tracing yet.** Tracing is where OpenTelemetry is the right choice, and it would
   come with its tracing SDK only, not its metrics. But the API server accepts a W3C
@@ -495,8 +582,8 @@ Names as scraped:
 | `krm_foyer_upstream_watches_open` | gauge | `identity` | Watches open at the API server now: `user`, one per per-user stream, or `shared`, one per scope in use by [shared](watches.md) streams |
 | `krm_foyer_shared_subscriptions_open` | gauge | | Streams reading from a shared watch now |
 | `krm_foyer_shared_overflows_total` | counter | | Streams that fell behind their shared watch and got a fresh snapshot from its cache |
-| `krm_foyer_access_checks_total` | counter | `source`, `result` | Access decisions for shared streams: `api_server` or `cache`, and `allowed`, `denied` or `error` |
-| `krm_foyer_access_check_duration_seconds` | histogram | | How long a decision that asked the API server took (two SubjectAccessReviews) |
+| `krm_foyer_access_checks_total` | counter | `identity`, `source`, `result` | Decisions whether a user may still read what they have open: asked as the `user`, or by the `shared` watch identity; from the `api_server` or the `cache`; and `allowed`, `denied` or `error` |
+| `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
@@ -518,10 +605,12 @@ A refusal for the request rate is counted under `session_request_burst`: a reque
 refused when the session's burst is spent, and the burst refills at the rate.
 
 The `cause` label of `krm_foyer_responses_cut_short_total` is `response_duration`,
-`response_bytes` or `session_ended`, the rows of
+`response_bytes`, `session_ended`, `access_ended` (the API server said no) or
+`access_unknown` (it gave no answer), the rows of
 [cutting a response short](#cutting-a-response-short) that are krm-foyer's doing. The
 first two are also counted in `krm_foyer_bound_reached_total`; this counter puts them
-next to the one cause that is not a bound.
+next to the causes that are not bounds. A stream that ends at a recheck is not cut short:
+it ends with an event, and is counted in `krm_foyer_access_checks_total` alone.
 
 The usage ratio is the point of these metrics. It shows how close real traffic comes to
 each bound, in one unit for all of them, and it stays meaningful when a limit changes.
