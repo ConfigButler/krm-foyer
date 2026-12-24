@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,7 +29,7 @@ import (
 )
 
 // Room Pass's QR login through krm-foyer (docs/room-pass.md), in a real browser, against
-// Room Pass 2.1.0 and the Dex behind it (test/e2e/cluster/room-pass.sh): a participant
+// Room Pass 2.2.0 and the Dex behind it (test/e2e/cluster/room-pass.sh): a participant
 // scans the code on the presenter's screen, types a display name, and is signed in to
 // the application through krm-foyer, with Kubernetes naming them as Room Pass's rules
 // say. Three programs share the application's host, room.localhost: krm-foyer-room,
@@ -87,17 +88,13 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 
 	It("signs the participant in with only a display name, and returns to the application's page", func() {
 		run(tab,
-			chromedp.SendKeys("#rp-name", name, chromedp.ByID),
-			chromedp.Click(`form[action="/join"] button`),
+			chromedp.SendKeys(chromedp.ID("rp-name"), name),
+			chromedp.Click(chromedp.CSS(`form[action="/join"] button`)),
 		)
 		Eventually(func() string {
-			var location string
-			run(tab, chromedp.Location(&location))
-			return location
+			return read(tab, chromedp.Location())
 		}).WithTimeout(20 * time.Second).Should(Equal(room.url + "/room/"))
-		var heading string
-		run(tab, chromedp.Text("p", &heading))
-		Expect(heading).To(Equal("You are in the room."))
+		Expect(read(tab, chromedp.Text(chromedp.CSS("p")))).To(Equal("You are in the room."))
 	})
 
 	It("shows connector room-pass and the display name in /auth/session, and keeps every credential from the page", func() {
@@ -109,13 +106,8 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 		Expect(s.Email).To(Equal(email))
 		Expect(s.Groups).To(Equal([]string{room.audienceGroup}))
 
-		var cookies, storage string
-		run(tab,
-			chromedp.Evaluate(`document.cookie`, &cookies),
-			chromedp.Evaluate(`JSON.stringify([localStorage, sessionStorage])`, &storage),
-		)
-		Expect(cookies).To(BeEmpty(), "every cookie on the application's host must be HttpOnly")
-		Expect(storage).To(Equal("[{},{}]"))
+		Expect(inPage(tab, `document.cookie`)).To(BeEmpty(), "every cookie on the application's host must be HttpOnly")
+		Expect(inPage(tab, `JSON.stringify([localStorage, sessionStorage])`)).To(Equal("[{},{}]"))
 		Expect(inPage(tab, `fetch('/auth/session').then(r => r.text())`)).NotTo(MatchRegexp(jwtShape))
 	})
 
@@ -192,12 +184,10 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 		Expect(room.sessionWith(copied)).To(Equal(http.StatusOK))
 
 		By("Room Pass: its sign-out form on /join, a POST with its own CSRF proof")
-		run(tab, chromedp.Navigate(room.url+"/join"), chromedp.WaitVisible(`form[action="/logout"] button`))
-		var welcome string
-		run(tab, chromedp.Text("body", &welcome))
-		Expect(welcome).To(ContainSubstring("You’re already enrolled as " + display))
+		run(tab, chromedp.Navigate(room.url+"/join"), chromedp.WaitVisible(chromedp.CSS(`form[action="/logout"] button`)))
+		Expect(read(tab, chromedp.Text(chromedp.CSS("body")))).To(ContainSubstring("You’re already enrolled as " + display))
 		Expect(cookieNamed(tab, room.url, "__Host-rp-session")).NotTo(BeEmpty())
-		run(tab, chromedp.Click(`form[action="/logout"] button`))
+		run(tab, chromedp.Click(chromedp.CSS(`form[action="/logout"] button`)))
 		Eventually(func() bool {
 			_, field := joinPage(tab)
 			return field
@@ -207,8 +197,7 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 		By("so a new scan asks for a name again: this browser is no participant any more")
 		follow(tab, fx.foyerURL+"/", room.url+"/join-room?code="+room.currentCode())
 		atJoinPage(tab)
-		var page string
-		run(tab, chromedp.Text("body", &page))
+		page := read(tab, chromedp.Text(chromedp.CSS("body")))
 		Expect(page).To(ContainSubstring("Choose a display name to join."))
 		Expect(page).NotTo(ContainSubstring("already enrolled"))
 	})
@@ -422,18 +411,18 @@ func (r roomFixture) probe(ctx context.Context, ns, labels, target string) (stri
 }
 
 // busyboxImage is start-cluster.sh's busybox.
-const busyboxImage = "busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+const busyboxImage = "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
 // follow opens page, then a link on it to target: a navigation that another site
 // started.
 func follow(tab context.Context, page, target string) {
 	GinkgoHelper()
-	run(tab, chromedp.Navigate(page), chromedp.Evaluate(`{
+	run(tab, chromedp.Navigate(page), chromedp.Evaluate[chromedp.Void](`{
 		const a = document.createElement('a');
 		a.href = `+strconv.Quote(target)+`;
 		document.body.append(a);
 		a.click();
-	}`, nil))
+	}`))
 }
 
 // atJoinPage waits for Room Pass's join form and returns its URL. If it never comes,
@@ -444,12 +433,14 @@ func atJoinPage(tab context.Context) string {
 	Eventually(func() bool {
 		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 		defer cancel()
-		var form bool
-		err := chromedp.Run(ctx,
-			chromedp.Location(&location),
-			chromedp.Evaluate(`document.body ? document.body.innerText : ''`, &text),
-			chromedp.Evaluate(`document.readyState === 'complete' && !!document.getElementById('rp-name')`, &form),
-		)
+		var err error
+		if location, err = chromedp.Run(ctx, chromedp.Location()); err != nil {
+			return false
+		}
+		if text, err = chromedp.Run(ctx, chromedp.Evaluate[string](`document.body ? document.body.innerText : ''`)); err != nil {
+			return false
+		}
+		form, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.readyState === 'complete' && !!document.getElementById('rp-name')`))
 		return err == nil && form
 	}).WithTimeout(20*time.Second).WithPolling(250*time.Millisecond).Should(BeTrue(),
 		"no join form; the browser is at %s, which says:\n%.600s", location, text)
@@ -488,14 +479,6 @@ func pageSession(tab context.Context) roomSession {
 	return s
 }
 
-// inPage evaluates script in the tab's page and returns its string result.
-func inPage(tab context.Context, script string) string {
-	GinkgoHelper()
-	var out string
-	run(tab, chromedp.Evaluate(script, &out, awaitPromise))
-	return out
-}
-
 // inPageStatus is the status of a GET of path from the page, or 0 if it failed.
 func inPageStatus(tab context.Context, path string) int {
 	GinkgoHelper()
@@ -524,13 +507,10 @@ func pageWrite(tab context.Context, path, body string) (a struct {
 // cookieNamed is the browser's cookie name for target, HttpOnly or not, or "".
 func cookieNamed(tab context.Context, target, name string) string {
 	GinkgoHelper()
-	var cookies []*network.Cookie
-	run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
-		var err error
-		cookies, err = network.GetCookies().WithURLs([]string{target}).Do(ctx)
-		return err
-	}))
-	for _, c := range cookies {
+	got := read(tab, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
+		return cdp.Call(ctx, t, network.GetCookies, network.GetCookiesParams{URLs: []string{target}})
+	})
+	for _, c := range got.Cookies {
 		if c.Name == name {
 			return c.Value
 		}
@@ -548,8 +528,9 @@ type seenTraffic struct {
 }
 
 func watchTraffic(tab context.Context) *seenTraffic {
+	GinkgoHelper()
 	s := &seenTraffic{}
-	chromedp.ListenTarget(tab, func(ev any) {
+	Expect(chromedp.Listen(tab, func(ev any) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch e := ev.(type) {
@@ -571,7 +552,7 @@ func watchTraffic(tab context.Context) *seenTraffic {
 				}
 			}
 		}
-	})
+	})).To(Succeed())
 	return s
 }
 

@@ -212,7 +212,7 @@ function retryAfter(header, now = Date.now()) {
 }
 
 // dist/version.js
-var VERSION = "0.10.0";
+var VERSION = "0.11.0";
 var PROTOCOL_VERSION = 1;
 
 // dist/sse.js

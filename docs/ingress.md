@@ -434,6 +434,12 @@ spec:
   tls: { secretName: voter-tls }
 ```
 
+**On Traefik 3.8, keep all of a host's routes in one kind.** When a Gateway and an
+`IngressRoute` serve the same host, Traefik 3.8 (seen on 3.8.3) no longer serves the
+Gateway's routes ([traefik#14432](https://github.com/traefik/traefik/issues/14432)). The
+recipe above uses `IngressRoute` alone. The e2e fixture mixes the two, so it runs
+Traefik 3.7.
+
 Traefik sends the check a `GET` with the browser's headers and its own `X-Forwarded-Method`
 and `X-Forwarded-Uri`, and passes a non-2xx answer to the browser as it is: the `401`
 `Status` to a script, the sign-in page or the `302` to a page load. Its `rule`s are

@@ -29,9 +29,17 @@ updates:
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
 
+  # The Kubernetes minor is krm-stream's to choose: gateway/kube compiles against client-go,
+  # so k8s.io/* moves to a new minor together with a krm-stream release, by hand. Dependabot
+  # bumps the modules one at a time and tried k8s.io/api alone, which does not build against
+  # the older client-go; that failed this job, and with it the whole weekly pull request, from
+  # October to December 2026. Patch releases still arrive.
   - package-ecosystem: gomod
     directory: /
     patterns: ["*"]
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     multi-ecosystem-group: all-dependencies
 
   # The shipped image (/) and the devcontainer, so their FROM lines keep moving.

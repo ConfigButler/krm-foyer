@@ -11,7 +11,7 @@
 #                and the non-root `vscode` user.
 
 # Base pinned by digest: the same image krm-stream and the Dockerfile at the repo root build on.
-FROM golang:1.27.1-bookworm@sha256:69a7b9788769bec032d238959b61854e9ae87f57be9029ec04e9885fabf99195 AS ci
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS ci
 
 # NODE_MAJOR -> the current Node LTS line, for the browser helper's tests (`node --test`,
 #   no npm packages). Set here rather than in the tool block below because the apt step
@@ -50,7 +50,8 @@ RUN apt-get update \
 # GOLANGCI_LINT_VERSION -> https://github.com/golangci/golangci-lint/releases
 # TASK_VERSION          -> https://github.com/go-task/task/releases
 # KUBECTL_VERSION / K3D_VERSION -> kept in step with krm-stream, so a local cluster
-#   behaves like the one the stream gateway is tested against.
+#   behaves like the one the stream gateway is tested against. kubectl supports one minor
+#   either side of the server, which is K3S_IMAGE in test/e2e/cluster/start-cluster.sh.
 # ACTIONLINT_VERSION    -> https://github.com/rhysd/actionlint/releases
 # HADOLINT_VERSION      -> https://github.com/hadolint/hadolint/releases
 # HELM_VERSION / HELM_SHA256 -> https://github.com/helm/helm/releases; the checksum is
@@ -60,16 +61,16 @@ RUN apt-get update \
 #   job installs the same version with cosign-installer, so keep the two in step.
 # ORAS_VERSION          -> https://github.com/oras-project/oras/releases
 ENV PATH="/go/bin:/usr/local/go/bin:${PATH}" \
-    GOLANGCI_LINT_VERSION=v2.13.2 \
-    TASK_VERSION=v3.53.1 \
-    KUBECTL_VERSION=v1.37.0 \
+    GOLANGCI_LINT_VERSION=v2.16.0 \
+    TASK_VERSION=v3.55.0 \
+    KUBECTL_VERSION=v1.37.4 \
     K3D_VERSION=v5.9.0 \
     ACTIONLINT_VERSION=1.7.12 \
-    HADOLINT_VERSION=2.15.1 \
-    HELM_VERSION=v4.3.0 \
-    HELM_SHA256=86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb \
-    COSIGN_VERSION=v3.1.3 \
-    ORAS_VERSION=1.3.4
+    HADOLINT_VERSION=2.17.0 \
+    HELM_VERSION=v4.3.3 \
+    HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 \
+    COSIGN_VERSION=v3.1.7 \
+    ORAS_VERSION=1.5.0
 
 RUN test "$(dpkg --print-architecture)" = "amd64" \
     || (echo "This devcontainer currently supports amd64 only." && exit 1)
@@ -85,9 +86,15 @@ RUN curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VE
 RUN curl -fsSL -o /usr/local/bin/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64" \
     && chmod +x /usr/local/bin/k3d
 
-RUN curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
-    | tar -xzO actionlint > /usr/local/bin/actionlint \
+RUN asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+    && base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}" \
+    && curl -fsSL -o /tmp/actionlint.tar.gz "${base}/${asset}" \
+    && curl -fsSL -o /tmp/actionlint-checksums.txt "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" \
+    && awk -v a="${asset}" '$2 == a { print $1 "  /tmp/actionlint.tar.gz" }' /tmp/actionlint-checksums.txt \
+       | sha256sum -c - \
+    && tar -xzO -f /tmp/actionlint.tar.gz actionlint > /usr/local/bin/actionlint \
     && chmod +x /usr/local/bin/actionlint \
+    && rm /tmp/actionlint.tar.gz /tmp/actionlint-checksums.txt \
     && actionlint --version
 
 RUN curl -fsSL -o /tmp/helm.tar.gz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
@@ -123,8 +130,15 @@ RUN asset="oras_${ORAS_VERSION}_linux_amd64.tar.gz" \
     && rm /tmp/oras.tar.gz /tmp/oras-checksums.txt \
     && oras version
 
-RUN curl -fsSL -o /usr/local/bin/hadolint "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
-    && chmod +x /usr/local/bin/hadolint \
+# hadolint's checksum file marks binaries with an asterisk before the name.
+RUN asset="hadolint-linux-x86_64" \
+    && base="https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}" \
+    && curl -fsSL -o /tmp/hadolint "${base}/${asset}" \
+    && curl -fsSL -o /tmp/hadolint-checksums.txt "${base}/checksums.sha256" \
+    && awk -v a="*${asset}" '$2 == a { print $1 "  /tmp/hadolint" }' /tmp/hadolint-checksums.txt \
+       | sha256sum -c - \
+    && install -m 0755 /tmp/hadolint /usr/local/bin/hadolint \
+    && rm /tmp/hadolint /tmp/hadolint-checksums.txt \
     && hadolint --version
 
 WORKDIR /workspaces
@@ -149,11 +163,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # Node comes from the ci stage (NODE_MAJOR there); the Codex CLI below needs it too.
-ENV DLV_VERSION=v1.27.2 \
-    GOPLS_VERSION=v0.23.0 \
-    GOIMPORTS_VERSION=v0.50.0 \
-    STATICCHECK_VERSION=v0.8.1 \
-    CODEX_VERSION=0.154.0
+ENV DLV_VERSION=v1.28.0 \
+    GOPLS_VERSION=v0.25.0 \
+    GOIMPORTS_VERSION=v0.54.0 \
+    STATICCHECK_VERSION=v0.8.2 \
+    CODEX_VERSION=0.180.0
 
 RUN apt-get update \
     && apt-get -y install --no-install-recommends bash-completion \
@@ -179,10 +193,12 @@ RUN printf '%s\n' \
     'fi' \
     >> /etc/bash.bashrc
 
+# `go clean -cache` in the same layer: the build cache would only be dead weight in the image.
 RUN go install github.com/go-delve/delve/cmd/dlv@${DLV_VERSION} \
     && go install golang.org/x/tools/gopls@${GOPLS_VERSION} \
     && go install golang.org/x/tools/cmd/goimports@${GOIMPORTS_VERSION} \
-    && go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}
+    && go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION} \
+    && go clean -cache
 
 RUN groupadd --gid 1000 vscode \
     && useradd --uid 1000 --gid vscode --shell /bin/bash --create-home vscode \
