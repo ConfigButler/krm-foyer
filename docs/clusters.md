@@ -306,8 +306,8 @@ built together:
 
 ## Later: clusters at different hosts
 
-**Decision (2026-12-24): one host for now.** `{cluster}` covers clusters that share a host. Clusters with a URL and a CA each need a
-list instead, such as:
+**Decision (2026-12-24): one host for now.** `{cluster}` covers clusters that share a
+host. Clusters with a URL and a CA each need a list instead, such as:
 
 ```yaml
 kubernetes:

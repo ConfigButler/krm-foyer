@@ -16,31 +16,33 @@ replica, both per-user and shared; sharing asks the API server about every user.
 ## The next step
 
 **One krm-foyer in front of all of an organization's clusters, for pages that stay open all
-day.** Three designs that belong together, built as three pull requests and released as one:
+day.** Two designs that belong together, built as two pull requests and released as one:
 
 | | What | Design |
 | --- | --- | --- |
 | 1 | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
 | 2 | **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
-| 3 | **Refresh.** A session outlives its token, and the issuer is asked again each time | [Live access, part 2](live-access.md#part-2-refresh) |
 
-The first needs neither of the others and closes a gap that exists today. The release waits
-for all three; only refresh may follow in a release of its own, if it takes longer.
+The first does not need the second, and closes a gap that exists today.
 
-**It is done when one e2e spec tells this story.** Alice has a page open on two clusters, for
-longer than one token lives, and never signs in again. Her access to one is removed: within a
-minute that cluster's stream ends with `FORBIDDEN`, and the other carries on. Her account is
-removed at the issuer: within one token lifetime everything ends. The audit logs of both
-clusters say the same.
+**Refresh is designed and waits (2026-12-24).** [Live access, part 2](live-access.md#part-2-refresh)
+has the design. Until it is built, a longer ID token with a matching
+`-session-absolute-timeout` keeps a page signed in, and the first item still ends lost
+cluster access within a minute.
 
-A deployment with one cluster and no refresh changes nothing in its configuration, except the
-two renamed recheck settings if it had set them.
+**It is done when one e2e spec tells this story.** Alice has a page open on two clusters that
+know her by different usernames, with a stream and a native watch on each. Her access to one is
+removed: within a minute both end there, the stream with `FORBIDDEN`, and both on the other
+cluster carry on. The audit logs of the two clusters say the same.
+
+A deployment with one cluster changes nothing in its configuration, except the two renamed
+recheck settings if it had set them.
 
 ## Order of work
 
 After [the next step](#the-next-step), the work should make the existing service usable and
-operable by someone outside this repository. Each change ends with `task verify` green; a checked box requires
-an implemented test, not just a design or a pending spec.
+operable by someone outside this repository. Each change ends with `task verify` green; a
+checked box requires an implemented test, not just a design or a pending spec.
 
 For the audience release, two PRs are specified in the
 [encrypted cookie sessions and configurable login plan](investigations/audience-release-plan.md).
@@ -79,7 +81,7 @@ new design only when multiple replicas or stronger revocation guarantees are req
    Chromium has browser e2e today. Add `/_foyer/access` beside `/auth/whoami` to make
    identity and RBAC problems diagnosable. This establishes
    reuse and identifies which lifecycle features the application actually needs.
-4. **Refresh**, now part of [the next step](#the-next-step). Serialize refresh per
+4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Serialize refresh per
    session, bound it, make logout win every race, never replay a mutation, and scan
    refreshed credentials for leaks. Measure disablement for the chosen issuer
    configuration. This can be delivered and tested on one replica before adding a

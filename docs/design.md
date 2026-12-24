@@ -809,7 +809,7 @@ versioned image and documented supported protocols.
 - [Several clusters](clusters.md): the planned way to name a cluster in the address, and
   to choose the path the API is at. Not built.
 - [Access that ends when it should](live-access.md): the planned recheck of every open
-  answer, and refresh. Not built.
+  answer, and a design for refresh that waits. Not built.
 - [Ingress and TLS](ingress.md): both TLS models, sharing one domain, the login gate,
   and why an ingress never makes the access decision.
 - [Bounds](bounds.md): what krm-foyer limits and why, what it leaves to the API server,

@@ -5,8 +5,9 @@ a team at the issuer, or simply outlive their token. This document designs what 
 does about each while the page is open.
 
 **Status (2026-12-24): design, nothing here is built.** The [service design](design.md) and
-[watches](watches.md) say what holds today. Together with [several clusters](clusters.md)
-this is [the next step](roadmap.md#the-next-step) of krm-foyer.
+[watches](watches.md) say what holds today. Part 1, with [several clusters](clusters.md), is
+[the next step](roadmap.md#the-next-step) of krm-foyer. **Part 2, refresh, waits:** it is
+designed here so that it can be picked up later, and part 1 does not need it.
 
 ## What changes
 
@@ -96,6 +97,8 @@ the API server's Priority and Fairness counts them per user. The
 [rehearsal](bounds.md#measured-the-rehearsal) measures this before it becomes the default.
 
 ## Part 2: refresh
+
+**Not now (2026-12-24).** Nothing in part 1 or in several clusters depends on it.
 
 A session ends with its ID token today. With refresh, the token can be short and the session
 long: krm-foyer gets a new ID token from the issuer while the page is open, and the issuer
