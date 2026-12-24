@@ -26,15 +26,22 @@ type Review struct {
 type Reviews struct {
 	mu      sync.Mutex
 	asked   []Review
-	allows  func(Review) bool
+	answer  func(Review) authorizationv1.SubjectAccessReviewStatus
 	instead http.HandlerFunc
 }
 
 // Allow makes allows decide from now on.
 func (s *Reviews) Allow(allows func(Review) bool) {
+	s.Answer(func(r Review) authorizationv1.SubjectAccessReviewStatus {
+		return authorizationv1.SubjectAccessReviewStatus{Allowed: allows(r)}
+	})
+}
+
+// Answer has answer give the whole status of each review from now on.
+func (s *Reviews) Answer(answer func(Review) authorizationv1.SubjectAccessReviewStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.allows = allows
+	s.answer = answer
 }
 
 // Instead has h answer every review from now on; nil goes back to answering them.
@@ -70,13 +77,16 @@ func (s *Reviews) Serve(w http.ResponseWriter, r *http.Request) bool {
 	}
 	s.mu.Lock()
 	s.asked = append(s.asked, asked)
-	allows, instead := s.allows, s.instead
+	answer, instead := s.answer, s.instead
 	s.mu.Unlock()
 	if instead != nil {
 		instead(w, r)
 		return true
 	}
-	review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: allows == nil || allows(asked)}
+	review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: true}
+	if answer != nil {
+		review.Status = answer(asked)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(review)

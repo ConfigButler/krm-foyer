@@ -211,8 +211,10 @@ func TestAStreamThatCannotBeCheckedEnds(t *testing.T) {
 // A browser that stops reading cannot hold a user's own stream open past lost access: a
 // recheck waits for the write in progress, and the write is bounded.
 func TestAStalledPerUserStreamEndsWithItsAccess(t *testing.T) {
+	const writeTimeout = time.Second
 	ended := make(chan struct{}, 10)
 	reviews := &rechecktest.Reviews{}
+	var written atomic.Int64
 	api := newAPIServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if reviews.Serve(w, r) {
 			return
@@ -222,17 +224,32 @@ func TestAStalledPerUserStreamEndsWithItsAccess(t *testing.T) {
 		for i := 0; r.Context().Err() == nil; i++ { // more than the buffers between hold
 			_, err := io.WriteString(w, `{"type":"MODIFIED","object":{"apiVersion":"hello.krm-foyer.example/v1","kind":"Note",`+
 				`"metadata":{"name":"first","namespace":"hello","uid":"uid-first","resourceVersion":"`+strconv.Itoa(100+i)+`"},`+
-				`"spec":{"text":"`+strings.Repeat("x", 64<<10)+`"}}}`+"\n")
+				`"spec":{"text":"`+strconv.Itoa(i)+strings.Repeat("x", 64<<10)+`"}}}`+"\n") // the same text again would not be sent on
 			if err != nil {
 				return
 			}
+			written.Add(1)
 		}
 	})
 	f := newFoyer(t, api, credentials{token: userToken}, func(c *Config, _ *gate.Config) {
-		c.Recheck, c.WriteTimeout = checker(t, api, 200*time.Millisecond, nil), 300*time.Millisecond
+		c.Recheck, c.WriteTimeout = checker(t, api, 200*time.Millisecond, nil), writeTimeout
 	})
 	f.open(t.Context(), t, notes, nil) // and never read
-	time.Sleep(100 * time.Millisecond)
+	// Stalled: the watch, which would write without end, has been stuck in one write for
+	// a while, because krm-foyer is stuck in one to the browser.
+	for deadline, last := time.Now().Add(within), int64(0); ; {
+		time.Sleep(writeTimeout / 5)
+		now := written.Load()
+		if now > 0 && now == last {
+			break
+		}
+		if last = now; time.Now().After(deadline) {
+			t.Fatal("the stream never stalled")
+		}
+	}
+	if len(ended) > 0 {
+		t.Fatal("the stream ended before its user lost access")
+	}
 	reviews.Allow(func(rechecktest.Review) bool { return false })
 	select {
 	case <-ended:

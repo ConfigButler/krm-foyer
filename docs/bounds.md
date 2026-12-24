@@ -275,7 +275,9 @@ a SelfSubjectAccessReview, sent with the user's own token. Only a yes lets the a
   again. (A shared stream's watch is another identity's, so its user is asked about first.)
 - **No answer is not a yes.** When a review fails, or takes more than 10 seconds, the answer
   ends as one that may be tried again: a stream with `UPSTREAM_UNAVAILABLE`, not terminal,
-  and anything else is cut short. The API server decides on the retry.
+  and anything else is cut short. The API server decides on the retry. An authorizer that
+  failed (`evaluationError`, without an allow or a denial) is no answer either: the API
+  server would have answered the request itself with a 500.
 - **An answer is reused** for `-recheck-decision-ttl` for exactly the same question: the API
   server, the token, the verbs, the resource and both selectors. Ten tabs on one list ask once.
   A review that failed is never reused.

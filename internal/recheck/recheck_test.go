@@ -329,6 +329,54 @@ func TestAFailedReviewIsNoAnswer(t *testing.T) {
 	}
 }
 
+// An API server whose authorizer failed says "not allowed" with an evaluation error. It
+// would have answered the request itself with a 500, so it is no answer here either: not
+// a denial, and never an allow. Another verb that is allowed still settles the question,
+// and an explicit denial is one whatever else failed.
+func TestAReviewTheAuthorizerCouldNotEvaluateIsNoAnswer(t *testing.T) {
+	type status = authorizationv1.SubjectAccessReviewStatus
+	failed := status{EvaluationError: "the-api-servers-own-text"}
+	for name, tc := range map[string]struct {
+		list, watch status
+		want        string
+	}{
+		"both failed":                       {failed, failed, "no answer"},
+		"list failed, watch not allowed":    {failed, status{}, "no answer"},
+		"list not allowed, watch failed":    {status{}, failed, "no answer"},
+		"list failed, watch allowed":        {failed, status{Allowed: true}, "yes"},
+		"allowed, with an error beside it":  {status{Allowed: true, EvaluationError: "x"}, failed, "yes"},
+		"both denied, with an error beside": {status{Denied: true, EvaluationError: "x"}, status{Denied: true, EvaluationError: "x"}, "no"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.Answer(func(r rechecktest.Review) status {
+				return map[string]status{"list": tc.list, "watch": tc.watch}[r.Verb]
+			})
+			err := f.ask(t, aliceToken, pods())
+			got := "no answer"
+			switch {
+			case err == nil:
+				got = "yes"
+			case errors.Is(err, ErrDenied):
+				got = "no"
+			}
+			if got != tc.want {
+				t.Fatalf("%s (%v), want %s", got, err, tc.want)
+			}
+			if tc.want != "no answer" {
+				return
+			}
+			if logs := f.logs.String(); !strings.Contains(logs, "could not check") || strings.Contains(logs, "the-api-servers-own-text") {
+				t.Errorf("logged %s", logs)
+			}
+			f.Allow(func(rechecktest.Review) bool { return true })
+			if err := f.ask(t, aliceToken, pods()); err != nil {
+				t.Errorf("no answer was reused: %v", err)
+			}
+		})
+	}
+}
+
 // A token the API server no longer takes is told apart from access that is gone: signing
 // in again helps against the one and not the other.
 func TestATokenNoLongerTaken(t *testing.T) {

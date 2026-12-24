@@ -69,6 +69,9 @@ func quantile(ds []time.Duration, q float64) time.Duration {
 // the spec's report; docs/bounds.md records runs.
 const streamsEach = 9
 
+// recheckInterval is krm-foyer's default, which the fixture runs with.
+const recheckInterval = 30 * time.Second
+
 // rehearsal is what differs between the two runs.
 type rehearsal struct {
 	shared bool
@@ -152,7 +155,8 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	openAll := time.Since(start)
 	askedOpening, reusedOpening := fx.metric(asked)-baseAsked, fx.metric(reused)-baseReused
 
-	if !r.shared {
+	// Past an interval, the first streams are rightly asked about again.
+	if !r.shared && openAll < recheckInterval {
 		Expect(askedOpening+reusedOpening).To(BeZero(), "krm-foyer asked about streams the API server had just allowed")
 	}
 
@@ -207,7 +211,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	By("holding every stream open past a recheck interval, counting the API server's reviews")
 	askedBefore, reusedBefore := fx.metric(asked), fx.metric(reused)
 	busyBefore, tookBefore := fx.metric("process_cpu_seconds_total"), fx.metric(took)
-	hold := 31 * time.Second
+	hold := recheckInterval + time.Second
 	select {
 	case <-time.After(hold):
 	case <-ctx.Done():

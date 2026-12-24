@@ -133,7 +133,12 @@ func (c *Checker) Ask(ctx context.Context, server url.URL, cred gate.Credential,
 	})
 }
 
-// review asks about each verb until one is allowed.
+// errNotEvaluated is the API server's authorizer failing: "not allowed" with an evaluation
+// error, and no denial. The API server would answer the request itself with a 500.
+var errNotEvaluated = errors.New("the API server could not evaluate the review")
+
+// review asks about each verb until one is allowed. A verb that could not be evaluated
+// might have been: then nothing is known, unless another verb is allowed.
 func (c *Checker) review(ctx context.Context, server url.URL, token string, q Question) error {
 	// Built by hand, with nothing from the environment, for this user alone: no
 	// kubeconfig, no in-cluster service account, no proxy.
@@ -147,6 +152,7 @@ func (c *Checker) review(ctx context.Context, server url.URL, token string, q Qu
 	if err != nil {
 		return err
 	}
+	no := ErrDenied
 	for _, verb := range q.Verbs {
 		attributes := q.Attributes
 		attributes.Verb = verb
@@ -162,8 +168,11 @@ func (c *Checker) review(ctx context.Context, server url.URL, token string, q Qu
 		if got.Status.Allowed && !got.Status.Denied {
 			return nil
 		}
+		if got.Status.EvaluationError != "" && !got.Status.Denied {
+			no = errNotEvaluated
+		}
 	}
-	return ErrDenied
+	return no
 }
 
 // key is everything the answer to q depends on: the API server asked, the token, and the
@@ -191,6 +200,9 @@ func IsNo(err error) bool { return errors.Is(err, ErrDenied) || errors.Is(err, E
 func class(err error) string {
 	if errors.Is(err, kube.ErrRedirectRefused) {
 		return "redirect"
+	}
+	if errors.Is(err, errNotEvaluated) {
+		return "not_evaluated"
 	}
 	return upstream.Class(err)
 }
