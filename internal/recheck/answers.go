@@ -32,7 +32,8 @@ type Answers struct {
 type answer struct {
 	done chan struct{} // closed once err is set
 	err  error
-	at   time.Time
+	// at is when it was asked for. The API server decided no earlier.
+	at time.Time
 }
 
 // NewAnswers returns answers that are reused for ttl. isNo tells an error that is the API
@@ -65,7 +66,7 @@ func (a *Answers) Ask(ctx context.Context, question string, timeout time.Duratio
 		reused = false
 	}
 	if !reused {
-		e = &answer{done: make(chan struct{})}
+		e = &answer{done: make(chan struct{}), at: now}
 		a.entries[question] = e
 		// Not the caller's context: others may come to wait for this answer, and the
 		// caller leaving must not fail them.
@@ -93,7 +94,7 @@ func (a *Answers) ask(ctx context.Context, question string, e *answer, timeout t
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	e.err, e.at = err, a.now()
+	e.err = err
 	if err != nil && !a.isNo(err) && a.entries[question] == e {
 		delete(a.entries, question)
 	}

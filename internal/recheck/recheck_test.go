@@ -232,6 +232,28 @@ func TestTwoAPIServersNeverShareAnAnswer(t *testing.T) {
 	}
 }
 
+// An answer is as old as its question. The API server may have decided at the start of a
+// slow review, so counting from its end would let access outlive the bound of docs/bounds.md
+// by as long as the review took.
+func TestAnAnswerAgesFromWhenItWasAsked(t *testing.T) {
+	f := newFixture(t)
+	f.Allow(func(rechecktest.Review) bool {
+		f.clock.advance(DefaultDecisionTTL - time.Second) // decided, and then slow to arrive
+		return true
+	})
+	if err := f.ask(t, aliceToken, pods()); err != nil {
+		t.Fatal(err)
+	}
+	f.Allow(func(rechecktest.Review) bool { return false })
+	if err := f.ask(t, aliceToken, pods()); err != nil {
+		t.Errorf("not reused within its lifetime: %v", err)
+	}
+	f.clock.advance(time.Second)
+	if err := f.ask(t, aliceToken, pods()); !errors.Is(err, ErrDenied) {
+		t.Errorf("an answer asked for a whole lifetime ago was reused: %v", err)
+	}
+}
+
 // A question asked by many at once is asked once, and whoever leaves meanwhile spoils it
 // for nobody.
 func TestAQuestionAskedAtOnceIsAskedOnce(t *testing.T) {

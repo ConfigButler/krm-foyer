@@ -269,7 +269,9 @@ a SelfSubjectAccessReview, sent with the user's own token. Only a yes lets the a
 - **The question is the request's own.** The resource, namespace, name and subresource are
   read from the path that was checked and forwarded, as the API server reads them. A field
   selector that requires one `metadata.name` counts as the name, so a role that names one
-  object keeps a watch of it. Both selectors go along, for authorizers that use them.
+  object keeps a watch of it. Both selectors go along, for authorizers that use them,
+  except for the deprecated `/watch/` paths, for which Kubernetes tells its own authorizers
+  none either.
 - **Nothing is asked at opening.** The API server has just decided the request itself, so the
   first question comes one interval later. The same holds when a per-user stream opens its watch
   again. (A shared stream's watch is another identity's, so its user is asked about first.)
@@ -280,7 +282,7 @@ a SelfSubjectAccessReview, sent with the user's own token. Only a yes lets the a
   server would have answered the request itself with a 500.
 - **An answer is reused** for `-recheck-decision-ttl` for exactly the same question: the API
   server, the token, the verbs, the resource and both selectors. Ten tabs on one list ask once.
-  A review that failed is never reused.
+  Its age counts from when it was asked for. A review that failed is never reused.
 
 Lost access therefore ends an open answer within the interval, plus the reuse of an answer,
 plus one check of at most 10 seconds: 50 seconds at the defaults. A stream may add one write
