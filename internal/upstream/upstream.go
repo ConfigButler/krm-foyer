@@ -1,4 +1,5 @@
-// Package upstream names what went wrong reaching the API server, in words krm-foyer
+// Package upstream is what the proxy and the streams share about reaching the API
+// server: where it is (ServerURL), and names for what went wrong, in words krm-foyer
 // chooses. An error's own text is never logged: the API server, an aggregated API
 // behind it, or whatever answered instead writes part of it, and it could hold
 // anything, a token among it. Logs say which kind of failure it was, and the rest

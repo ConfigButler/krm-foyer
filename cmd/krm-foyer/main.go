@@ -107,7 +107,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	fs.StringVar(&secretFile, "oidc-client-secret-file", "", "a file holding the client secret")
 	fs.StringVar(&issuerCAFile, "oidc-ca-file", "", "extra CA certificates (PEM) to trust for the issuer, besides the system's")
 	fs.StringVar(&scopes, "oidc-scopes", strings.Join(auth.DefaultScopes, ","), "comma-separated scopes to ask for at login")
-	fs.StringVar(&apiServer, "kubernetes-server", "", "the API server's URL, such as https://kubernetes.default.svc")
+	fs.StringVar(&apiServer, "kubernetes-server", "", "the API server's URL, such as https://kubernetes.default.svc, with the path the API is at, if any")
 	fs.StringVar(&apiServerCA, "kubernetes-ca-file", "", "the CA certificates (PEM) that sign the API server's certificate")
 	fs.StringVar(&sessionKeysFile, "session-keys-file", "",
 		"a file of the keys session cookies are sealed with, one per line in standard base64, 32 bytes each: "+

@@ -264,7 +264,9 @@ func (f *fixture) credentialLeaks() (leaks []string, responses int) {
 			}
 		}
 	}
-	check("krm-foyer's log", fx.kubectl("-n", f.foyerNamespace, "logs", "deployment/krm-foyer", "--tail=-1"))
+	for _, release := range []string{"krm-foyer", "krm-foyer-path"} {
+		check(release+"'s log", fx.kubectl("-n", f.foyerNamespace, "logs", "deployment/"+release, "--tail=-1"))
+	}
 	return leaks, len(seen)
 }
 

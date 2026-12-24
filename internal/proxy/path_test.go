@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Paths real Kubernetes clients send are forwarded, minus /k8s and nothing else.
@@ -34,6 +35,10 @@ func TestCheckPathAccepts(t *testing.T) {
 		// A character that needs encoding is left for the API server to judge.
 		"/k8s/api/v1/namespaces/team-a/configmaps/a%20b",
 		"/k8s/api/v1/namespaces/team-a/configmaps/%25",
+		// RBAC allows names like these, and no reader takes them for dot segments.
+		"/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/team%5Cadmin;v=1",
+		"/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/..team",
+		"/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/...",
 	} {
 		got, refused := CheckPath(raw)
 		if refused != nil {
@@ -74,6 +79,20 @@ func TestCheckPathRejectsNonCanonical(t *testing.T) {
 		"/k8s/api/v1/a\x00b",
 		"/k8s/api/v1/caf\xc3\xa9",
 		"/k8s/api/v1/a#b",
+		// Dot segments to a server that takes "\" for "/", drops ";" parameters, or
+		// decodes more than once.
+		"/k8s/api/..%5C..%5Cother",
+		"/k8s/api/a%5C..",
+		"/k8s/api/..;/other",
+		"/k8s/api/..;x=1/other",
+		"/k8s/api/..%3B/other",
+		"/k8s/api/.;/other",
+		"/k8s/api/%252E%252E/other",
+		"/k8s/api/%252e./other",
+		"/k8s/api/%25252E%25252E/other",
+		"/k8s/api/..%252Fother",
+		"/k8s/api/..%255Cother",
+		"/k8s/api/%25zz%255C%252E%252E",
 	} {
 		_, refused := CheckPath(raw)
 		if refused == nil || refused.Status != http.StatusBadRequest {
@@ -120,6 +139,19 @@ func TestCheckPathUnsupportedSubresources(t *testing.T) {
 		if refused == nil || refused.Status != http.StatusNotImplemented {
 			t.Errorf("CheckPath(%q) = %v, want 501", raw, refused)
 		}
+	}
+}
+
+// The check runs before anyone is known to be signed in, so a long path must not cost
+// more than its length: decoding "%2525...", one layer at a time, would.
+func TestCheckPathIsLinear(t *testing.T) {
+	raw := "/k8s/api/" + "%" + strings.Repeat("25", 400_000)
+	start := time.Now()
+	if _, refused := CheckPath(raw); refused != nil {
+		t.Fatalf("refused: %v", refused)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("a path of %d bytes took %v", len(raw), took)
 	}
 }
 

@@ -77,6 +77,8 @@ bugs are here, where they are cheap to find:
   The table covers [path hygiene](design.md#access): encoded slashes, `..`, repeated
   slashes and needless percent-encoding are all rejected. The fuzz property: for any path
   accepted, the path sent upstream is byte-for-byte the path received, minus `/k8s`.
+  With an API server at a path, two more: no accepted request leaves that path, and the
+  proxy and client-go write it as the same bytes.
   That is the
   [one-parser rule](ingress.md#why-routing-by-path-is-safe-when-forward-auth-is-not)
   in test form.
@@ -392,6 +394,12 @@ Beside it runs a second, brief krm-foyer, a second release of the chart with
 seconds after login, a session check every second, responses cut short after 20
 seconds, and per session two requests in flight and ten at once, then one a second. The specs that wait for a session to expire or a bound to be reached use it, on
 a NodePort of its own, so no other spec has to race its session.
+
+A third, with [foyer-path-values.yaml](../test/e2e/cluster/foyer-path-values.yaml) on top,
+has its API server at a path: the same API server, behind an nginx that serves it at
+`/clusters/e2e` ([api-path-nginx.conf](../test/e2e/cluster/api-path-nginx.conf)) and
+answers everything else with a success of its own, so a request that left the path would be
+loud.
 
 The front door is Gateway API, implemented by Traefik: the official chart. k3s's own
 Traefik is disabled, so k3s stays minimal, and

@@ -32,7 +32,8 @@ import (
 
 // Config is what streams need to reach one API server.
 type Config struct {
-	// Server is the API server's URL: https, with no path.
+	// Server is the API server's URL: https, and the path it is at, if any, which goes
+	// before the path of every request (see upstream.ServerURL).
 	Server *url.URL
 	// RootCAs verifies the API server's certificate. Nil means the system roots.
 	RootCAs *x509.CertPool
@@ -67,16 +68,16 @@ type Streams struct {
 
 // New returns streams from cfg.Server.
 func New(cfg Config) (*Streams, error) {
-	if cfg.Server == nil || cfg.Server.Scheme != "https" || cfg.Server.Host == "" ||
-		(cfg.Server.Path != "" && cfg.Server.Path != "/") || cfg.Server.RawQuery != "" || cfg.Server.User != nil {
-		return nil, fmt.Errorf("API server must be an https URL with no path, query or user info, got %q", cfg.Server)
+	server, err := upstreamerr.ServerURL(cfg.Server)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Gate == nil {
 		return nil, errors.New("no gate")
 	}
 	s := &Streams{
 		identities: newIdentities(nil),
-		server:     url.URL{Scheme: cfg.Server.Scheme, Host: cfg.Server.Host},
+		server:     server,
 		// The same pinned transport as the proxy's. The user's token is added per
 		// request by client-go, from the rest.Config built for that user alone.
 		transport: &http.Transport{

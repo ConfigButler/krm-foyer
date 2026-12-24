@@ -1,0 +1,21 @@
+# A krm-foyer in the e2e fixture whose API server is at a path (api-path.sh): the same
+# API server, behind https://api-path.fixture.svc/clusters/e2e. Installed on top of
+# foyer-values.yaml, as the brief one is: the same image, certificate, public URL and Dex
+# client, with session keys and a NodePort of its own.
+kubernetes:
+  server: https://api-path.fixture.svc/clusters/e2e
+  # The front's certificate is from the fixture CA, as the issuer's is.
+  caConfigMap:
+    name: krm-foyer-issuer-ca
+sharedWatches:
+  serviceAccount:
+    create: false
+    name: krm-foyer-shared
+# The same bait as the main instance.
+serviceAccount:
+  create: false
+  name: krm-foyer
+sessionKeys:
+  secretName: krm-foyer-path-session-keys
+service:
+  nodePort: 30446

@@ -48,6 +48,9 @@ func (f *fixture) frontDoorBrowser() *browser { return f.browserVia(f.frontDoorT
 // nginxBrowser reaches the origin through docs/ingress.md's nginx recipe.
 func (f *fixture) nginxBrowser() *browser { return f.browserVia(f.nginxTransport) }
 
+// pathBrowser reaches the krm-foyer whose API server is at a path.
+func (f *fixture) pathBrowser() *browser { return f.browserVia(f.pathTransport) }
+
 func (f *fixture) browserVia(transport http.RoundTripper) *browser {
 	jar, err := cookiejar.New(nil)
 	Expect(err).NotTo(HaveOccurred())

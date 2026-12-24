@@ -27,7 +27,8 @@ import (
 
 // Config is what the proxy needs to reach one API server.
 type Config struct {
-	// Server is the API server's URL: https, with no path.
+	// Server is the API server's URL: https, and the path it is at, if any, which goes
+	// before the path of every request (see upstream.ServerURL).
 	Server *url.URL
 	// RootCAs verifies the API server's certificate. Nil means the system roots.
 	RootCAs *x509.CertPool
@@ -55,9 +56,9 @@ type Proxy struct {
 
 // New returns a proxy to cfg.Server.
 func New(cfg Config) (*Proxy, error) {
-	if cfg.Server == nil || cfg.Server.Scheme != "https" || cfg.Server.Host == "" ||
-		(cfg.Server.Path != "" && cfg.Server.Path != "/") || cfg.Server.RawQuery != "" || cfg.Server.User != nil {
-		return nil, fmt.Errorf("API server must be an https URL with no path, query or user info, got %q", cfg.Server)
+	server, err := upstream.ServerURL(cfg.Server)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Gate == nil {
 		return nil, errors.New("no gate")
@@ -71,7 +72,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	cfg.Gate.Metrics().BoundLimit(metrics.BoundResponseBytes, float64(maxBytes))
 	return &Proxy{
-		server: url.URL{Scheme: cfg.Server.Scheme, Host: cfg.Server.Host},
+		server: server,
 		transport: &http.Transport{
 			// Pinned: never HTTP_PROXY or friends from the environment.
 			Proxy:               nil,
@@ -148,14 +149,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL = &url.URL{
-				Scheme: p.server.Scheme, Host: p.server.Host,
-				// Opaque is written to the request line as is, so the path sent is
-				// byte-for-byte the path checked. CheckPath refused "//", so Go
-				// cannot read it as an authority.
-				Opaque:   path,
-				RawQuery: pr.In.URL.RawQuery,
-			}
+			pr.Out.URL = p.upstreamURL(path, pr.In.URL.RawQuery)
 			pr.Out.Host = ""
 			h := http.Header{}
 			for _, k := range requestHeaders {
@@ -190,6 +184,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	rp.ServeHTTP(&headWriter{ResponseWriter: w}, r)
+}
+
+// upstreamURL is where a request for path, as CheckPath returned it, goes.
+func (p *Proxy) upstreamURL(path, query string) *url.URL {
+	return &url.URL{
+		Scheme: p.server.Scheme, Host: p.server.Host,
+		// Opaque is written to the request line as is, so the path sent is the API
+		// server's own and then byte-for-byte the path checked. ServerURL and CheckPath
+		// refused "//", so Go cannot read it as an authority.
+		Opaque:   p.server.Path + path,
+		RawQuery: query,
+	}
 }
 
 // maxAuditIDBytes is the longest Audit-ID passed on. A UUID has 36, and
