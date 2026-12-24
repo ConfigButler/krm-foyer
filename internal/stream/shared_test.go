@@ -26,6 +26,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 )
 
 const (
@@ -252,7 +253,8 @@ func sharedFoyerChecking(t *testing.T, api *sharedAPI, creds gate.Credentials, m
 	return newFoyer(t, api.apiServer, creds, func(c *Config, g *gate.Config) {
 		g.Metrics = m
 		g.SessionCheckInterval = checks
-		c.Shared = &SharedConfig{TokenFile: file, Resources: resources, RecheckInterval: recheck, DecisionTTL: recheck / 2}
+		c.Shared = &SharedConfig{TokenFile: file, Resources: resources}
+		c.Recheck = checker(t, api.apiServer, recheck, m)
 		for _, a := range adjust {
 			a(c)
 		}
@@ -375,9 +377,9 @@ func TestStreamsOfOneScopeShareOneWatch(t *testing.T) {
 		"krm_foyer_shared_subscriptions_open":                "6",
 		`krm_foyer_upstream_watches_open{identity="shared"}`: "1",
 		userWatches: "0",
-		`krm_foyer_access_checks_total{result="allowed",source="api_server"}`: "2",
-		`krm_foyer_access_checks_total{result="allowed",source="cache"}`:      "4",
-		`krm_foyer_subject_reviews_total{result="resolved"}`:                  "6",
+		`krm_foyer_access_checks_total{identity="shared",result="allowed",source="api_server"}`: "2",
+		`krm_foyer_access_checks_total{identity="shared",result="allowed",source="cache"}`:      "4",
+		`krm_foyer_subject_reviews_total{result="resolved"}`:                                    "6",
 	} {
 		if got := gauge(t, m, series); got != want {
 			t.Errorf("%s %s, want %s", series, got, want)
@@ -690,7 +692,7 @@ func TestParseResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"", filepath.Join(t.TempDir(), "missing"), empty} {
-		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t),
+		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t),
 			Shared: &SharedConfig{TokenFile: file, Resources: got}}); err == nil {
 			t.Errorf("shared watches with token file %q were taken", file)
 		}
@@ -729,7 +731,7 @@ func TestParseNamespacedResources(t *testing.T) {
 		"shared everywhere and in some namespaces": {TokenFile: file, Resources: everywhere, NamespacedResources: got},
 		"shared in no namespace":                   {TokenFile: file, NamespacedResources: []NamespacedResource{{GroupResource: cms}}},
 	} {
-		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t), Shared: &cfg}); err == nil {
+		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t), Shared: &cfg}); err == nil {
 			t.Errorf("%s was taken", name)
 		}
 	}
@@ -809,8 +811,8 @@ func TestDecisionsAreReusedForTheSameQuestionOnly(t *testing.T) {
 	})
 	now := time.Now()
 	var clock sync.Mutex
-	d := &decisions{check: check, ttl: time.Minute, metrics: nil, entries: map[string]*decision{},
-		now: func() time.Time { clock.Lock(); defer clock.Unlock(); return now }}
+	d := &decisions{check: check, answers: recheck.NewAnswers(time.Minute,
+		func() time.Time { clock.Lock(); defer clock.Unlock(); return now }, isDenial, metrics.IdentityShared, nil)}
 	reader := subscriber{subject: kube.Subject{User: "alice", Groups: []string{"readers"}}}
 	other := subscriber{subject: kube.Subject{User: "alice", Groups: []string{"writers"}}}
 	scope := gateway.Scope{Group: "hello.krm-foyer.example", Version: "v1", Resource: "notes", Namespace: "hello"}
@@ -912,7 +914,7 @@ func FuzzDecisionsAreTransparent(f *testing.F) {
 			check: gateway.AuthorizerFunc(func(_ context.Context, p gateway.Principal, s gateway.Scope) error {
 				return oracle(p.(subscriber), s)
 			}),
-			ttl: 10 * time.Second, now: func() time.Time { return now }, entries: map[string]*decision{},
+			answers: recheck.NewAnswers(10*time.Second, func() time.Time { return now }, isDenial, metrics.IdentityShared, nil),
 		}
 		for i := 0; i+1 < len(ops); i += 2 {
 			if ops[i] == 255 { // time passes

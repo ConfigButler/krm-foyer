@@ -8,25 +8,26 @@ package stream
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
 	"github.com/ConfigButler/krm-stream/gateway/kube"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
@@ -41,6 +42,9 @@ type Config struct {
 	// request and response is held to. A stream is cut short by it like any other
 	// response.
 	Gate *gate.Gate
+	// Recheck asks the API server again about the user of every open stream. Nil, or one
+	// whose interval is zero, asks nothing. Shared watches need one.
+	Recheck *recheck.Checker
 	// Shared turns shared watches on for some resources. Nil streams every
 	// resource with the user's own token.
 	Shared *SharedConfig
@@ -60,6 +64,7 @@ type Streams struct {
 	gate      *gate.Gate
 	logger    *slog.Logger
 	writes    time.Duration
+	recheck   *recheck.Checker
 	// shared is nil without shared watches.
 	shared *shared
 	// identities are /auth/check's reused answers to who a token belongs to.
@@ -78,21 +83,13 @@ func New(cfg Config) (*Streams, error) {
 	s := &Streams{
 		identities: newIdentities(nil),
 		server:     server,
-		// The same pinned transport as the proxy's. The user's token is added per
-		// request by client-go, from the rest.Config built for that user alone.
-		transport: &http.Transport{
-			// Pinned: never HTTP_PROXY or friends from the environment.
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSClientConfig:     &tls.Config{RootCAs: cfg.RootCAs, MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout: 10 * time.Second,
-			ForceAttemptHTTP2:   true,
-			MaxIdleConnsPerHost: 100,
-			IdleConnTimeout:     90 * time.Second,
-		},
-		gate:   cfg.Gate,
-		logger: cfg.Gate.Logger(),
-		writes: cfg.WriteTimeout,
+		// The user's token is added per request by client-go, from the rest.Config built
+		// for that user alone.
+		transport: upstreamerr.Transport(cfg.RootCAs),
+		recheck:   cfg.Recheck,
+		gate:      cfg.Gate,
+		logger:    cfg.Gate.Logger(),
+		writes:    cfg.WriteTimeout,
 	}
 	if s.writes == 0 {
 		s.writes = DefaultWriteTimeout
@@ -138,15 +135,17 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Scopes: gateway.ScopePolicy{Targets: []string{""}, AnyResource: true, AllowLabelSelector: true},
 		StreamConfig: gateway.StreamConfig{
 			// Kubernetes decides: every watch is opened with the user's own token, and
-			// the API server refuses what RBAC does not allow.
-			Authorizer:  gateway.AllowAll{},
+			// the API server refuses what RBAC does not allow. While the watch is open, the
+			// API server is asked again whether that still holds.
+			Authorizer:  u,
 			Clients:     u.backend,
 			Projections: gateway.ProjectionPolicyFunc(project),
 			Diagnostics: func(d gateway.Diagnostic) { s.diagnose(a, d) },
 			// Every write to the browser is bounded, so one that stopped reading ends its
 			// stream rather than holding it, and a shared stream's rechecks, which wait
 			// for the write in progress.
-			WriteTimeout: s.writes,
+			WriteTimeout:            s.writes,
+			ReauthorizationInterval: s.recheck.Interval(), ReauthorizationTimeout: recheck.Timeout,
 		},
 	}
 	// A scope the gateway refuses goes the user's way, and is refused there.
@@ -158,7 +157,6 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is asked whether this user may list and watch the scope: before the stream
 		// is served from it, at each new snapshot, and every recheck interval.
 		opts.Authorizer = sh.authorize
-		opts.ReauthorizationInterval, opts.ReauthorizationTimeout = sh.interval, CheckTimeout
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch
 		// those alone.
@@ -227,6 +225,61 @@ func class(err error) string {
 type upstream struct {
 	streams   *Streams
 	userAgent string
+	// watching is whether the stream's watch is open.
+	watching atomic.Bool
+}
+
+// Authorize asks the API server whether the user behind p may still list or watch scope,
+// for krm-stream, which asks when a stream opens, at each new snapshot and every recheck
+// interval. The first two are about to open a watch as the user, which the API server
+// decides itself; so there is something to ask only while a watch is open.
+func (u *upstream) Authorize(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
+	if !u.watching.Load() {
+		return nil
+	}
+	cred, ok := p.(gate.Credential)
+	if !ok {
+		return gateway.Unauthenticated("not signed in")
+	}
+	err := u.streams.recheck.Ask(ctx, u.streams.server, cred, questionOf(scope))
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, recheck.ErrDenied):
+		return &gateway.StreamError{Code: gateway.CodeForbidden, Terminal: true, Cause: err,
+			Message: "Kubernetes no longer lets you list or watch " + scope.Resource}
+	case errors.Is(err, recheck.ErrTokenRefused):
+		return gateway.Unauthenticated("the API server does not accept this session's token")
+	case errors.Is(err, context.Canceled):
+		return err // the stream is ending for a reason of its own
+	default:
+		return couldNotCheck(err)
+	}
+}
+
+// questionOf is what a stream of scope is asked about: what its watch asked the API server
+// for. The same list or watch through /k8s asks the same, and shares its answer.
+func questionOf(scope gateway.Scope) recheck.Question {
+	a := authorizationv1.ResourceAttributes{
+		Group: scope.Group, Version: scope.Version, Resource: scope.Resource, Namespace: scope.Namespace, Name: scope.Name,
+	}
+	if scope.Name != "" { // how krm-stream watches one object
+		a.FieldSelector = &authorizationv1.FieldSelectorAttributes{RawSelector: "metadata.name=" + scope.Name}
+	}
+	if scope.LabelSelector != "" {
+		a.LabelSelector = &authorizationv1.LabelSelectorAttributes{RawSelector: scope.LabelSelector}
+	}
+	return recheck.Question{Verbs: []string{"list", "watch"}, Attributes: a}
+}
+
+// couldNotCheck ends a stream whose user could not be asked about: not an allow, and not
+// terminal. The browser opens it again later, and the API server decides then.
+func couldNotCheck(err error) error {
+	delay, _ := apierrors.SuggestsClientDelay(err)
+	se := gateway.UpstreamUnavailable("the API server could not say whether you may still read this; retry later",
+		time.Duration(delay)*time.Second)
+	se.Cause = err
+	return se
 }
 
 // backend returns a krm-stream backend that acts as the user behind p. The gateway
@@ -240,7 +293,7 @@ func (u *upstream) backend(_ context.Context, _ string, p gateway.Principal) (ga
 	if err != nil {
 		return nil, err
 	}
-	return &backend{streams: u.streams, kube: kb}, nil
+	return &backend{user: u, kube: kb}, nil
 }
 
 // userConfig reaches the API server as the user behind cred. Built by hand, with
@@ -260,8 +313,8 @@ func (u *upstream) userConfig(cred gate.Credential) *rest.Config {
 // backend is krm-stream's Kubernetes backend, counting the watches open at the API
 // server.
 type backend struct {
-	streams *Streams
-	kube    *kube.Backend
+	user *upstream
+	kube *kube.Backend
 }
 
 func (b *backend) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watcher, error) {
@@ -269,7 +322,12 @@ func (b *backend) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watch
 	if err != nil {
 		return nil, err
 	}
-	return &watcher{Watcher: w, done: b.streams.gate.Metrics().UpstreamWatch(metrics.IdentityUser)}, nil
+	closed := b.user.streams.gate.Metrics().UpstreamWatch(metrics.IdentityUser)
+	b.user.watching.Store(true)
+	return &watcher{Watcher: w, done: func() {
+		b.user.watching.Store(false)
+		closed()
+	}}, nil
 }
 
 // watcher passes on an open watch's events, and counts the watch while it is open.

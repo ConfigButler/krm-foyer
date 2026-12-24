@@ -59,7 +59,8 @@ func TestParseConfigWithLogin(t *testing.T) {
 		l.gate.MaxSessionConcurrentRequests != 64 || l.gate.MaxConcurrentRequests != 2000 ||
 		l.gate.MaxSessionStreams != 32 || l.gate.MaxStreams != 2000 ||
 		l.gate.SessionRequestRate != 20 || l.gate.SessionRequestBurst != 100 ||
-		l.kubernetes.MaxResponseBytes != 32<<20 || l.streamWrites != 10*time.Second {
+		l.kubernetes.MaxResponseBytes != 32<<20 || l.streamWrites != 10*time.Second ||
+		l.recheck.Interval != 30*time.Second || l.recheck.DecisionTTL != 10*time.Second {
 		t.Fatalf("%+v", l)
 	}
 }
@@ -85,7 +86,7 @@ func TestParseConfigLogin(t *testing.T) {
 }
 
 // Shared watches are off unless asked for, and take the resources and the token
-// file they are given, with the recheck defaults.
+// file they are given, with the request rate's default.
 func TestParseConfigSharedWatches(t *testing.T) {
 	secret := files(map[string]string{"/secret": "s3cret", "/keys": testSessionKeys})
 	cfg, err := parseConfig(loginArgs, secret, io.Discard)
@@ -101,7 +102,7 @@ func TestParseConfigSharedWatches(t *testing.T) {
 	if sh == nil || sh.TokenFile != "/token" || len(sh.Resources) != 2 ||
 		sh.Resources[0].Group != "hello.krm-foyer.example" || sh.Resources[0].Resource != "notes" ||
 		sh.Resources[1].Group != "" || sh.Resources[1].Resource != "configmaps" ||
-		sh.RecheckInterval != 30*time.Second || sh.DecisionTTL != 10*time.Second || sh.QPS != 100 {
+		sh.QPS != 100 {
 		t.Fatalf("%+v", sh)
 	}
 
@@ -118,6 +119,14 @@ func TestParseConfigSharedWatches(t *testing.T) {
 		sh.NamespacedResources[0].AllowAllNamespaces ||
 		!slices.Equal(sh.NamespacedResources[0].Namespaces, []string{"voter", "team"}) {
 		t.Fatalf("%+v", sh)
+	}
+}
+
+// Rechecks are turned off with an interval of 0, whatever the decision lifetime is.
+func TestParseConfigTurnsRechecksOff(t *testing.T) {
+	cfg, err := parseConfig(append(loginArgs, "-recheck-interval", "0"), files(map[string]string{"/secret": "s", "/keys": testSessionKeys}), io.Discard)
+	if err != nil || cfg.login.recheck.Interval != 0 {
+		t.Fatalf("%+v, %v", cfg.login, err)
 	}
 }
 
@@ -182,9 +191,14 @@ func TestParseConfigRefuses(t *testing.T) {
 		"shared both ways": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-namespaced-resources", "voter/configmaps",
 			"-shared-watch-token-file", "/token"), secret, "name it once"},
 		"namespaced without login": {[]string{"-shared-watch-namespaced-resources", "voter/configmaps"}, nil, "need the sign-in flags"},
-		"decisions outlive check": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
-			"-shared-watch-decision-ttl", "1m"), secret, "-shared-watch-decision-ttl"},
-		"no stream write timeout": {append(loginArgs, "-stream-write-timeout", "0s"), secret, "-stream-write-timeout"},
+		"decisions outlive check":  {append(loginArgs, "-recheck-decision-ttl", "1m"), secret, "-recheck-decision-ttl"},
+		"no decision lifetime":     {append(loginArgs, "-recheck-decision-ttl", "0s"), secret, "-recheck-decision-ttl"},
+		"a negative recheck":       {append(loginArgs, "-recheck-interval", "-1s"), secret, "-recheck-interval"},
+		"shared without rechecks": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
+			"-recheck-interval", "0"), secret, "-recheck-interval"},
+		"the shared recheck of 0.5":  {append(loginArgs, "-shared-watch-recheck-interval", "30s"), secret, "shared-watch-recheck-interval"},
+		"the shared lifetime of 0.5": {append(loginArgs, "-shared-watch-decision-ttl", "10s"), secret, "shared-watch-decision-ttl"},
+		"no stream write timeout":    {append(loginArgs, "-stream-write-timeout", "0s"), secret, "-stream-write-timeout"},
 		"no shared QPS": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
 			"-shared-watch-qps", "0"), secret, "-shared-watch-qps"},
 		"shared without login": {[]string{"-shared-watch-resources", "configmaps"}, nil, "need the sign-in flags"},

@@ -15,15 +15,15 @@ bounds:
   sessionRequestBurst: 10
   sessionRequestRate: 1
   maxResponseBytes: 131072
-# Shared notes, rechecked often, so a revoked grant shows within seconds, with the main
-# instance's shared-watch identity.
+# Everything open is rechecked often, so a revoked grant shows within seconds.
+recheck:
+  interval: 2s
+  decisionTTL: 1s
+# Shared notes, with the main instance's shared-watch identity.
 sharedWatches:
   serviceAccount:
     create: false
     name: krm-foyer-shared
-  tuning:
-    recheckInterval: 2s
-    decisionTTL: 1s
 # The same bait as the main instance.
 serviceAccount:
   create: false

@@ -25,6 +25,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/proxy"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	"github.com/ConfigButler/krm-foyer/internal/server"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 	"github.com/ConfigButler/krm-foyer/internal/stream"
@@ -72,6 +73,8 @@ type loginConfig struct {
 	kubernetes proxy.Config
 	// shared is nil without shared watches.
 	shared *stream.SharedConfig
+	// recheck is how often open answers are asked about again.
+	recheck recheck.Config
 	// streamWrites bounds each write of a stream to the browser.
 	streamWrites time.Duration
 }
@@ -93,7 +96,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		maxBytes                       int64
 		sharedResources, sharedToken   string
 		sharedNamespaced               string
-		recheck, decisionTTL           time.Duration
+		recheckEvery, decisionTTL      time.Duration
 		streamWrites                   time.Duration
 		sharedQPS                      float64
 	)
@@ -145,10 +148,11 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	fs.StringVar(&sharedToken, "shared-watch-token-file", "",
 		"the token of the identity shared watches are opened with: a service account that may list and watch "+
 			"the shared resources and create subjectaccessreviews, and nothing else")
-	fs.DurationVar(&recheck, "shared-watch-recheck-interval", stream.DefaultRecheckInterval,
-		"how often the API server is asked again whether each user of a shared watch may still list and watch it")
-	fs.DurationVar(&decisionTTL, "shared-watch-decision-ttl", stream.DefaultDecisionTTL,
-		"how long one user's access decision for one scope is reused by their other streams and rechecks")
+	fs.DurationVar(&recheckEvery, "recheck-interval", recheck.DefaultInterval,
+		"how often the API server is asked again whether the user of an open stream, watch or log may still read it, which ends when not; "+
+			"0 never asks, and is refused with shared watches")
+	fs.DurationVar(&decisionTTL, "recheck-decision-ttl", recheck.DefaultDecisionTTL,
+		"how long such an answer is reused for the same user and the same question")
 	fs.Float64Var(&sharedQPS, "shared-watch-qps", stream.DefaultSharedQPS,
 		"how many requests a second the shared-watch identity may send, reviews and watches for every user; bursts are twice as many")
 	fs.DurationVar(&streamWrites, "stream-write-timeout", stream.DefaultWriteTimeout,
@@ -268,6 +272,15 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	}
 	login.streamWrites = streamWrites
 
+	// Open answers are asked about again.
+	if recheckEvery < 0 {
+		return config{}, fmt.Errorf("-recheck-interval must not be negative, got %v", recheckEvery)
+	}
+	if recheckEvery > 0 && (decisionTTL <= 0 || decisionTTL > recheckEvery) {
+		return config{}, fmt.Errorf("-recheck-decision-ttl must be positive and no longer than -recheck-interval; got %v and %v", decisionTTL, recheckEvery)
+	}
+	login.recheck = recheck.Config{Interval: recheckEvery, DecisionTTL: decisionTTL}
+
 	// The API proxy.
 	if maxBytes <= 0 {
 		return config{}, fmt.Errorf("-max-response-bytes must be positive, got %d", maxBytes)
@@ -309,12 +322,12 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		if sharedQPS <= 0 {
 			return config{}, fmt.Errorf("-shared-watch-qps must be positive, got %v", sharedQPS)
 		}
-		if recheck <= 0 || decisionTTL <= 0 || decisionTTL > recheck {
-			return config{}, fmt.Errorf("-shared-watch-recheck-interval and -shared-watch-decision-ttl must be positive, "+
-				"the lifetime no longer than the interval; got %v and %v", recheck, decisionTTL)
+		if recheckEvery == 0 {
+			return config{}, errors.New("-recheck-interval must be positive with shared watches: " +
+				"their users would keep what they may no longer read")
 		}
 		login.shared = &stream.SharedConfig{TokenFile: sharedToken, Resources: resources, NamespacedResources: namespaced,
-			RecheckInterval: recheck, DecisionTTL: decisionTTL, QPS: float32(sharedQPS)}
+			QPS: float32(sharedQPS)}
 	}
 	cfg.login = login
 	return cfg, nil
@@ -356,13 +369,18 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 	if err != nil {
 		return nil, nil, err
 	}
-	l.kubernetes.Gate = g
+	l.recheck.RootCAs, l.recheck.Logger, l.recheck.Metrics = l.kubernetes.RootCAs, logger, m
+	again, err := recheck.New(l.recheck)
+	if err != nil {
+		return nil, nil, err
+	}
+	l.kubernetes.Gate, l.kubernetes.Recheck = g, again
 	api, err := proxy.New(l.kubernetes)
 	if err != nil {
 		return nil, nil, err
 	}
 	streams, err := stream.New(stream.Config{
-		Server: l.kubernetes.Server, RootCAs: l.kubernetes.RootCAs, Gate: g, Shared: l.shared,
+		Server: l.kubernetes.Server, RootCAs: l.kubernetes.RootCAs, Gate: g, Recheck: again, Shared: l.shared,
 		WriteTimeout: l.streamWrites,
 	})
 	if err != nil {

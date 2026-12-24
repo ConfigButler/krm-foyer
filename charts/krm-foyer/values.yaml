@@ -90,6 +90,12 @@ networkPolicy:
 #   sessionRequestRate: requests a second
 bounds: {}
 
+# How often the API server is asked again whether the user of an open stream, watch or
+# log may still read it (docs/bounds.md, "The recheck"). Left out keeps the default.
+#   interval: a Go duration, 30s by default; 0s never asks, and is refused with shared watches
+#   decisionTTL: how long an answer is reused, 10s by default; no longer than interval
+recheck: {}
+
 # Resources whose streams share one watch per scope (docs/watches.md), as kubectl names
 # them: notes.hello.krm-foyer.example, configmaps. Empty opens every watch as its user.
 sharedWatches:
@@ -108,7 +114,7 @@ sharedWatches:
     create: true
     # Empty is <fullname>-shared.
     name: ""
-  # recheckInterval, decisionTTL (Go durations) and qps; left out keeps the default.
+  # qps; left out keeps the default.
   tuning: {}
 
 metrics:
