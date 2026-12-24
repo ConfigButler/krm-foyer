@@ -113,6 +113,8 @@ func jsonValues(body []byte) []any {
 //   - A write creates a new object, or acts on one, at a new moment: uid,
 //     creationTimestamp, resourceVersion and each managedFields time are new, and so is
 //     the name when the request asked for a generateName.
+//   - A SelfSubjectReview names the token it was asked with, and the suite's token and
+//     the session's come from two logins; see setAsideCredentialID.
 //
 // Nothing else is set aside: every other field, in every item of a list and every
 // event of a watch, must be equal.
@@ -134,6 +136,10 @@ func generated(v any, write bool) {
 	if !write {
 		return
 	}
+	if obj["kind"] == "SelfSubjectReview" {
+		status, _ := obj["status"].(map[string]any)
+		setAsideCredentialID(status["userInfo"])
+	}
 	set("uid")
 	set("creationTimestamp")
 	set("resourceVersion")
@@ -148,6 +154,42 @@ func generated(v any, write bool) {
 			}
 		}
 	}
+}
+
+// credentialIDKey is the extra in which Kubernetes says which token a user came with:
+// "JTI=" and the token's jti claim, which Dex makes afresh for every token.
+const credentialIDKey = "authentication.kubernetes.io/credential-id"
+
+var credentialID = regexp.MustCompile(`^JTI=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// setAsideCredentialID replaces the credential ID in a decoded userInfo, so the answers
+// to two tokens of one user can be compared. Only a single, well-formed ID is replaced:
+// one that is missing, repeated or changed in shape still shows as a difference. That it
+// is the right one is for assertAuditedCredential to say.
+func setAsideCredentialID(userInfo any) {
+	info, _ := userInfo.(map[string]any)
+	extra, _ := info["extra"].(map[string]any)
+	ids, _ := extra[credentialIDKey].([]any)
+	if len(ids) != 1 {
+		return
+	}
+	if id, _ := ids[0].(string); credentialID.MatchString(id) {
+		extra[credentialIDKey] = "<this token's>"
+	}
+}
+
+// assertAuditedCredential checks that the credential ID in userInfo, as the browser got
+// it, is that of the token the API server audited for the request with marker.
+func assertAuditedCredential(ctx SpecContext, marker string, userInfo []byte) {
+	GinkgoHelper()
+	var info struct {
+		Extra map[string][]string `json:"extra"`
+	}
+	Expect(json.Unmarshal(userInfo, &info)).To(Succeed())
+	var events []auditEvent
+	eventually(ctx, func() []auditEvent { events = fx.audited(marker); return events }).Should(HaveLen(1))
+	Expect(info.Extra[credentialIDKey]).To(HaveExactElements(MatchRegexp(credentialID.String())))
+	Expect(info.Extra[credentialIDKey]).To(Equal(events[0].User.Extra[credentialIDKey]))
 }
 
 func configMap(name string) []byte {

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -340,10 +341,17 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 			}
 			Expect(names).NotTo(ContainSubstring("configmap/dry"))
 
-			By("asking Kubernetes who the user is: the same answer either way")
+			By("asking Kubernetes who the user is: the same answer either way, each naming its own token")
 			review := []byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`)
 			_, via = alice.compare(ctx, http.MethodPost, "/apis/authentication.k8s.io/v1/selfsubjectreviews", review, nil)
 			Expect(string(via.Body)).To(ContainSubstring(`"username":"` + aliceK8sName + `"`))
+			var reviewed struct {
+				Status struct {
+					UserInfo json.RawMessage `json:"userInfo"`
+				} `json:"status"`
+			}
+			Expect(via.decode(&reviewed)).To(Succeed())
+			assertAuditedCredential(ctx, via.Marker, reviewed.Status.UserInfo)
 		})
 
 		It("follows a RoleBinding change on the next request, with no restart and no new login", func(ctx SpecContext) {

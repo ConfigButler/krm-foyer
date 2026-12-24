@@ -16,14 +16,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 // headlessShell is Chromium for the browser specs, driven over the DevTools protocol.
-const headlessShell = "chromedp/headless-shell:151.0.7922.109@sha256:2d349b544a1ea6b5b5fd7c0fe99215ff662339c57407ee2e8c0a11af93516b04"
+const headlessShell = "chromedp/headless-shell:162.0.8222.0@sha256:5bac7fd95484852a284ca0887232e8792d7c4cd9919f97a29c2ec9a501223a08"
 
 // The hello example, used the way a person uses it: in a real browser, through the front
 // door, with Dex's own login form. This is the claim that krm-foyer is usable, not only
@@ -53,36 +53,29 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 
 	It("signs alice in through Dex and lists the notes she may read", func() {
 		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns))
-		run(tab, chromedp.WaitVisible("#sign-in", chromedp.ByID), chromedp.Click("#sign-in", chromedp.ByID))
+		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")), chromedp.Click(chromedp.ID("sign-in")))
 		signInAtDex(tab, alice)
 
 		// Back where she started, namespace included: the return path survived the trip.
-		var location, who string
-		run(tab, chromedp.WaitVisible("#signed-in", chromedp.ByID),
-			chromedp.Location(&location), chromedp.Text("#who", &who, chromedp.ByID))
-		Expect(location).To(Equal(fx.foyerURL + "/?namespace=" + ns))
-		Expect(who).To(Equal(alice))
+		run(tab, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		Expect(read(tab, chromedp.Location())).To(Equal(fx.foyerURL + "/?namespace=" + ns))
+		Expect(read(tab, chromedp.Text(chromedp.ID("who")))).To(Equal(alice))
 		expectStatus(tab, "ok", "0 notes")
 	})
 
 	It("keeps every credential out of the page's reach", func() {
-		var cookies, storage, sessionAnswer string
-		run(tab,
-			chromedp.Evaluate(`document.cookie`, &cookies),
-			chromedp.Evaluate(`JSON.stringify([localStorage, sessionStorage])`, &storage),
-			chromedp.Evaluate(`fetch('/auth/session').then(r => r.text())`, &sessionAnswer, awaitPromise),
-		)
-		Expect(cookies).To(BeEmpty(), "the session cookie must be HttpOnly")
-		Expect(storage).To(Equal("[{},{}]"))
+		Expect(inPage(tab, `document.cookie`)).To(BeEmpty(), "the session cookie must be HttpOnly")
+		Expect(inPage(tab, `JSON.stringify([localStorage, sessionStorage])`)).To(Equal("[{},{}]"))
+		sessionAnswer := inPage(tab, `fetch('/auth/session').then(r => r.text())`)
 		Expect(sessionAnswer).To(ContainSubstring(`"authenticated":true`))
 		Expect(sessionAnswer).NotTo(MatchRegexp(jwtShape))
 	})
 
 	It("creates and edits a note as alice", func() {
 		run(tab,
-			chromedp.SetValue("#new-name", "groceries", chromedp.ByID),
-			chromedp.SetValue("#new-text", "milk", chromedp.ByID),
-			chromedp.Click("#create", chromedp.ByID),
+			chromedp.SetValue(chromedp.ID("new-name"), "groceries"),
+			chromedp.SetValue(chromedp.ID("new-text"), "milk"),
+			chromedp.Click(chromedp.ID("create")),
 		)
 		expectStatus(tab, "ok", "Created groceries.")
 		Expect(noteText("groceries")).To(Equal("milk"))
@@ -91,7 +84,7 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 
 		run(tab,
 			typeInto(`li[data-name="groceries"] textarea`, "milk, eggs"),
-			chromedp.Click(`li[data-name="groceries"] .save`),
+			chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .save`)),
 		)
 		expectStatus(tab, "ok", "Saved groceries.")
 		Expect(noteText("groceries")).To(Equal("milk, eggs"))
@@ -111,19 +104,14 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 		fx.kubectl("-n", ns, "patch", "notes.hello.krm-foyer.example", "groceries",
 			"--type=merge", "-p", `{"spec":{"text":"bread, butter"}}`)
 
-		var conflict, draft string
-		run(tab,
-			chromedp.WaitVisible(`li[data-name="groceries"] .conflict`),
-			chromedp.Text(`li[data-name="groceries"] .conflict`, &conflict),
-			chromedp.Value(`li[data-name="groceries"] textarea`, &draft),
-		)
-		Expect(conflict).To(ContainSubstring("bread, butter"))
-		Expect(draft).To(Equal("bread, unsaved"), "a change from elsewhere replaced what alice typed")
+		run(tab, chromedp.WaitVisible(chromedp.CSS(`li[data-name="groceries"] .conflict`)))
+		Expect(read(tab, chromedp.Text(chromedp.CSS(`li[data-name="groceries"] .conflict`)))).To(ContainSubstring("bread, butter"))
+		Expect(read(tab, chromedp.Value(chromedp.CSS(`li[data-name="groceries"] textarea`)))).To(Equal("bread, unsaved"), "a change from elsewhere replaced what alice typed")
 		Expect(noteText("groceries")).To(Equal("bread, butter"))
 
 		run(tab,
-			chromedp.Click(`li[data-name="groceries"] .take-theirs`),
-			chromedp.WaitNotVisible(`li[data-name="groceries"] .conflict`),
+			chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .take-theirs`)),
+			chromedp.WaitNotVisible(chromedp.CSS(`li[data-name="groceries"] .conflict`)),
 		)
 		expectEditor(tab, "groceries", "bread, butter")
 	})
@@ -137,16 +125,14 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 			`kubectl.kubernetes.io/last-applied-configuration={"note":"changed out of sight"}`)
 		run(tab,
 			typeInto(`li[data-name="groceries"] textarea`, "milk, eggs, flour"),
-			chromedp.Click(`li[data-name="groceries"] .save`),
+			chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .save`)),
 		)
 		expectStatus(tab, "conflict", "failed with 409")
 		expectStatus(tab, "conflict", "save again")
-		var draft string
-		run(tab, chromedp.Value(`li[data-name="groceries"] textarea`, &draft))
-		Expect(draft).To(Equal("milk, eggs, flour"))
+		Expect(read(tab, chromedp.Value(chromedp.CSS(`li[data-name="groceries"] textarea`)))).To(Equal("milk, eggs, flour"))
 		Expect(noteText("groceries")).To(Equal("bread, butter"))
 
-		run(tab, chromedp.Click(`li[data-name="groceries"] .save`))
+		run(tab, chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .save`)))
 		expectStatus(tab, "ok", "Saved groceries.")
 		Expect(noteText("groceries")).To(Equal("milk, eggs, flour"))
 	})
@@ -156,22 +142,17 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	It("keeps an unsaved edit when alice creates another note", func() {
 		run(tab,
 			typeInto(`li[data-name="groceries"] textarea`, "flour, unsaved"),
-			chromedp.SetValue("#new-name", "chores", chromedp.ByID),
-			chromedp.SetValue("#new-text", "sweep", chromedp.ByID),
-			chromedp.Click("#create", chromedp.ByID),
+			chromedp.SetValue(chromedp.ID("new-name"), "chores"),
+			chromedp.SetValue(chromedp.ID("new-text"), "sweep"),
+			chromedp.Click(chromedp.ID("create")),
 		)
 		expectStatus(tab, "ok", "Created chores.")
 		Expect(noteText("chores")).To(Equal("sweep"))
 		expectEditor(tab, "chores", "sweep")
 
-		var draft string
-		var names []string
-		run(tab,
-			chromedp.Value(`li[data-name="groceries"] textarea`, &draft),
-			chromedp.Evaluate(`[...document.querySelectorAll('#notes li')].map((li) => li.dataset.name)`, &names),
-		)
-		Expect(draft).To(Equal("flour, unsaved"))
-		Expect(names).To(Equal([]string{"chores", "groceries"}), "in order of name")
+		Expect(read(tab, chromedp.Value(chromedp.CSS(`li[data-name="groceries"] textarea`)))).To(Equal("flour, unsaved"))
+		names := chromedp.Evaluate[[]string](`[...document.querySelectorAll('#notes li')].map((li) => li.dataset.name)`)
+		Expect(read(tab, names)).To(Equal([]string{"chores", "groceries"}), "in order of name")
 		Expect(noteText("groceries")).To(Equal("milk, eggs, flour"))
 	})
 
@@ -210,17 +191,17 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	It("keeps saving and signs out after alice signs in again in another tab", func() {
 		other, closeOther := chromedp.NewContext(tab)
 		DeferCleanup(closeOther)
-		Expect(chromedp.Run(other)).To(Succeed()) // opens the tab: see startBrowser
+		Expect(chromedp.Do(other)).To(Succeed()) // opens the tab: see startBrowser
 		signInAgain := func() {
 			run(other, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to=/"))
 			signInAtDex(other, alice)
-			run(other, chromedp.WaitVisible("#signed-in", chromedp.ByID))
+			run(other, chromedp.WaitVisible(chromedp.ID("signed-in")))
 		}
 
 		signInAgain()
 		run(tab,
 			typeInto(`li[data-name="groceries"] textarea`, "bread, butter"),
-			chromedp.Click(`li[data-name="groceries"] .save`),
+			chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .save`)),
 		)
 		expectStatus(tab, "ok", "Saved groceries.")
 		Expect(noteText("groceries")).To(Equal("bread, butter"))
@@ -230,28 +211,25 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	})
 
 	It("signs alice out", func() {
-		var location string
-		run(tab, chromedp.Click("#logout", chromedp.ByID))
+		run(tab, chromedp.Click(chromedp.ID("logout")))
 		Eventually(func() string {
-			run(tab, chromedp.Location(&location))
-			return location
+			return read(tab, chromedp.Location())
 		}).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + "/auth/logged-out"))
 
-		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns), chromedp.WaitVisible("#sign-in", chromedp.ByID))
+		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns), chromedp.WaitVisible(chromedp.ID("sign-in")))
 	})
 
 	It("shows bob, who may only read, Kubernetes' 403 when he edits", func() {
-		run(tab, chromedp.Click("#sign-in", chromedp.ByID))
+		run(tab, chromedp.Click(chromedp.ID("sign-in")))
 		signInAtDex(tab, bob)
-		var who string
-		run(tab, chromedp.WaitVisible("#signed-in", chromedp.ByID), chromedp.Text("#who", &who, chromedp.ByID))
-		Expect(who).To(Equal(bob))
+		run(tab, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		Expect(read(tab, chromedp.Text(chromedp.ID("who")))).To(Equal(bob))
 		expectStatus(tab, "ok", "2 notes")
 		expectEditor(tab, "groceries", "bread, butter")
 
 		run(tab,
 			typeInto(`li[data-name="groceries"] textarea`, "bob was here"),
-			chromedp.Click(`li[data-name="groceries"] .save`),
+			chromedp.Click(chromedp.CSS(`li[data-name="groceries"] .save`)),
 		)
 		// The message is the API server's own, naming bob: RBAC refused, not krm-foyer.
 		expectStatus(tab, "refused", `User "oidc:bob@example.com" cannot patch resource "notes"`)
@@ -263,14 +241,14 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	It("ends bob's live view when he signs out in another tab", func() {
 		other, closeOther := chromedp.NewContext(tab)
 		DeferCleanup(closeOther)
-		Expect(chromedp.Run(other)).To(Succeed())
+		Expect(chromedp.Do(other)).To(Succeed())
 		run(other,
 			chromedp.Navigate(fx.foyerURL+"/?namespace="+ns),
-			chromedp.WaitVisible("#logout", chromedp.ByID),
-			chromedp.Click("#logout", chromedp.ByID),
+			chromedp.WaitVisible(chromedp.ID("logout")),
+			chromedp.Click(chromedp.ID("logout")),
 		)
 		expectStatus(tab, "signed-out", "signed out")
-		run(tab, chromedp.WaitVisible("#sign-in", chromedp.ByID))
+		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")))
 	})
 })
 
@@ -311,12 +289,12 @@ func startBrowser(ctx context.Context, more ...string) context.Context {
 		return err
 	}).WithContext(ctx).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
-	allocator, cancelAllocator := chromedp.NewRemoteAllocator(context.Background(), devtools)
+	allocator, cancelAllocator := remote.NewAllocator(context.Background(), devtools)
 	tab, cancelTab := chromedp.NewContext(allocator)
 	DeferCleanup(func() { cancelTab(); cancelAllocator() })
-	// The first Run opens the tab, which lives as long as the context it is given: so this
+	// The first Do opens the tab, which lives as long as the context it is given: so this
 	// one gets the tab's own context, not run's shorter one.
-	Expect(chromedp.Run(tab)).To(Succeed())
+	Expect(chromedp.Do(tab)).To(Succeed())
 	return tab
 }
 
@@ -332,60 +310,76 @@ func spki(file string) string {
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// run performs actions in the tab, each run bounded so a missing element fails the spec
+// run performs steps in the tab, each run bounded so a missing element fails the spec
 // instead of hanging it.
-func run(tab context.Context, actions ...chromedp.Action) {
+func run(tab context.Context, steps ...chromedp.Action[chromedp.Void]) {
 	GinkgoHelper()
 	ctx, cancel := context.WithTimeout(tab, 20*time.Second)
 	defer cancel()
-	Expect(chromedp.Run(ctx, actions...)).To(Succeed())
+	Expect(chromedp.Do(ctx, steps...)).To(Succeed())
+}
+
+// read is what action reads from the tab, bounded as run is.
+func read[T any](tab context.Context, action chromedp.Action[T]) T {
+	GinkgoHelper()
+	ctx, cancel := context.WithTimeout(tab, 20*time.Second)
+	defer cancel()
+	v, err := chromedp.Run(ctx, action)
+	Expect(err).NotTo(HaveOccurred())
+	return v
+}
+
+// inPage evaluates script in the tab's page and returns its string result, or the one its
+// promise resolves to.
+func inPage(tab context.Context, script string) string {
+	GinkgoHelper()
+	return read(tab, chromedp.Evaluate[string](script, chromedp.EvalAwaitPromise))
 }
 
 // signInAtDex fills in Dex's login form as user, once the browser has been sent there.
 func signInAtDex(tab context.Context, user string) {
 	GinkgoHelper()
-	run(tab, chromedp.WaitVisible("#login", chromedp.ByID))
-	var location string
-	run(tab, chromedp.Location(&location))
-	Expect(location).To(HavePrefix(fx.dexIssuer + "/"))
+	run(tab, chromedp.WaitVisible(chromedp.ID("login")))
+	Expect(read(tab, chromedp.Location())).To(HavePrefix(fx.dexIssuer + "/"))
 	run(tab,
-		chromedp.SetValue("#login", user, chromedp.ByID),
-		chromedp.SetValue("#password", password, chromedp.ByID),
-		chromedp.Click("#submit-login", chromedp.ByID),
+		chromedp.SetValue(chromedp.ID("login"), user),
+		chromedp.SetValue(chromedp.ID("password"), password),
+		chromedp.Click(chromedp.ID("submit-login")),
 	)
 }
 
 // typeInto puts text into the field at sel as typing does: the value, then an input
 // event, which the page listens for.
-func typeInto(sel, text string) chromedp.Action {
-	return chromedp.Tasks{
-		chromedp.SetValue(sel, text),
-		chromedp.Evaluate(`document.querySelector(`+strconv.Quote(sel)+`).dispatchEvent(new Event('input', {bubbles: true}))`, nil),
-	}
+func typeInto(sel, text string) chromedp.Action[chromedp.Void] {
+	return chromedp.Steps(
+		chromedp.SetValue(chromedp.CSS(sel), text),
+		chromedp.Evaluate[chromedp.Void](`document.querySelector(`+strconv.Quote(sel)+`).dispatchEvent(new Event('input', {bubbles: true}))`),
+	)
 }
 
 // expectLive waits for the page's connection to be in state, as krm-stream's client
 // names it: live, retrying, terminal...
 func expectLive(tab context.Context, state string) {
 	GinkgoHelper()
-	var got string
 	Eventually(func(g Gomega) {
 		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 		defer cancel()
-		g.Expect(chromedp.Run(ctx, chromedp.AttributeValue("#live", "data-state", &got, nil, chromedp.ByID))).To(Succeed())
-		g.Expect(got).To(Equal(state))
+		got, err := chromedp.Run(ctx, chromedp.AttributeValue(chromedp.ID("live"), "data-state"))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(got.Value).To(Equal(state))
 	}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 }
 
 // expectEditor waits for the editor of note name to show text.
 func expectEditor(tab context.Context, name, text string) {
 	GinkgoHelper()
-	sel := `li[data-name="` + name + `"] textarea`
-	var got string
+	sel := chromedp.CSS(`li[data-name="` + name + `"] textarea`)
 	Eventually(func(g Gomega) {
 		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 		defer cancel()
-		g.Expect(chromedp.Run(ctx, chromedp.WaitVisible(sel), chromedp.Value(sel, &got))).To(Succeed())
+		g.Expect(chromedp.Do(ctx, chromedp.WaitVisible(sel))).To(Succeed())
+		got, err := chromedp.Run(ctx, chromedp.Value(sel))
+		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(got).To(Equal(text))
 	}).WithTimeout(20 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
 }
@@ -393,17 +387,14 @@ func expectEditor(tab context.Context, name, text string) {
 // expectStatus waits for the example's status line to report outcome with text in it.
 func expectStatus(tab context.Context, outcome, text string) {
 	GinkgoHelper()
-	var got, gotOutcome string
 	Eventually(func(g Gomega) {
 		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 		defer cancel()
-		g.Expect(chromedp.Run(ctx,
-			chromedp.Text("#status", &got, chromedp.ByID),
-			chromedp.AttributeValue("#status", "data-outcome", &gotOutcome, nil, chromedp.ByID),
-		)).To(Succeed())
-		g.Expect(gotOutcome).To(Equal(outcome), "status: %s", got)
+		got, err := chromedp.Run(ctx, chromedp.Text(chromedp.ID("status")))
+		g.Expect(err).NotTo(HaveOccurred())
+		gotOutcome, err := chromedp.Run(ctx, chromedp.AttributeValue(chromedp.ID("status"), "data-outcome"))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(gotOutcome.Value).To(Equal(outcome), "status: %s", got)
 		g.Expect(got).To(ContainSubstring(text))
 	}).WithTimeout(20 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
 }
-
-func awaitPromise(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }

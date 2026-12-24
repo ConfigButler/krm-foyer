@@ -23,7 +23,8 @@ fi
 if [ -z "${git_name}" ] || [ -z "${git_email}" ]; then
   log "warning: no Git identity. Set user.name/user.email, or pass GIT_USER_NAME/GIT_USER_EMAIL."
 fi
-git config --global --add safe.directory "${workspace_dir}"
+git config --global --get-all safe.directory | grep -qxF "${workspace_dir}" \
+  || git config --global --add safe.directory "${workspace_dir}"
 
 # Signing is configured by post-start.sh, which runs right after this on the first
 # start and is where a forwarded SSH agent can be expected to exist.

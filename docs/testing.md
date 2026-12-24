@@ -26,10 +26,13 @@ for successes as much as for refusals: transparent answers are the promise, and 
 or altered object would break it as surely as a wrong status. Only what the API server
 generates afresh for each request is set aside, and named: a list's `resourceVersion`,
 and on a write the new object's `uid`, `creationTimestamp`, `resourceVersion`,
-`managedFields` times and generated name. If krm-foyer made any decision of its own, or
-changed what it passed on, the two would differ. This one technique covers most of "does
-not invent authorization", and it needs no list of expected answers to maintain: the API
-server supplies the expected answer.
+`managedFields` times and generated name. A SelfSubjectReview also names the token it was
+asked with (the `credential-id` extra, from the token's `jti`), and the suite's token and
+the session's come from two logins. So that ID is set aside too, only when it is well
+formed, and must equal the one in the audit event of the same request. If krm-foyer made
+any decision of its own, or changed what it passed on, the two would differ. This one
+technique covers most of "does not invent authorization", and it needs no list of expected
+answers to maintain: the API server supplies the expected answer.
 
 **The audit log as witness.** The fixture's API server writes an audit log. krm-foyer can
 influence what it sends, but not what the API server writes down, so the log settles
@@ -398,11 +401,11 @@ has its API server at a path: the same API server, behind an nginx that serves i
 answers everything else with a success of its own, so a request that left the path would be
 loud.
 
-The front door is Gateway API, implemented by Traefik: the official chart, at the version
-gitops-reverser's e2e uses. k3s's own Traefik is disabled, so k3s stays minimal, and
+The front door is Gateway API, implemented by Traefik: the official chart. k3s's own
+Traefik is disabled, so k3s stays minimal, and
 [install-traefik.sh](../test/e2e/cluster/install-traefik.sh) installs Traefik with Helm
 and [traefik-values.yaml](../test/e2e/cluster/traefik-values.yaml) (`task e2e-up` runs
-it). The chart brings the Gateway API CRDs.
+it). The Gateway API CRDs are the ones k3s brings.
 
 [front-door.sh](../test/e2e/cluster/front-door.sh) applies the hello example's
 [resources](../examples/hello/manifests.yaml), deploys a file server for its pages
