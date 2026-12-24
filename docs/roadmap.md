@@ -163,6 +163,8 @@ Security items need tests that try to get past the boundary.
       cluster's authentication config, documented and proved by one e2e spec
 - [ ] Application scope, then: a scope list in krm-foyer for clusters where the
       authentication config cannot change
+- [ ] [A configurable API path](clusters.md), instead of `/k8s`
+- [ ] [Several clusters](clusters.md) behind one krm-foyer, named in the address
 
 ### Deployment
 
