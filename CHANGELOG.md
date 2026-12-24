@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0](https://github.com/ConfigButler/krm-foyer/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* pass a page's Audit-ID on to the API server ([#50](https://github.com/ConfigButler/krm-foyer/issues/50)) ([8ac93fe](https://github.com/ConfigButler/krm-foyer/commit/8ac93fe1a521e3d5f42cf2a154be4a7508ee447b))
+* reach an API server at a path of its host ([#52](https://github.com/ConfigButler/krm-foyer/issues/52)) ([66595d3](https://github.com/ConfigButler/krm-foyer/commit/66595d3b9857a1fa0c535d1969e5de2122a62a3e))
+
+
+### Bug Fixes
+
+* **deps:** build on krm-stream 0.11 and client-go v0.37, with a full dependency and tooling round ([#49](https://github.com/ConfigButler/krm-foyer/issues/49)) ([905508c](https://github.com/ConfigButler/krm-foyer/commit/905508c125be8b2578914c3d1bbe3ce8ff974a5d))
+* name the user in the log line of a refused Audit-ID ([#51](https://github.com/ConfigButler/krm-foyer/issues/51)) ([f4b2453](https://github.com/ConfigButler/krm-foyer/commit/f4b24536d8795e470355ad4c62e4b50bd0d5757c))
+
 ## [0.4.0](https://github.com/ConfigButler/krm-foyer/compare/v0.3.0...v0.4.0) (2026-10-29)
 
 
