@@ -55,11 +55,22 @@ login:
   # /federated_claims/connector_id with Dex.
   sessionClaims: {}
 
+# Where browsers find the Kubernetes API on publicURL. Empty is /k8s, or with several
+# clusters /k8s/clusters/{cluster}. Another path hides nothing, and the ingress must route
+# it (docs/clusters.md).
+apiPath: ""
+
 # The API server every request goes to, with the user's own token: an https URL, with the
 # path the API is at when the host serves more than one, such as
-# https://api.example.com/clusters/team-a (no trailing slash).
+# https://api.example.com/clusters/team-a (no trailing slash). With {cluster} as a segment
+# of that path, such as https://api.example.com/clusters/{cluster}, browsers name the
+# cluster, and the API server they reach decides what they may do there. Whatever serves
+# the host then receives the token of every user (docs/clusters.md, "Security").
 kubernetes:
   server: https://kubernetes.default.svc
+  # With {cluster}: a regular expression (RE2) the whole name must match. Empty allows
+  # every valid name.
+  clusterNamePattern: ""
   # The CA that signs the API server's certificate. Every namespace has
   # kube-root-ca.crt; reading it is not using the service account.
   caConfigMap:

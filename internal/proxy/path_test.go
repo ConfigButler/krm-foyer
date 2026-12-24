@@ -7,7 +7,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
+
+// one is the API of one cluster, at /k8s.
+var one, _ = kubeapi.New(kubeapi.Config{Server: "https://api.example"})
 
 // Paths real Kubernetes clients send are forwarded, minus /k8s and nothing else.
 func TestCheckPathAccepts(t *testing.T) {
@@ -40,7 +45,7 @@ func TestCheckPathAccepts(t *testing.T) {
 		"/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/..team",
 		"/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/...",
 	} {
-		got, refused := CheckPath(raw)
+		_, got, refused := CheckPath(one, raw)
 		if refused != nil {
 			t.Errorf("CheckPath(%q) refused: %v", raw, refused)
 			continue
@@ -94,7 +99,7 @@ func TestCheckPathRejectsNonCanonical(t *testing.T) {
 		"/k8s/api/..%255Cother",
 		"/k8s/api/%25zz%255C%252E%252E",
 	} {
-		_, refused := CheckPath(raw)
+		_, _, refused := CheckPath(one, raw)
 		if refused == nil || refused.Status != http.StatusBadRequest {
 			t.Errorf("CheckPath(%q) = %v, want 400", raw, refused)
 		}
@@ -111,7 +116,7 @@ func TestCheckPathOnlyAPIRoutes(t *testing.T) {
 		"/k8s/.well-known/openid-configuration", "/k8s/openid/v1/jwks",
 		"/k8s/version/x", "/k8s/openapi",
 	} {
-		_, refused := CheckPath(raw)
+		_, _, refused := CheckPath(one, raw)
 		if refused == nil || refused.Status != http.StatusNotFound {
 			t.Errorf("CheckPath(%q) = %v, want 404", raw, refused)
 		}
@@ -135,7 +140,7 @@ func TestCheckPathUnsupportedSubresources(t *testing.T) {
 		"/k8s/apis/example.com/v1/namespaces/team-a/things/a/proxy",
 		"/k8s/apis/example.com/v1/things/a/exec",
 	} {
-		_, refused := CheckPath(raw)
+		_, _, refused := CheckPath(one, raw)
 		if refused == nil || refused.Status != http.StatusNotImplemented {
 			t.Errorf("CheckPath(%q) = %v, want 501", raw, refused)
 		}
@@ -147,7 +152,7 @@ func TestCheckPathUnsupportedSubresources(t *testing.T) {
 func TestCheckPathIsLinear(t *testing.T) {
 	raw := "/k8s/api/" + "%" + strings.Repeat("25", 400_000)
 	start := time.Now()
-	if _, refused := CheckPath(raw); refused != nil {
+	if _, _, refused := CheckPath(one, raw); refused != nil {
 		t.Fatalf("refused: %v", refused)
 	}
 	if took := time.Since(start); took > 2*time.Second {
@@ -168,7 +173,7 @@ func FuzzCheckPath(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
-		forwarded, refused := CheckPath(raw)
+		_, forwarded, refused := CheckPath(one, raw)
 		if refused != nil {
 			return
 		}

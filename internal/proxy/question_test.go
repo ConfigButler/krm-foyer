@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 )
 
@@ -70,7 +71,7 @@ func TestQuestionOf(t *testing.T) {
 		"/api/v1/watch/namespaces/shop/secrets?fieldSelector=metadata.name%3Dmine": "list|watch /v1 secrets/ shop/",
 	} {
 		path, query, _ := strings.Cut(target, "?")
-		checked, refused := CheckPath(Prefix + path)
+		_, checked, refused := CheckPath(one, kubeapi.DefaultPath+path)
 		if refused != nil {
 			t.Errorf("%s is refused, so it tests nothing: %v", target, refused.Message)
 			continue

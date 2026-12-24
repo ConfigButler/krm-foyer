@@ -41,6 +41,20 @@ login:
     connector: /federated_claims/connector_id
 ```
 
+One krm-foyer can serve [several clusters](../../docs/clusters.md) that share a host. The
+browser names one in the path, and the API server decides whether the user may use it:
+
+```yaml
+apiPath: /workspaces/{cluster}/data   # default: /k8s, or /k8s/clusters/{cluster}
+kubernetes:
+  server: https://clusters.example.com/clusters/{cluster}
+  clusterNamePattern: "team-[a-z0-9-]+"   # optional
+  caConfigMap: {name: clusters-ca}
+```
+
+Shared watches serve one cluster, so the chart refuses the two together. `apiPath` also works
+for one cluster, without `{cluster}`. Route it to krm-foyer in the place of `/k8s`.
+
 **Upgrading from 0.1:** `sessionKeys.secretName` is new and required, and
 `bounds.sessionIdleTimeout` is gone; the schema refuses it. Everyone signs in again once,
 after the first upgrade: the in-memory sessions of 0.1 end with its pod.

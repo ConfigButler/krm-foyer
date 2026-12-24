@@ -30,16 +30,23 @@ frontend and any domain backend; krm-foyer does not host application files or fo
 traffic outside its prefixes. Every service on that origin is inside the user's trust
 boundary, since it can act as the signed-in user; see
 [sharing one domain](ingress.md#decision-2026-10-01-sharing-one-domain-with-other-services).
-The initial design uses one configured cluster per deployment and a configurable OIDC
-provider. No particular identity provider or frontend framework is required.
+A deployment has one configured OIDC provider, and one cluster or [several behind one
+host](clusters.md). No particular identity provider or frontend framework is required.
 
-The cluster is an https URL, and may have a path, for an API server that shares its host
+The API is at `/k8s` on the origin, or at a path the deployment chooses (`-api-path`);
+these documents write `/k8s` for it. The cluster is an https URL, and may have a path, for an API server that shares its host
 with others: with `https://api.example.com/clusters/team-a`, the browser's `/k8s/api/v1/…`
 is asked at `/clusters/team-a/api/v1/…`, and so is everything krm-foyer asks itself:
 streams, shared watches, reviews and who the user is. The path is configuration, never the
 browser's to choose or leave ([path hygiene](#access)). It is not an access rule: what a
 user may do at the host's other paths is decided there. Whatever serves the path receives
 every user's token, so it must be as trusted as the API server.
+
+With [several clusters](clusters.md), `{cluster}` stands for one segment of both paths, and
+the browser names a cluster there, as `target` for a stream and as `cluster` for
+`/auth/whoami` and the identity check. A name chooses among paths of the configured host and
+is no permission: the API server it leads to decides. Nothing krm-foyer learned about a user
+from one cluster, who they are or what they may still read, is used for another.
 
 krm-foyer terminates TLS itself from a mounted certificate, or
 sits behind an ingress that terminates TLS. Certificates are currently read at startup;
@@ -100,12 +107,13 @@ come from krm-stream, not from a reimplementation here.
 | `/auth/callback` | Validate the callback and establish a session, then `303` to the return path |
 | `/auth/session` | Return minimal identity/session state and CSRF information, never bearer tokens: `200` with `authenticated`, `issuer`, `subject`, `email`, `displayName`, `groups`, `connector` when configured, `expiresAt`, `csrfToken` and `csrfHeader`, or `401` with `{"authenticated":false}`. See [session claims](#session-claims) |
 | `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses in this process and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
-| `/auth/check` | For an ingress's forward-auth: `204` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `204` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. Never a token. See [the check](ingress.md#the-check) |
-| `/k8s/api/...` | Proxy core Kubernetes APIs after stripping `/k8s` |
+| `/auth/check` | For an ingress's forward-auth: `204` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `204` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. See [the check](ingress.md#the-check) |
+| `/k8s/api/...` | Proxy core Kubernetes APIs after stripping the API path: `/k8s`, or [another](clusters.md), which may name a cluster |
 | `/k8s/apis/...` | Proxy grouped APIs, including CRDs and aggregated APIs |
 | `/k8s/api`, `/k8s/apis`, `/k8s/version`, `/k8s/openapi/...` | Proxy discovery and schema endpoints |
 | `/stream/v1` | A [krm-stream](https://github.com/ConfigButler/krm-stream/blob/main/spec/v1.md) resource stream (`GET`, the scope in the query): a watch opened as the user, or an opt-in shared watch guarded by API-server reviews. See [streams and editing](#streams-and-editing) |
-| `/auth/whoami` | Who Kubernetes takes the user to be: a fresh SelfSubjectReview with the user's own token, answered as `200` with the API server's `userInfo` (username, UID, groups, extra), the session's `issuer` and `expiresAt`, `no-store`. Never tokens. See [whoami](#whoami) |
+| `/auth/whoami` | Who Kubernetes takes the user to be: a fresh SelfSubjectReview with the user's own token, answered as `200` with the API server's `userInfo` (username, UID, groups, extra), the session's `issuer` and `expiresAt`, `no-store`. With several clusters, `?cluster=<name>` says which, and the answer repeats it. Never tokens. See [whoami](#whoami) |
+| `/_foyer/config.js` | The API path, as the module the browser helper imports: `export const apiPath = "/k8s";`. The same for everyone, with no session |
 | `/_foyer/access` **(planned)** | A page showing what the user may do, from Kubernetes' own reviews. See [what may I do](#what-may-i-do) |
 
 Planned routes currently return 404. The start page (`/`), logout confirmation
@@ -277,8 +285,8 @@ What krm-foyer still does on every request, none of it an access decision:
   of characters that need none (letters, digits, `-`, `.`, `_`, `~`), lower-case or
   malformed percent-encoding, raw characters RFC 3986 does not allow in a path
   segment, and what a less strict server could read as a dot segment (`..;`, `..%5C`,
-  `%252E%252E`). The path forwarded is byte-for-byte the path received, minus the `/k8s`
-  prefix, after the API server's own path when it has one. Real Kubernetes clients never
+  `%252E%252E`). The path forwarded is byte-for-byte the path received, minus the API
+  path, after the API server's own path when it has one. Real Kubernetes clients never
   send such paths, and a scope layer added later can rely on there being one parse. The
   configured path is held to more: no percent-encoding, and no trailing slash, since
   client-go would write those differently from the proxy. krm-foyer does not start with
@@ -466,7 +474,8 @@ to show. Kubernetes decides access, by its own mapping of the token, which
 ### Whoami
 
 `GET /auth/whoami` creates a SelfSubjectReview with the session's own token, through
-the gate, so the per-session bounds hold, to the configured API server over verified
+the gate, so the per-session bounds hold, to the configured API server (with several, the
+one `?cluster=` names, which it must do once) over verified
 TLS, bounded at 10 seconds, refusing redirects. It answers the API server's `userInfo`
 as it gave it, with the session's `issuer` and `expiresAt`. Its groups are the API
 server's mapping, apart from the issuer's groups `/auth/session` shows. A missing,
@@ -673,7 +682,8 @@ again](bounds.md#the-recheck) with the user's own token, and a no ends the strea
 krm-stream asks its host for a list of resources; krm-foyer keeps none, and admits the
 one resource asked for. The gateway still checks the request itself, and ends any
 scope it will not serve with a terminal `SCOPE_INVALID`: an API-server address or a
-credential in the query, a malformed name, or a target other than the one cluster.
+credential in the query, a malformed name, or a target that is not served. With one
+cluster no target is; with [several](clusters.md), the stream must name one of them.
 
 A stream passes the same [gate](#architecture-and-ownership) as `/k8s`: no session is
 the 401 interruption, and the [bounds](bounds.md) and the session check hold it like any
@@ -810,8 +820,8 @@ versioned image and documented supported protocols.
 
 - [Application scope](application-scope.md): why a browser application might be limited
   beyond RBAC, and why krm-foyer starts without it.
-- [Several clusters](clusters.md): the planned way to name a cluster in the address, and
-  to choose the path the API is at. Not built.
+- [Several clusters](clusters.md): how a browser names a cluster in the address, and how a
+  deployment chooses the path the API is at.
 - [Access that ends when it should](live-access.md): why every open answer is checked
   again, and a design for refresh that waits and is not built.
 - [Ingress and TLS](ingress.md): both TLS models, sharing one domain, the login gate,

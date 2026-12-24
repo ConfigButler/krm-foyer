@@ -1,0 +1,88 @@
+# A second API server in the fixture, for a krm-foyer that serves several clusters
+# (foyer-clusters-values.yaml): the k3s of the first, without a node, in a pod. It trusts the
+# same issuers and gives the same tokens other usernames, other:<email> for a browser
+# session's, so an answer from the wrong one always shows. other-api.sh fills in the image
+# and the configuration hash, and creates the ConfigMap.
+#
+# Its data is as old as the pod. Without an agent k3s needs no privilege: it is the API
+# server, the controllers and a database file.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: other-api
+  namespace: fixture
+spec:
+  replicas: 1
+  # A new one beside the old would be another cluster behind the same name.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: other-api
+  template:
+    metadata:
+      labels:
+        app: other-api
+      annotations:
+        krm-foyer.test/config-hash: CONFIG_HASH
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: k3s
+          image: K3S_IMAGE
+          args:
+            - server
+            - --disable-agent
+            - --disable=coredns,traefik,servicelb,metrics-server,local-storage
+            - --disable-network-policy
+            - --disable-cloud-controller
+            - --disable-helm-controller
+            - --flannel-backend=none
+            - --egress-selector-mode=disabled
+            - --tls-san=other-api.fixture.svc
+            - --tls-san=NODE_IP
+            - --kube-apiserver-arg=authentication-config=/etc/other-api/authentication-config.yaml
+            - --kube-apiserver-arg=audit-policy-file=/etc/other-api/audit-policy.yaml
+            - --kube-apiserver-arg=audit-log-path=/var/lib/rancher/k3s/audit.log
+          ports:
+            - name: https
+              containerPort: 6443
+          readinessProbe:
+            exec:
+              command: [kubectl, get, --raw, /readyz]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/other-api
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/rancher/k3s
+      volumes:
+        - name: config
+          configMap:
+            name: other-api
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: other-api
+  namespace: fixture
+spec:
+  # A NodePort for the suite, which asks it directly too.
+  type: NodePort
+  selector:
+    app: other-api
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      nodePort: 30447

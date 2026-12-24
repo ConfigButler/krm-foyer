@@ -119,11 +119,19 @@
       }
     },
 
+    "apiPath": {
+      "description": "Empty for the default, or a path with no slash at its end that does not start with one of krm-foyer's own routes.",
+      "type": "string",
+      "pattern": "^$|^(/[^/?#%]+)+$",
+      "not": { "pattern": "^/(auth|stream|_foyer|healthz|readyz)(/|$)" }
+    },
+
     "kubernetes": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "server": { "type": "string", "pattern": "^https://" },
+        "clusterNamePattern": { "type": "string" },
         "caConfigMap": { "$ref": "#/$defs/configMapRef" }
       }
     },

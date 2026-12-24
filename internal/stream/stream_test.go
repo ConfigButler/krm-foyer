@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 )
 
@@ -185,10 +185,10 @@ func newFoyer(t *testing.T, api *apiServer, creds gate.Credentials, adjust func(
 		Credentials: creds,
 		Logger:      slog.New(slog.NewJSONHandler(logs, nil)),
 	}
-	server, _ := url.Parse(api.URL)
+	server := apiAt(t, api.URL)
 	roots := x509.NewCertPool()
 	roots.AddCert(api.Certificate())
-	cfg := Config{Server: server, RootCAs: roots}
+	cfg := Config{API: server, RootCAs: roots}
 	if adjust != nil {
 		adjust(&cfg, &gcfg)
 	}
@@ -442,9 +442,9 @@ func TestTheUpstreamIsPinnedAndVerified(t *testing.T) {
 		t.Errorf("the API server's address reached the browser: %s", s.raw.String())
 	}
 
-	server, _ := url.Parse(api.URL)
+	server := apiAt(t, api.URL)
 	g, _ := gate.New(gate.Config{Credentials: credentials{token: userToken}})
-	streams, err := New(Config{Server: server, Gate: g})
+	streams, err := New(Config{API: server, Gate: g})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,14 +593,14 @@ func TestACutStreamAbortsWithoutTheWriteDeadline(t *testing.T) {
 	api := newAPIServer(t, nil)
 	live := &atomic.Bool{}
 	live.Store(true)
-	server, _ := url.Parse(api.URL)
+	server := apiAt(t, api.URL)
 	roots := x509.NewCertPool()
 	roots.AddCert(api.Certificate())
 	g, err := gate.New(gate.Config{Credentials: credentials{token: userToken, live: live}, SessionCheckInterval: checkEvery})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Server: server, RootCAs: roots, Gate: g})
+	s, err := New(Config{API: server, RootCAs: roots, Gate: g})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,4 +1002,14 @@ func TestARetryableFailureIsLeftToTheBrowser(t *testing.T) {
 			}
 		})
 	}
+}
+
+// apiAt is the API at /k8s, or, when server has {cluster}, at its default path.
+func apiAt(t testing.TB, server string) *kubeapi.API {
+	t.Helper()
+	api, err := kubeapi.New(kubeapi.Config{Server: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
 }

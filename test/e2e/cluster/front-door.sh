@@ -83,21 +83,28 @@ echo "== the nginx recipe, in front of krm-foyer on a NodePort"
 # script, copied out of the document, so a spec of the recipe is a spec of the text.
 stage="$E2E_DIR/nginx-door"
 mkdir -p "$stage"
+# recipe LANGUAGE HEADING: the first block in LANGUAGE after the paragraph that starts with
+# **HEADING**.
 recipe() {
-  awk -v fence='```'"$1" '
-    /^\*\*nginx, `auth_request`\.\*\*/ { section = 1 }
+  awk -v fence='```'"$1" -v heading="**$2**" '
+    index($0, heading) == 1 { section = 1 }
     section && $0 == fence { inside = 1; next }
     inside && $0 == "```" { exit }
     inside { print }
   ' "$repo/docs/ingress.md"
 }
-recipe nginx > "$stage/recipe.conf"
-recipe js > "$stage/foyer.js"
-[ -s "$stage/recipe.conf" ] || { echo "no nginx recipe found in docs/ingress.md" >&2; exit 1; }
+recipe nginx "nginx, \`auth_request\`." > "$stage/recipe.conf"
+recipe js "nginx, \`auth_request\`." > "$stage/foyer.js"
+recipe nginx 'nginx, several clusters.' \
+  | sed 's/krm-foyer\.krm-foyer\.svc/krm-foyer-clusters.krm-foyer.svc/' > "$stage/recipe-clusters.conf"
+for file in recipe.conf foyer.js recipe-clusters.conf; do
+  [ -s "$stage/$file" ] || { echo "no nginx recipe for $file found in docs/ingress.md" >&2; exit 1; }
+done
 apply create configmap nginx-door \
   --from-file=nginx.conf="$here/nginx-door.conf" \
   --from-file=foyer-upstream.conf="$here/nginx-door-upstream.conf" \
-  --from-file=recipe.conf="$stage/recipe.conf" --from-file=foyer.js="$stage/foyer.js" \
+  --from-file=recipe.conf="$stage/recipe.conf" --from-file=recipe-clusters.conf="$stage/recipe-clusters.conf" \
+  --from-file=foyer.js="$stage/foyer.js" \
   --from-file=ca.crt="$E2E_DIR/ca.crt"
 config_hash="$(cat "$here"/nginx-door* "$stage"/* "$E2E_DIR/ca.crt" "$E2E_DIR/foyer/tls.crt" | sha256sum | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/nginx-door.yaml" \
@@ -132,4 +139,6 @@ expect_code() {
 }
 expect_code /public/whoami 401 "behind /auth/check"
 expect_code /members/ 302 "behind the login gate"
+expect_code /teams/e2e/whoami 401 "behind /auth/check for the cluster e2e"
+expect_code /teams/other/whoami 401 "behind /auth/check for the cluster other"
 echo "the hello example is at $FOYER_URL"

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -654,15 +653,6 @@ type credsFunc func(*http.Request) (gate.Credential, *interruption.Interruption)
 
 func (f credsFunc) Token(r *http.Request) (gate.Credential, *interruption.Interruption) { return f(r) }
 
-func mustURL(t *testing.T, s string) *url.URL {
-	t.Helper()
-	u, err := url.Parse(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u
-}
-
 func mustGate(t *testing.T) *gate.Gate {
 	t.Helper()
 	g, err := gate.New(gate.Config{Credentials: byHeader{}})
@@ -692,7 +682,7 @@ func TestParseResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"", filepath.Join(t.TempDir(), "missing"), empty} {
-		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t),
+		if _, err := New(Config{API: apiAt(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t),
 			Shared: &SharedConfig{TokenFile: file, Resources: got}}); err == nil {
 			t.Errorf("shared watches with token file %q were taken", file)
 		}
@@ -731,7 +721,7 @@ func TestParseNamespacedResources(t *testing.T) {
 		"shared everywhere and in some namespaces": {TokenFile: file, Resources: everywhere, NamespacedResources: got},
 		"shared in no namespace":                   {TokenFile: file, NamespacedResources: []NamespacedResource{{GroupResource: cms}}},
 	} {
-		if _, err := New(Config{Server: mustURL(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t), Shared: &cfg}); err == nil {
+		if _, err := New(Config{API: apiAt(t, "https://api.example"), Gate: mustGate(t), Recheck: mustChecker(t), Shared: &cfg}); err == nil {
 			t.Errorf("%s was taken", name)
 		}
 	}

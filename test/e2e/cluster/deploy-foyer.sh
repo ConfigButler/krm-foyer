@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploys krm-foyer into the e2e fixture that start-cluster.sh brought up, with the chart
-# (charts/krm-foyer), as three releases: krm-foyer (foyer-values.yaml), krm-foyer-brief
-# (foyer-brief-values.yaml on top) and krm-foyer-path (foyer-path-values.yaml on top).
+# (charts/krm-foyer), as four releases: krm-foyer (foyer-values.yaml), and with a file of
+# their own on top krm-foyer-brief (foyer-brief-values.yaml), krm-foyer-path
+# (foyer-path-values.yaml) and krm-foyer-clusters (foyer-clusters-values.yaml).
 # Safe to rerun: a Deployment rolls only when the image, the chart, the certificate or a
 # secret changed.
 #
@@ -18,6 +19,8 @@ FOYER_HOST="foyer.localhost"
 # Its Service's name, for an ingress that calls krm-foyer itself: Traefik's ForwardAuth
 # to /auth/check (traefik-routes.yaml) verifies krm-foyer's certificate by this name.
 FOYER_SERVICE_HOST="krm-foyer.krm-foyer.svc"
+# The same of the krm-foyer that serves several clusters, for a check per cluster.
+CLUSTERS_SERVICE_HOST="krm-foyer-clusters.krm-foyer.svc"
 # Browsers reach krm-foyer through the front door on this port (front-door.sh), so it is
 # part of the public URL; the suite goes to the NodePort directly, under the same name.
 FOYER_URL="https://$FOYER_HOST:8443"
@@ -28,6 +31,10 @@ BRIEF_NODE_PORT=30444
 NGINX_NODE_PORT=30445
 # A third krm-foyer, whose API server is at a path (foyer-path-values.yaml).
 PATH_NODE_PORT=30446
+# A fourth, which serves two clusters (foyer-clusters-values.yaml), and the nginx recipe
+# for a check per cluster in front of it (front-door.sh). 30447 is the second API server's.
+CLUSTERS_NODE_PORT=30448
+CLUSTERS_NGINX_NODE_PORT=30449
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -51,11 +58,12 @@ if [ ! -f "$E2E_DIR/foyer/tls.crt" ] \
   || ! openssl x509 -checkend 86400 -noout -in "$E2E_DIR/foyer/tls.crt" >/dev/null 2>&1 \
   || ! openssl verify -CAfile "$E2E_DIR/ca.crt" "$E2E_DIR/foyer/tls.crt" >/dev/null 2>&1 \
   || ! openssl x509 -noout -checkhost "$FOYER_HOST" -in "$E2E_DIR/foyer/tls.crt" | grep -q 'does match' \
-  || ! openssl x509 -noout -checkhost "$FOYER_SERVICE_HOST" -in "$E2E_DIR/foyer/tls.crt" | grep -q 'does match'; then
+  || ! openssl x509 -noout -checkhost "$FOYER_SERVICE_HOST" -in "$E2E_DIR/foyer/tls.crt" | grep -q 'does match' \
+  || ! openssl x509 -noout -checkhost "$CLUSTERS_SERVICE_HOST" -in "$E2E_DIR/foyer/tls.crt" | grep -q 'does match'; then
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$FOYER_HOST" \
     -keyout "$E2E_DIR/foyer/tls.key" -out "$E2E_DIR/foyer/tls.csr" 2>/dev/null
   openssl x509 -req -in "$E2E_DIR/foyer/tls.csr" -CA "$E2E_DIR/ca.crt" -CAkey "$E2E_DIR/ca.key" \
-    -CAcreateserial -days 30 -extfile <(printf 'subjectAltName=DNS:%s,DNS:%s' "$FOYER_HOST" "$FOYER_SERVICE_HOST") \
+    -CAcreateserial -days 30 -extfile <(printf 'subjectAltName=DNS:%s,DNS:%s,DNS:%s' "$FOYER_HOST" "$FOYER_SERVICE_HOST" "$CLUSTERS_SERVICE_HOST") \
     -out "$E2E_DIR/foyer/tls.crt" 2>/dev/null
 fi
 
@@ -91,7 +99,7 @@ apply create secret generic krm-foyer-oidc --from-literal=client-secret=krm-foye
 apply create configmap krm-foyer-issuer-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
 # Session keys, one per release, made once and never replaced: a redeploy keeps every
 # session, as an upgrade must.
-for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-session-keys; do
+for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-session-keys krm-foyer-clusters-session-keys; do
   if ! kubectl -n krm-foyer get secret "$keys" >/dev/null 2>&1; then
     kubectl -n krm-foyer create secret generic "$keys" \
       --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)" >/dev/null
@@ -118,9 +126,11 @@ install() {
 # The other releases use the main release's service accounts, so it goes first.
 install krm-foyer foyer-values.yaml
 install krm-foyer-brief foyer-values.yaml foyer-brief-values.yaml
-echo "== the API server at a path, and krm-foyer in front of it there"
+echo "== a second API server, both at a path of one host, and krm-foyer in front of them there"
+"$here/other-api.sh"
 "$here/api-path.sh"
 install krm-foyer-path foyer-values.yaml foyer-path-values.yaml
+install krm-foyer-clusters foyer-values.yaml foyer-clusters-values.yaml
 
 server_ip="${API_SERVER#https://}"
 server_ip="${server_ip%:*}"
@@ -130,6 +140,8 @@ FOYER_ADDR=$server_ip:$NODE_PORT
 FOYER_BRIEF_ADDR=$server_ip:$BRIEF_NODE_PORT
 FOYER_NGINX_ADDR=$server_ip:$NGINX_NODE_PORT
 FOYER_PATH_ADDR=$server_ip:$PATH_NODE_PORT
+FOYER_CLUSTERS_ADDR=$server_ip:$CLUSTERS_NODE_PORT
+FOYER_CLUSTERS_NGINX_ADDR=$server_ip:$CLUSTERS_NGINX_NODE_PORT
 FOYER_NAMESPACE=krm-foyer
 FOYER_IMAGE=$tag
 FOYER_SERVICE_ACCOUNT=system:serviceaccount:krm-foyer:krm-foyer

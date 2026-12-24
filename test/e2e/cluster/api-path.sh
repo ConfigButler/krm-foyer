@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Puts the suite's API server at a path of another host too, for krm-foyer-path
-# (foyer-path-values.yaml): nginx, with api-path-nginx.conf. deploy-foyer.sh runs this;
-# safe to rerun.
+# Puts the fixture's API servers behind one host, each at a path, for krm-foyer-path
+# (foyer-path-values.yaml) and krm-foyer-clusters (foyer-clusters-values.yaml): nginx, with
+# api-path-nginx.conf. deploy-foyer.sh runs this after other-api.sh; safe to rerun.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -14,9 +14,10 @@ NGINX_IMAGE="$(sed -n 's/^NGINX_IMAGE="\(.*\)"$/\1/p' "$here/front-door.sh")"
 
 apply() { kubectl -n fixture "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
 apply create configmap api-path --from-file=nginx.conf="$here/api-path-nginx.conf"
+apply create configmap other-api-ca --from-file=ca.crt="$E2E_DIR/other-ca.crt"
 # From start-cluster.sh, signed by the fixture CA.
 apply create secret tls api-path-tls --cert "$E2E_DIR/tls/api-path.crt" --key "$E2E_DIR/tls/api-path.key"
-config_hash="$(cat "$here/api-path-nginx.conf" "$E2E_DIR/tls/api-path.crt" | sha256sum | cut -c1-16)"
+config_hash="$(cat "$here/api-path-nginx.conf" "$E2E_DIR/tls/api-path.crt" "$E2E_DIR/other-ca.crt" | sha256sum | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/api-path.yaml" \
   | kubectl apply -f - >/dev/null
 if ! kubectl -n fixture rollout status deployment/api-path --timeout=120s; then

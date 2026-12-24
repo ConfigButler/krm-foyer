@@ -52,7 +52,7 @@ func TestParseConfigWithLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := cfg.login
-	if l == nil || l.auth.ClientSecret != "s3cret" || l.kubernetes.Server.Host != "kubernetes.default.svc" ||
+	if l == nil || l.auth.ClientSecret != "s3cret" || serverOf(t, cfg, "") != "https://kubernetes.default.svc" ||
 		strings.Join(l.auth.Scopes, " ") != "openid email groups" || l.sessions.Origin != "https://foyer.example.test" ||
 		l.sessions.Keys == nil || l.sessions.AbsoluteTimeout != 8*time.Hour ||
 		l.gate.SessionCheckInterval != 5*time.Second || l.gate.MaxResponseDuration != 30*time.Minute ||
@@ -119,6 +119,41 @@ func TestParseConfigSharedWatches(t *testing.T) {
 		sh.NamespacedResources[0].AllowAllNamespaces ||
 		!slices.Equal(sh.NamespacedResources[0].Namespaces, []string{"voter", "team"}) {
 		t.Fatalf("%+v", sh)
+	}
+}
+
+// serverOf is the URL of the API server cfg reaches for a cluster.
+func serverOf(t *testing.T, cfg config, cluster string) string {
+	t.Helper()
+	c, ok := cfg.login.kubernetes.API.Named(cluster)
+	if !ok {
+		t.Fatalf("no cluster is called %q", cluster)
+	}
+	return c.Server.String()
+}
+
+// The path of the API is /k8s unless one is given, and has the cluster when the API
+// server's URL has.
+func TestParseConfigAPIPath(t *testing.T) {
+	const several = "https://clusters.example.com/clusters/{cluster}"
+	secret := files(map[string]string{"/secret": "s", "/keys": testSessionKeys})
+	for _, tc := range []struct {
+		args                  []string
+		path, cluster, server string
+	}{
+		{nil, "/k8s", "", "https://kubernetes.default.svc"},
+		{[]string{"-api-path", "/data"}, "/data", "", "https://kubernetes.default.svc"},
+		{[]string{"-kubernetes-server", several}, "/k8s/clusters/{cluster}", "team-a", "https://clusters.example.com/clusters/team-a"},
+		{[]string{"-kubernetes-server", several, "-api-path", "/workspaces/{cluster}/data", "-cluster-name-pattern", "team-[a-z0-9-]+"},
+			"/workspaces/{cluster}/data", "team-a", "https://clusters.example.com/clusters/team-a"},
+	} {
+		cfg, err := parseConfig(append(slices.Clone(loginArgs), tc.args...), secret, io.Discard)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		if got := cfg.login.kubernetes.API.Path(); got != tc.path || serverOf(t, cfg, tc.cluster) != tc.server {
+			t.Errorf("%q: at %s to %s", tc.args, got, serverOf(t, cfg, tc.cluster))
+		}
 	}
 }
 
@@ -196,6 +231,16 @@ func TestParseConfigRefuses(t *testing.T) {
 		"a negative recheck":       {append(loginArgs, "-recheck-interval", "-1s"), secret, "-recheck-interval"},
 		"shared without rechecks": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
 			"-recheck-interval", "0"), secret, "-recheck-interval"},
+		"cluster in the path alone":   {append(loginArgs, "-api-path", "/k8s/{cluster}"), secret, "{cluster}"},
+		"cluster in the server alone": {append(loginArgs, "-api-path", "/k8s", "-kubernetes-server", "https://api.example/clusters/{cluster}"), secret, "{cluster}"},
+		"an API path of ours":         {append(loginArgs, "-api-path", "/auth"), secret, "-api-path"},
+		"names without clusters":      {append(loginArgs, "-cluster-name-pattern", "team-.*"), secret, "-cluster-name-pattern"},
+		"a pattern that is none":      {append(loginArgs, "-kubernetes-server", "https://api.example/{cluster}", "-cluster-name-pattern", "("), secret, "-cluster-name-pattern"},
+		"an API path without login":   {[]string{"-api-path", "/data"}, nil, "need the sign-in flags"},
+		"a pattern without login":     {[]string{"-cluster-name-pattern", ".*"}, nil, "need the sign-in flags"},
+		"an API server's password":    {append(loginArgs, "-kubernetes-server", "https://u:p@api.example"), secret, "user info"},
+		"shared with several clusters": {append(loginArgs, "-kubernetes-server", "https://api.example/clusters/{cluster}",
+			"-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token"), secret, "one API server"},
 		"the shared recheck of 0.5":  {append(loginArgs, "-shared-watch-recheck-interval", "30s"), secret, "shared-watch-recheck-interval"},
 		"the shared lifetime of 0.5": {append(loginArgs, "-shared-watch-decision-ttl", "10s"), secret, "shared-watch-decision-ttl"},
 		"no stream write timeout":    {append(loginArgs, "-stream-write-timeout", "0s"), secret, "-stream-write-timeout"},

@@ -12,7 +12,7 @@
     <p class="lede">The browser's way in to Kubernetes: login, API access and live krm-stream resources.</p>
 
     <p>You are reaching krm-foyer directly. In a deployment, your ingress or gateway routes
-      <code>/auth/</code>, <code>/k8s/</code>, <code>/stream</code> and <code>/_foyer/</code>
+      <code>/auth/</code>, <code>{{.APIPath}}/</code>, <code>/stream</code> and <code>/_foyer/</code>
       here, and everything else, including <code>/</code>, to your application.</p>
 
     <h2>What works in this deployment</h2>
@@ -22,7 +22,7 @@
       {{- if .Login}}
       <li>Sign-in through the configured OIDC issuer: <a href="/auth/login">sign in</a>, and
         <a href="/auth/session"><code>/auth/session</code></a> to see the session</li>
-      <li>The Kubernetes API under <code>/k8s/</code>, with your own credential</li>
+      <li>The Kubernetes API under <code>{{.APIPath}}/</code>, with your own credential</li>
       <li>Live Kubernetes resources through krm-stream at <code>/stream/v1</code></li>
       {{- end}}
     </ul>

@@ -288,7 +288,7 @@ func TestSharedWatchesNeedRechecks(t *testing.T) {
 	api := newSharedAPI(t)
 	off := checker(t, api.apiServer, 0, nil)
 	for name, c := range map[string]*recheck.Checker{"no checker": nil, "turned off": off} {
-		_, err := New(Config{Server: mustURL(t, api.URL), Gate: mustGate(t), Recheck: c,
+		_, err := New(Config{API: apiAt(t, api.URL), Gate: mustGate(t), Recheck: c,
 			Shared: &SharedConfig{TokenFile: "/nowhere", Resources: mustResources(t)}})
 		if err == nil || !strings.Contains(err.Error(), "recheck") {
 			t.Errorf("%s: %v", name, err)

@@ -12,6 +12,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
@@ -33,6 +34,9 @@ const (
 // and the session's display name and connector as /auth/session shows them. It never
 // holds a token.
 type CheckIdentity struct {
+	// Cluster is the one that named the user, when there are several: the same username
+	// may be someone else on another.
+	Cluster     string                    `json:"cluster,omitempty"`
 	UserInfo    authenticationv1.UserInfo `json:"userInfo"`
 	DisplayName string                    `json:"displayName"`
 	Connector   string                    `json:"connector,omitempty"`
@@ -40,17 +44,18 @@ type CheckIdentity struct {
 	ExpiresAt   time.Time                 `json:"expiresAt"`
 }
 
-// Identify answers who Kubernetes takes the user of r to be. It is given the request
+// Identify answers who cluster takes the user of r to be. It is given the request
 // as the ingress forwarded it (the method the browser used, the page it asked for),
 // and answers r itself when it cannot say, returning false: the session refused, a
 // bound reached, the API server's refusal, or a failure.
-type Identify func(w http.ResponseWriter, r *http.Request) (authenticationv1.UserInfo, bool)
+type Identify func(w http.ResponseWriter, r *http.Request, cluster kubeapi.Cluster) (authenticationv1.UserInfo, bool)
 
 // Check serves GET /auth/check for an ingress: is the browser behind this request
 // signed in, and may it make it? See docs/ingress.md, "The check".
 //
 //   - 204 when it may. With ?identity=true, the answer carries IdentityHeader, which
-//     identify fills.
+//     identify fills. With several clusters, cluster= names the one to ask, since each
+//     may know the user by another name; without a name the check is refused.
 //   - The refusal /k8s would give otherwise: 401 with no session, 403 for a mutation
 //     without CSRF proof or from another origin, as a Status for code and a page for a
 //     person.
@@ -61,7 +66,7 @@ type Identify func(w http.ResponseWriter, r *http.Request) (authenticationv1.Use
 // X-Forwarded-Method, and its page in X-Forwarded-Uri or X-Original-Uri. Neither
 // grants anything a browser could not get by asking for itself, so neither is trusted
 // for more: a page that is not a local path becomes /.
-func (a *Auth) Check(identify Identify) http.Handler {
+func (a *Auth) Check(api *kubeapi.API, identify Identify) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		q, err := url.ParseQuery(r.URL.RawQuery)
@@ -69,11 +74,20 @@ func (a *Auth) Check(identify Identify) http.Handler {
 		withIdentity, okIdentity := flag(q, "identity")
 		unknown := false
 		for key := range q {
-			unknown = unknown || key != "redirect" && key != "identity"
+			// A cluster says which one names the user, so it is only for a check that asks.
+			unknown = unknown || key != "redirect" && key != "identity" && (key != "cluster" || !withIdentity)
 		}
 		if err != nil || !okRedirect || !okIdentity || unknown {
 			badCheck.Write(w)
 			return
+		}
+		var cluster kubeapi.Cluster
+		if withIdentity {
+			var refused *interruption.Interruption
+			if cluster, refused = api.FromQuery(q); refused != nil {
+				refused.Write(w)
+				return
+			}
 		}
 		checked, ok := forwarded(r)
 		if !ok {
@@ -102,7 +116,7 @@ func (a *Auth) Check(identify Identify) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		info, ok := identify(w, checked)
+		info, ok := identify(w, checked, cluster)
 		if !ok {
 			return
 		}
@@ -118,7 +132,7 @@ func (a *Auth) Check(identify Identify) http.Handler {
 			id = identity{}
 		}
 		body, err := json.Marshal(CheckIdentity{
-			UserInfo: info, DisplayName: id.DisplayName, Connector: id.Connector,
+			Cluster: cluster.Name, UserInfo: info, DisplayName: id.DisplayName, Connector: id.Connector,
 			Issuer: s.Issuer, ExpiresAt: s.Expires,
 		})
 		if err != nil {
@@ -133,7 +147,7 @@ func (a *Auth) Check(identify Identify) http.Handler {
 // forwarded method that is not one.
 var badCheck = &interruption.Interruption{
 	Status: http.StatusBadRequest, Reason: "BadRequest",
-	Message: "/auth/check takes only redirect=true and identity=true, and one X-Forwarded-Method",
+	Message: "/auth/check takes only redirect=true, identity=true and with it cluster=<name>, and one X-Forwarded-Method",
 }
 
 // flag reads an option of /auth/check: absent, or exactly once as true.

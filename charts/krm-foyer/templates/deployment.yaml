@@ -70,6 +70,10 @@ spec:
             - -oidc-ca-file=/etc/krm-foyer/issuer-ca/ca.crt
             {{- end }}
             - {{ printf "-kubernetes-server=%s" .Values.kubernetes.server | quote }}
+            - {{ printf "-api-path=%s" (include "krm-foyer.apiPath" .) | quote }}
+            {{- with .Values.kubernetes.clusterNamePattern }}
+            - {{ printf "-cluster-name-pattern=%s" . | quote }}
+            {{- end }}
             {{- if .Values.kubernetes.caConfigMap.name }}
             - -kubernetes-ca-file=/etc/krm-foyer/kubernetes-ca/ca.crt
             {{- end }}

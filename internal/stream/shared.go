@@ -196,8 +196,14 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	// Built by hand like a user's, with nothing from the environment: the token is
 	// read from the file it was given, never the pod's own service account, and goes
 	// to the configured API server alone, refusing redirects.
+	// A shared watch is one identity's, at one API server, and two clusters with the same
+	// namespace would share it.
+	only, ok := s.api.Named("")
+	if !ok {
+		return nil, errors.New("shared watches need one API server, not several clusters")
+	}
 	rc := &rest.Config{
-		Host:            s.server.String(),
+		Host:            only.Server.String(),
 		BearerTokenFile: cfg.TokenFile,
 		Transport:       s.transport,
 		UserAgent:       "krm-foyer shared watches",

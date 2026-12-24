@@ -226,7 +226,7 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 	})
 	t.Run("e2e fixture with the API server at a path", func(t *testing.T) {
 		cfg := parseRendered(t, render(t, []string{e2e + "foyer-values.yaml", e2e + "foyer-path-values.yaml"}))
-		if got := cfg.login.kubernetes.Server.String(); got != "https://api-path.fixture.svc/clusters/e2e" {
+		if got := serverOf(t, cfg, ""); got != "https://api-path.fixture.svc/clusters/e2e" {
 			t.Fatalf("API server %q", got)
 		}
 	})
@@ -300,6 +300,42 @@ login:
 	})
 }
 
+// The API's path, the clusters behind one host and their names reach krm-foyer, and the
+// notes name the path the ingress must route.
+func TestChartAPIPath(t *testing.T) {
+	const several = "kubernetes.server=https://clusters.example.com/clusters/\\{cluster\\}"
+	for name, tc := range map[string]struct {
+		set                   []string
+		path, cluster, server string
+		route                 string
+	}{
+		"defaults":         {nil, "/k8s", "", "https://kubernetes.default.svc", "/k8s"},
+		"a path":           {[]string{"apiPath=/data"}, "/data", "", "https://kubernetes.default.svc", "/data"},
+		"several clusters": {[]string{several}, "/k8s/clusters/{cluster}", "team-a", "https://clusters.example.com/clusters/team-a", "/k8s/clusters"},
+		"several clusters, a path and names": {[]string{several, "apiPath=/workspaces/\\{cluster\\}/data", "kubernetes.clusterNamePattern=team-[a-z0-9-]+"},
+			"/workspaces/{cluster}/data", "team-a", "https://clusters.example.com/clusters/team-a", "/workspaces"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := parseRendered(t, render(t, nil, tc.set...))
+			api := cfg.login.kubernetes.API
+			if api.Path() != tc.path || serverOf(t, cfg, tc.cluster) != tc.server {
+				t.Errorf("at %s to %s", api.Path(), serverOf(t, cfg, tc.cluster))
+			}
+			if _, ok := api.Named("root"); ok != (name == "several clusters") {
+				t.Errorf("root is served: %v", ok)
+			}
+			args := []string{"install", "krm-foyer", chartDir, "--dry-run=client", "--namespace", "krm-foyer"}
+			for _, s := range append(slices.Clone(chartValues), tc.set...) {
+				args = append(args, "--set", s)
+			}
+			out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput() //nolint:gosec // the test's own arguments
+			if want := "Route the paths it owns there: /auth, " + tc.route + ", /stream and /_foyer"; err != nil || !strings.Contains(string(out), want) {
+				t.Errorf("the notes do not say %q: %v\n%s", want, err, out)
+			}
+		})
+	}
+}
+
 // Rechecks can be turned off with the chart too.
 func TestChartTurnsRechecksOff(t *testing.T) {
 	values := filepath.Join(t.TempDir(), "values.yaml")
@@ -319,31 +355,40 @@ func TestChartRefusesValues(t *testing.T) {
 		set  []string
 		want string
 	}{
-		"no public URL":                   {[]string{"publicURL="}, "/publicURL"},
-		"a public URL with a path":        {[]string{"publicURL=https://foyer.example.test/app"}, "/publicURL"},
-		"an issuer over plain HTTP":       {[]string{"oidc.issuer=http://dex.example.test"}, "/oidc/issuer"},
-		"no client secret":                {[]string{"oidc.clientSecret.secretName="}, "/oidc/clientSecret/secretName"},
-		"no session keys":                 {[]string{"sessionKeys.secretName="}, "/sessionKeys/secretName"},
-		"a misspelt login option":         {[]string{"login.authorizationParameters.x.allowFromRequests=true"}, "allowFromRequests"},
-		"a parameter name with a space":   {[]string{"login.authorizationParameters.a\\ b.allowFromRequest=true"}, "invalid propertyName 'a b'"},
-		"a claim path that is no pointer": {[]string{"login.sessionClaims.groups=groups"}, "/login/sessionClaims/groups"},
-		"a numeric default":               {[]string{"login.authorizationParameters.x.default=1"}, "/login/authorizationParameters/x/default"},
-		"the idle timeout of 0.1":         {[]string{"bounds.sessionIdleTimeout=1h"}, "sessionIdleTimeout"},
-		"a misspelt key":                  {[]string{"publicUrl=https://foyer.example.test"}, "publicUrl"},
-		"a misspelt bound":                {[]string{"bounds.maxStream=10"}, "maxStream"},
-		"a duration without a unit":       {[]string{"bounds.sessionAbsoluteTimeout=45"}, "/bounds/sessionAbsoluteTimeout"},
-		"a bound of zero":                 {[]string{"bounds.maxStreams=0"}, "/bounds/maxStreams"},
-		"a resource with a wildcard":      {[]string{"sharedWatches.resources={*}"}, "/sharedWatches/resources/0"},
-		"a resource with a subresource":   {[]string{"sharedWatches.resources={pods/log}"}, "/sharedWatches/resources/0"},
-		"a namespace that is no label":    {[]string{"sharedWatches.namespacedResources.Voter={configmaps}"}, "invalid propertyName 'Voter'"},
-		"a namespace with no resource":    {[]string{"sharedWatches.namespacedResources.voter=null"}, "/sharedWatches/namespacedResources/voter"},
-		"a namespaced subresource":        {[]string{"sharedWatches.namespacedResources.voter={pods/log}"}, "/sharedWatches/namespacedResources/voter/0"},
-		"the shared recheck of 0.5":       {[]string{"sharedWatches.tuning.recheckInterval=30s"}, "recheckInterval"},
-		"the shared lifetime of 0.5":      {[]string{"sharedWatches.tuning.decisionTTL=10s"}, "decisionTTL"},
-		"a recheck without a unit":        {[]string{"recheck.interval=30"}, "/recheck/interval"},
-		"two replicas":                    {[]string{"replicaCount=2"}, "replicaCount"},
-		"plain HTTP open to anyone":       {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
-		"an account named by no one":      {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
+		"no public URL":                       {[]string{"publicURL="}, "/publicURL"},
+		"a public URL with a path":            {[]string{"publicURL=https://foyer.example.test/app"}, "/publicURL"},
+		"an issuer over plain HTTP":           {[]string{"oidc.issuer=http://dex.example.test"}, "/oidc/issuer"},
+		"no client secret":                    {[]string{"oidc.clientSecret.secretName="}, "/oidc/clientSecret/secretName"},
+		"no session keys":                     {[]string{"sessionKeys.secretName="}, "/sessionKeys/secretName"},
+		"a misspelt login option":             {[]string{"login.authorizationParameters.x.allowFromRequests=true"}, "allowFromRequests"},
+		"a parameter name with a space":       {[]string{"login.authorizationParameters.a\\ b.allowFromRequest=true"}, "invalid propertyName 'a b'"},
+		"a claim path that is no pointer":     {[]string{"login.sessionClaims.groups=groups"}, "/login/sessionClaims/groups"},
+		"a numeric default":                   {[]string{"login.authorizationParameters.x.default=1"}, "/login/authorizationParameters/x/default"},
+		"the idle timeout of 0.1":             {[]string{"bounds.sessionIdleTimeout=1h"}, "sessionIdleTimeout"},
+		"a misspelt key":                      {[]string{"publicUrl=https://foyer.example.test"}, "publicUrl"},
+		"a misspelt bound":                    {[]string{"bounds.maxStream=10"}, "maxStream"},
+		"a duration without a unit":           {[]string{"bounds.sessionAbsoluteTimeout=45"}, "/bounds/sessionAbsoluteTimeout"},
+		"a bound of zero":                     {[]string{"bounds.maxStreams=0"}, "/bounds/maxStreams"},
+		"a resource with a wildcard":          {[]string{"sharedWatches.resources={*}"}, "/sharedWatches/resources/0"},
+		"a resource with a subresource":       {[]string{"sharedWatches.resources={pods/log}"}, "/sharedWatches/resources/0"},
+		"a namespace that is no label":        {[]string{"sharedWatches.namespacedResources.Voter={configmaps}"}, "invalid propertyName 'Voter'"},
+		"a namespace with no resource":        {[]string{"sharedWatches.namespacedResources.voter=null"}, "/sharedWatches/namespacedResources/voter"},
+		"a namespaced subresource":            {[]string{"sharedWatches.namespacedResources.voter={pods/log}"}, "/sharedWatches/namespacedResources/voter/0"},
+		"the shared recheck of 0.5":           {[]string{"sharedWatches.tuning.recheckInterval=30s"}, "recheckInterval"},
+		"the shared lifetime of 0.5":          {[]string{"sharedWatches.tuning.decisionTTL=10s"}, "decisionTTL"},
+		"a recheck without a unit":            {[]string{"recheck.interval=30"}, "/recheck/interval"},
+		"an API path with a slash at its end": {[]string{"apiPath=/data/"}, "/apiPath"},
+		"an API path of krm-foyer's own":      {[]string{"apiPath=/auth/k8s"}, "/apiPath"},
+		"an API path with no slash":           {[]string{"apiPath=data"}, "/apiPath"},
+		"a cluster in the API path alone":     {[]string{"apiPath=/c/\\{cluster\\}"}, "in both apiPath and kubernetes.server, or in neither"},
+		"a cluster in the server alone": {[]string{"apiPath=/c", "kubernetes.server=https://api.example/\\{cluster\\}"},
+			"in both apiPath and kubernetes.server, or in neither"},
+		"cluster names without clusters": {[]string{"kubernetes.clusterNamePattern=team-.*"}, "kubernetes.clusterNamePattern needs"},
+		"shared watches with several clusters": {[]string{"kubernetes.server=https://api.example/\\{cluster\\}", "sharedWatches.resources={configmaps}"},
+			"sharedWatches needs one API server"},
+		"two replicas":               {[]string{"replicaCount=2"}, "replicaCount"},
+		"plain HTTP open to anyone":  {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
+		"an account named by no one": {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
 		"the pod's account as the shared identity": {
 			[]string{"sharedWatches.resources={configmaps}", "sharedWatches.serviceAccount.name=krm-foyer"},
 			"must not be the pod's own service account",

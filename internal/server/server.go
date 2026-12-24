@@ -2,10 +2,11 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
-	"path"
 	"strings"
 
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/pages"
 )
 
@@ -13,7 +14,10 @@ import (
 type Config struct {
 	// Version is shown on the start page and should match the image tag.
 	Version string
-	// Kubernetes serves /k8s: the API proxy. Nil leaves /k8s unrouted.
+	// API is the path Kubernetes serves, which the browser helper reads from
+	// /_foyer/config.js. Kubernetes needs it.
+	API *kubeapi.API
+	// Kubernetes serves API's path: the API proxy. Nil leaves it unrouted.
 	Kubernetes http.Handler
 	// Stream serves /stream/v1: live resources from krm-stream. Nil leaves it
 	// unrouted.
@@ -30,6 +34,10 @@ type Config struct {
 
 // New returns the handler for every route krm-foyer serves.
 func New(cfg Config) http.Handler {
+	apiPath := kubeapi.DefaultPath
+	if cfg.Kubernetes != nil {
+		apiPath = cfg.API.Path()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", plain("ok"))
 	// Liveness never depends on the issuer; readiness does, so a pod that cannot
@@ -60,6 +68,9 @@ func New(cfg Config) http.Handler {
 	// /_foyer/ is the one path prefix krm-foyer reserves for its own files, so it
 	// never collides with an application served on the same origin.
 	mux.Handle("GET /_foyer/", http.StripPrefix("/_foyer/", noListing(http.FileServerFS(pages.Assets()))))
+	if cfg.Kubernetes != nil {
+		mux.HandleFunc("GET /_foyer/config.js", configJS(cfg.API))
+	}
 	// {$} matches "/" only, and nothing else falls through to an application: krm-foyer
 	// owns its prefixes and the ingress routes the rest elsewhere. Behind an ingress this
 	// page is only seen when krm-foyer is reached directly; see docs/ingress.md.
@@ -67,14 +78,15 @@ func New(cfg Config) http.Handler {
 		pages.Render(w, http.StatusOK, "start.html", struct {
 			Version string
 			Login   bool
-		}{cfg.Version, cfg.Auth != nil})
+			APIPath string
+		}{cfg.Version, cfg.Auth != nil, apiPath})
 	})
 	site := securityHeaders(mux)
 	if cfg.Kubernetes == nil {
 		return site
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isKubernetes(r) {
+		if cfg.API.Owns(r) {
 			// The proxy sets its own response headers, and gets the request before
 			// ServeMux, which would redirect a non-canonical path to a cleaned one.
 			// Rejecting it is the proxy's job: see docs/ingress.md.
@@ -85,17 +97,20 @@ func New(cfg Config) http.Handler {
 	})
 }
 
-// isKubernetes reports whether r is for /k8s in any spelling: as received, decoded
-// or cleaned. A disguised /k8s path must reach the proxy to be refused there, not
-// be redirected by ServeMux to a path the proxy would accept.
-func isKubernetes(r *http.Request) bool {
-	raw, _, _ := strings.Cut(r.RequestURI, "?")
-	for _, p := range []string{raw, r.URL.Path, path.Clean(r.URL.Path)} {
-		if p == "/k8s" || strings.HasPrefix(p, "/k8s/") {
-			return true
-		}
+// configJS serves what the browser helper has to know about this deployment, as a module
+// it imports: where the API is, with {cluster} in it when a page must name one. Nothing in
+// it is secret, and it needs no session.
+func configJS(api *kubeapi.API) http.HandlerFunc {
+	path, err := json.Marshal(api.Path())
+	if err != nil {
+		panic(err) // a string: cannot fail
 	}
-	return false
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		// Asked again on every load, so that a page never builds a path of the past.
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write([]byte("export const apiPath = " + string(path) + ";\n"))
+	}
 }
 
 // noListing answers 404 for directories, which http.FileServer would otherwise

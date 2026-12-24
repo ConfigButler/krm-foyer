@@ -9,6 +9,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const interruptionHeader = 'Krm-Foyer-Interruption';
 const csrfHeader = 'X-CSRF-Token';
@@ -43,7 +47,18 @@ function status(code, reason) {
 const staleProof = () => json(403, status(403, 'CSRFProofRequired'), { [interruptionHeader]: 'CSRFProofRequired' });
 
 let copies = 0;
-const helper = () => import(`./assets/foyer.js?copy=${++copies}`);
+// helper is the module as krm-foyer serves it: beside a config.js with its API path.
+async function helper(apiPath = '/k8s') {
+  const dir = mkdtempSync(join(tmpdir(), 'foyer-'));
+  try {
+    copyFileSync(fileURLToPath(new URL('./assets/foyer.js', import.meta.url)), join(dir, 'foyer.mjs'));
+    writeFileSync(join(dir, 'config.js'), `export const apiPath = ${JSON.stringify(apiPath)};\n`);
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    return await import(`${pathToFileURL(join(dir, 'foyer.mjs'))}?copy=${++copies}`);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
 
 const path = '/apis/hello.krm-foyer.example/v1/namespaces/hello/notes';
 
@@ -128,4 +143,47 @@ test('login goes to /auth/login with the return path, and extra parameters as oi
   const q = new URL(loginURL('/x', { login_hint: 'a b&c=d/é' }), 'https://foyer.example').searchParams;
   assert.equal(q.get('oidc.login_hint'), 'a b&c=d/é');
   assert.equal(q.get('return_to'), '/x');
+});
+
+test('the helper asks at the path krm-foyer serves', async () => {
+  const sent = foyer(() => json(200, { kind: 'NoteList' }));
+  for (const [at, options, want] of [
+    ['/k8s', {}, '/k8s' + path],
+    ['/data', {}, '/data' + path],
+    ['/k8s/clusters/{cluster}', { cluster: 'team-a' }, '/k8s/clusters/team-a' + path],
+    ['/workspaces/{cluster}/data', { cluster: 'a.b-1' }, '/workspaces/a.b-1/data' + path],
+  ]) {
+    const { k8s, apiURL } = await helper(at);
+    assert.equal(apiURL(path + '?watch=1', options), want + '?watch=1');
+    await k8s(path, options);
+    await k8s(path, { ...options, method: 'POST', body: {} });
+    assert.deepEqual(sent.splice(0).map((r) => r.url), [want, want]);
+  }
+});
+
+test('a cluster is named where there are several, only there, and never as a path', async () => {
+  const sent = foyer(() => json(200, {}));
+  const several = await helper('/k8s/clusters/{cluster}');
+  for (const cluster of [undefined, null, '', '..', '.', '*', 'team-a/..', '../auth', 'root:team-a', 'Team-A', '-a', 'a-', '%2E%2E', 'team-a\n', 'a'.repeat(254), ['team-a']]) {
+    assert.throws(() => several.apiURL(path, { cluster }), TypeError, `${cluster}`);
+    await assert.rejects(several.k8s(path, { cluster }), TypeError);
+  }
+  assert.equal(several.apiURL('/api', { cluster: 'a'.repeat(253) }), `/k8s/clusters/${'a'.repeat(253)}/api`);
+  const one = await helper();
+  assert.throws(() => one.apiURL(path, { cluster: 'team-a' }), TypeError);
+  assert.equal(sent.length, 0);
+});
+
+test('a path a browser would resolve to another one is refused', async () => {
+  const { apiURL } = await helper('/k8s/clusters/{cluster}');
+  const at = { cluster: 'team-a' };
+  for (const name of ['..', '../../../../../team-b/api/v1/secrets', '%2e%2E', '.%2e', '.\t.', '..\\..', 'a/../b', '..?x=1', '..#x']) {
+    assert.throws(() => apiURL('/api/v1/namespaces/' + name, at), TypeError, name);
+  }
+  for (const bad of ['', 'api/v1', '//evil.example/api/../..', '/../team-b/api']) {
+    assert.throws(() => apiURL(bad, at), TypeError, bad);
+  }
+  for (const fine of ['/api/v1/pods?x=/../..', '/apis/rbac.authorization.k8s.io/v1/clusterroles/system%3Aadmin', '/api/v1/namespaces/a%20b', '/api/v1/configmaps/..a']) {
+    assert.equal(apiURL(fine, at), '/k8s/clusters/team-a' + fine);
+  }
 });

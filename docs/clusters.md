@@ -3,16 +3,14 @@
 How one krm-foyer serves more than one cluster, and how a deployment chooses the path
 the Kubernetes API has on its origin.
 
-**Status (2026-12-24): design, nothing here is built.** Decided: the browser names the
-cluster in the address, the API server decides whether the user may use it, the path is
-configurable, all clusters are behind one host, and an ingress asks who the user is per
-cluster. The settings' names are proposals. Until this is built, the
-[service design](design.md) holds: one cluster, at `/k8s`.
+**Status (2026-12-24): built**, for clusters behind one host. The browser names the cluster
+in the address, the API server decides whether the user may use it, the path is
+configurable, and an ingress asks who the user is per cluster. [Clusters at different
+hosts](#later-clusters-at-different-hosts) wait.
 
-This is part of [the next step](roadmap.md#the-next-step), with
-[access that ends when it should](live-access.md). One krm-foyer in front of many teams'
-clusters makes that matter more: someone removed from one team must stop seeing it, while
-their pages on the others carry on.
+It belongs with [access that ends when it should](live-access.md). One krm-foyer in front of
+many teams' clusters makes that matter more: someone removed from one team stops seeing it
+within a minute, while their pages on the others carry on.
 
 ## The idea
 
@@ -34,8 +32,7 @@ since two clusters may give one token different usernames.
 
 ## Configuring it
 
-Three settings, of which `kubernetes.server` exists today. A deployment with one cluster at
-`/k8s` changes nothing:
+Three settings. A deployment with one cluster at `/k8s` needs only the second:
 
 | Setting | Flag | Chart value | Default |
 | --- | --- | --- | --- |
@@ -45,11 +42,11 @@ Three settings, of which `kubernetes.server` exists today. A deployment with one
 
 `{cluster}` stands for one path segment. What the browser puts there in `-api-path` is
 put in the place of `{cluster}` in `-kubernetes-server`. The examples show only the chart
-values that matter here; the issuer, client and keys are as they are today.
+values that matter here; the issuer, client and keys are as for any deployment.
 
 ### One cluster
 
-Leave everything out. The API is at `/k8s`, as today.
+Leave everything out. The API is at `/k8s`.
 
 ```yaml
 publicURL: https://app.example.com
@@ -98,8 +95,9 @@ kubernetes:
 ### Then change your ingress
 
 The ingress must route the new path to krm-foyer instead of `/k8s`. Route the part before
-`{cluster}`: `/data`, `/k8s` or `/workspaces` above. All of it belongs to krm-foyer, so an
-application page cannot be under it. The [recipes](ingress.md) otherwise stay the same.
+`{cluster}`: `/data`, `/k8s/clusters` or `/workspaces` above. An ingress that already routes
+`/k8s` needs no change for the default. Everything under the path's first segment belongs to
+krm-foyer, so an application page cannot be there. The [recipes](ingress.md) otherwise stay the same.
 
 ### In the page
 
@@ -124,6 +122,10 @@ resourceStreamURL('/stream/v1', {
 await fetch('/auth/whoami?cluster=team-a');
 ```
 
+The answer of `/auth/whoami` names its cluster too, as `cluster`. Asking the helper for a
+path without a `cluster` when there are several, or with one when there is one, throws: it is
+a mistake in the page, and no request is sent for it.
+
 A page that shows several clusters at once must key objects by cluster and UID, as the
 [krm-stream protocol](https://github.com/ConfigButler/krm-stream/blob/main/spec/v1.md)
 requires.
@@ -138,12 +140,12 @@ one of them has to do with a cluster:
 
 | The ingress asks | Depends on the cluster? | With several clusters |
 | --- | --- | --- |
-| Is this browser signed in? `/auth/check` | No: there is one login and one session | One check for all, as today |
+| Is this browser signed in? `/auth/check` | No: there is one login and one session | One check for all |
 | Who is this user? `/auth/check?identity=true` | Yes: each cluster maps the token to a username and groups of its own | `/auth/check?identity=true&cluster=team-a`, one check per cluster |
 
 The second asks `team-a` itself, with the user's own token. The `204` carries the
-[same identity](ingress.md#identity-for-a-domain-backend) as today, and says which cluster
-answered:
+[same identity](ingress.md#identity-for-a-domain-backend) as with one cluster, and says which
+cluster answered:
 
 ```json
 {
@@ -178,7 +180,7 @@ Kubernetes does by default; a cluster behind another front may not.
 
 How the ingress gets a name that varies depends on the ingress. nginx can take it from the address of
 the page and put it in the check's. Traefik's ForwardAuth has a fixed address, so it needs
-a middleware, and a route, for each cluster. That is fine for a few known clusters, and not
+a middleware, and a route, for each cluster ([both recipes](ingress.md#recipes-for-several-clusters)). That is fine for a few known clusters, and not
 for clusters that come and go. For those, krm-foyer could read the name from the page's
 address, which Traefik already sends, with a template like the one for the API path. Build
 that when an adopter needs it.
@@ -240,11 +242,13 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
 | --- | --- |
 | A valid name | What the API server answers, a 403 for a cluster that is not the user's included |
 | A name that is not valid, or not in the pattern | 404 interruption; nothing is sent |
-| A non-canonical path, such as an encoded character in the name | 400 interruption, as today |
+| A non-canonical path, such as an encoded character in the name | 400 interruption |
 | A stream whose `target` is missing, not valid, or not in the pattern | `SCOPE_INVALID`, terminal |
 | `/auth/whoami` without `cluster`, when there are several | 400 interruption |
 | `/auth/check?identity=true` without `cluster`, when there are several, or `cluster` without `identity=true` | 400 interruption |
-| `cluster` or `target` given when there is one cluster | Refused, as `target` is today |
+| `/auth/whoami` or the identity check with a name that is not valid, or not in the pattern | 404 interruption |
+| `cluster` or `target` given when there is one cluster | Refused: a 400 interruption, or `SCOPE_INVALID` |
+| Anything under `/k8s` when the API is at another path | 404 |
 
 ## Security
 
@@ -255,8 +259,8 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
   receives the token of each user who names a cluster there. Do not put a host in front
   of API servers run by people who may not see each other's users' tokens.
 - **Nothing learned about a user on one cluster is used on another.** The identities
-  `/auth/check` reuses are keyed by token today, and become keyed by cluster and token. So
-  are the [checks of open answers](live-access.md#part-1-every-open-answer-is-checked-again).
+  `/auth/check` reuses are keyed by the API server and the token, and so are the
+  [checks of open answers](bounds.md#the-recheck).
 - **A domain backend is told which cluster named the user**, since the same username can be
   different people on two clusters. See [the check, per cluster](#the-check-per-cluster).
 - **Shared watches are refused at start** together with `{cluster}`. A shared watch is
@@ -268,28 +272,25 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
   clusters gives nobody more room. No metric has the cluster as a label, since the
   browser chooses it. Log lines name it.
 
-## Building it
+## How it is built
 
-One pull request, with its change to the [design](design.md) and the
-[ingress recipes](ingress.md). The path and the clusters are one mechanism, so they are
-built together:
+The path and the clusters are one mechanism:
 
-- One type reads and builds paths from the template. The proxy, the router and the
-  interruptions' messages use it instead of the constant `/k8s`.
-- The router still hands the proxy every spelling of the path's fixed start, so a
+- One type reads and builds paths from the template
+  ([internal/kubeapi](../internal/kubeapi/kubeapi.go)). The proxy, the router and the
+  interruptions' messages all use it.
+- The router hands the proxy every spelling of the path's fixed start, so a
   disguised path is refused and never redirected.
 - The cluster is resolved once per request, to one server URL that the proxy, the stream
   or the review then uses.
 - krm-foyer serves the path as a small module, `/_foyer/config.js`, which the helper
   imports. The browser loads it once, with the helper; after that no request needs a lookup
   first, and none of it needs a session.
-- `cluster` on `/auth/whoami`, and in the helper.
-- The check per cluster, with `cluster` in `Krm-Foyer-Identity`, and an nginx and a
-  Traefik recipe that the e2e fixture runs.
-- A second API server in the e2e fixture, behind the same host, that gives the same token
-  another username. Two paths to one API server would prove much less.
+- The e2e fixture has a second API server behind the same host, which gives the same token
+  another username ([the e2e fixture](testing.md#the-e2e-fixture)). Two paths to one API
+  server would prove much less.
 
-**Tests that try to get past it:**
+**The tests try to get past it:**
 
 - Dot segments, encoded or not, before, in and after the name never reach the host.
 - `*`, `root:team-a`, `%2E%2E`, `team-a%2F..`, an empty name and one of 254 characters
@@ -303,6 +304,8 @@ built together:
 - Two clusters that give one token different usernames never get each other's answer from
   `/auth/check`, or each other's objects in a stream, with the same namespace name in both.
 - e2e: a user with access to one of two clusters gets the other's own 403.
+- e2e: a user who loses one of two clusters has everything open there end, while a stream and
+  a native watch on the other carry on, and both audit logs agree.
 
 ## Later: clusters at different hosts
 

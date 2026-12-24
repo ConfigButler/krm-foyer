@@ -35,6 +35,10 @@ we treat the following as security bugs:
   watch to a user the API server did not allow `list` and `watch` on that scope, a
   decision reused for a different subject or scope, or the shared-watch identity used
   for anything but shared watches and their reviews.
+- **One cluster's answer given for another**, when krm-foyer serves
+  [several](docs/clusters.md): a request, a token or an object crossing to a cluster the
+  browser did not name, a name that leads outside the configured path, or an identity or a
+  recheck reused from another cluster.
 - **An open answer outliving lost access** beyond the [recheck](docs/bounds.md#the-recheck)'s
   bound: a stream, native watch or followed log that goes on after the API server stopped
   allowing it, or because it gave no answer; or a recheck answered from another user's.

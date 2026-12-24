@@ -281,7 +281,7 @@ a SelfSubjectAccessReview, sent with the user's own token. Only a yes lets the a
   failed (`evaluationError`, without an allow or a denial) is no answer either: the API
   server would have answered the request itself with a 500.
 - **An answer is reused** for `-recheck-decision-ttl` for exactly the same question: the API
-  server, the token, the verbs, the resource and both selectors. Ten tabs on one list ask once.
+  server (so never for [another cluster](clusters.md)), the token, the verbs, the resource and both selectors. Ten tabs on one list ask once.
   Its age counts from when it was asked for. A review that failed is never reused.
 
 Lost access therefore ends an open answer within the interval, plus the reuse of an answer,

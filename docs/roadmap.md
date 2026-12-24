@@ -15,28 +15,27 @@ replica, both per-user and shared; sharing asks the API server about every user.
 
 ## The next step
 
-**One krm-foyer in front of all of an organization's clusters, for pages that stay open all
-day.** Two designs that belong together, built as two pull requests and released as one:
+**Built (2026-12-24): one krm-foyer in front of all of an organization's clusters, for pages
+that stay open all day.** Two designs that belong together:
 
-| | What | Design |
-| --- | --- | --- |
-| 1, built | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
-| 2 | **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
+| What | Design |
+| --- | --- |
+| **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
+| **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
 
-The first does not need the second, and closed a gap of its own.
-
-**Refresh is designed and waits (2026-12-24).** [Live access, part 2](live-access.md#part-2-refresh)
-has the design. Until it is built, a longer ID token with a matching
-`-session-absolute-timeout` keeps a page signed in, and the first item ends lost
-cluster access within a minute.
-
-**It is done when one e2e spec tells this story.** Alice has a page open on two clusters that
-know her by different usernames, with a stream and a native watch on each. Her access to one is
-removed: within a minute both end there, the stream with `FORBIDDEN`, and both on the other
+**One e2e spec tells the story**
+([foyer_clusters_test.go](../test/e2e/foyer_clusters_test.go)). Alice has a page open on two
+clusters that know her by different usernames, with a stream and a native watch on each. Her
+access to one is removed: both end there, the stream with `FORBIDDEN`, and both on the other
 cluster carry on. The audit logs of the two clusters say the same.
 
 A deployment with one cluster changes nothing in its configuration, except the two renamed
 recheck settings if it had set them.
+
+**Refresh is designed and waits (2026-12-24).** [Live access, part 2](live-access.md#part-2-refresh)
+has the design. Until it is built, a longer ID token with a matching
+`-session-absolute-timeout` keeps a page signed in, and the recheck ends lost cluster access
+within a minute. What comes next is the order below.
 
 ## Order of work
 
@@ -254,8 +253,9 @@ Security items need tests that try to get past the boundary.
 - [x] Per-user streams, native watches and followed logs end within a minute of lost access
       ([the recheck](bounds.md#the-recheck); unit tests; e2e with every spelling of a watch
       and the audit log as witness; its load measured by the rehearsal)
-- [ ] A [configurable API path](clusters.md), and several clusters named in it, with nothing
-      learned on one used on another
+- [x] A [configurable API path](clusters.md), and several clusters named in it, with nothing
+      learned on one used on another (unit and fuzz tests; e2e with two API servers that give
+      one token different usernames, and both audit logs as witness)
 - [x] Upstream bodies reach the browser decoded: the browser's `Accept-Encoding` is
       dropped, and a gzip answer from the API server arrives uncompressed without
       `Content-Encoding`

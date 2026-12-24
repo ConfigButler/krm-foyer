@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/auth"
 	"github.com/ConfigButler/krm-foyer/internal/gate"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/proxy"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
@@ -98,6 +98,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		sharedNamespaced               string
 		recheckEvery, decisionTTL      time.Duration
 		streamWrites                   time.Duration
+		apiPath, clusterNames          string
 		sharedQPS                      float64
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
@@ -110,7 +111,12 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	fs.StringVar(&secretFile, "oidc-client-secret-file", "", "a file holding the client secret")
 	fs.StringVar(&issuerCAFile, "oidc-ca-file", "", "extra CA certificates (PEM) to trust for the issuer, besides the system's")
 	fs.StringVar(&scopes, "oidc-scopes", strings.Join(auth.DefaultScopes, ","), "comma-separated scopes to ask for at login")
-	fs.StringVar(&apiServer, "kubernetes-server", "", "the API server's URL, such as https://kubernetes.default.svc, with the path the API is at, if any")
+	fs.StringVar(&apiServer, "kubernetes-server", "", "the API server's URL, such as https://kubernetes.default.svc, with the path the API is at, if any; "+
+		"with {cluster} as a segment of that path, it is several API servers behind one host. See docs/clusters.md")
+	fs.StringVar(&apiPath, "api-path", "", "where browsers find the Kubernetes API on the origin: "+kubeapi.DefaultPath+
+		" by default, or "+kubeapi.DefaultClustersPath+" when -kubernetes-server has {cluster}, which both must have then")
+	fs.StringVar(&clusterNames, "cluster-name-pattern", "",
+		"a regular expression (RE2) the whole name of a cluster must match; every valid name by default")
 	fs.StringVar(&apiServerCA, "kubernetes-ca-file", "", "the CA certificates (PEM) that sign the API server's certificate")
 	fs.StringVar(&sessionKeysFile, "session-keys-file", "",
 		"a file of the keys session cookies are sealed with, one per line in standard base64, 32 bytes each: "+
@@ -180,8 +186,8 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	}
 	switch {
 	case len(missing) == len(required):
-		if issuerCAFile != "" || apiServerCA != "" || loginFile != "" || sharedResources != "" || sharedNamespaced != "" || sharedToken != "" {
-			return config{}, errors.New("-oidc-ca-file, -kubernetes-ca-file, -login-config-file and the -shared-watch flags need the sign-in flags too")
+		if issuerCAFile != "" || apiServerCA != "" || apiPath != "" || clusterNames != "" || loginFile != "" || sharedResources != "" || sharedNamespaced != "" || sharedToken != "" {
+			return config{}, errors.New("-oidc-ca-file, -kubernetes-ca-file, -api-path, -cluster-name-pattern, -login-config-file and the -shared-watch flags need the sign-in flags too")
 		}
 		return cfg, nil // no sign-in and no API proxy: the start page and probes only
 	case len(missing) > 0:
@@ -286,8 +292,8 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		return config{}, fmt.Errorf("-max-response-bytes must be positive, got %d", maxBytes)
 	}
 	login.kubernetes.MaxResponseBytes = maxBytes
-	if login.kubernetes.Server, err = url.Parse(apiServer); err != nil {
-		return config{}, fmt.Errorf("-kubernetes-server: %w", err)
+	if login.kubernetes.API, err = kubeapi.New(kubeapi.Config{Path: apiPath, Server: apiServer, NamePattern: clusterNames}); err != nil {
+		return config{}, fmt.Errorf("-api-path, -kubernetes-server and -cluster-name-pattern: %w", err)
 	}
 	if apiServerCA != "" {
 		login.kubernetes.RootCAs = x509.NewCertPool()
@@ -321,6 +327,10 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		}
 		if sharedQPS <= 0 {
 			return config{}, fmt.Errorf("-shared-watch-qps must be positive, got %v", sharedQPS)
+		}
+		if login.kubernetes.API.Several() {
+			return config{}, errors.New("the -shared-watch flags need one API server, not {cluster} in -kubernetes-server: " +
+				"a shared watch is opened with one identity, at one API server")
 		}
 		if recheckEvery == 0 {
 			return config{}, errors.New("-recheck-interval must be positive with shared watches: " +
@@ -380,15 +390,15 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 		return nil, nil, err
 	}
 	streams, err := stream.New(stream.Config{
-		Server: l.kubernetes.Server, RootCAs: l.kubernetes.RootCAs, Gate: g, Recheck: again, Shared: l.shared,
+		API: l.kubernetes.API, RootCAs: l.kubernetes.RootCAs, Gate: g, Recheck: again, Shared: l.shared,
 		WriteTimeout: l.streamWrites,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return server.New(server.Config{
-		Version: version, Kubernetes: api, Stream: streams, WhoAmI: streams.WhoAmI(),
-		Check: login.Check(streams.Identify), Auth: login.Handler(), Ready: login.Ready,
+		Version: version, API: l.kubernetes.API, Kubernetes: api, Stream: streams, WhoAmI: streams.WhoAmI(),
+		Check: login.Check(l.kubernetes.API, streams.Identify), Auth: login.Handler(), Ready: login.Ready,
 	}), login.Run, nil
 }
 

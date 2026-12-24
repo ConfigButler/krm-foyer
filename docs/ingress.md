@@ -74,7 +74,7 @@ forwards traffic that is not its own.
 
 | Path | Routed to |
 | --- | --- |
-| `/auth/`, `/k8s/`, `/stream`, `/_foyer/` | krm-foyer |
+| `/auth/`, `/k8s/`, `/stream`, `/_foyer/` | krm-foyer. With [`-api-path`](clusters.md), that path in the place of `/k8s/`: the part before `{cluster}` when it has one |
 | `/api/` (for example) | The application's domain backend, if it has one |
 | `/` and everything else | The frontend's static file server or CDN |
 
@@ -244,8 +244,9 @@ everything on it **one trust boundary**:
   browser runs as the user, so a plain hop to a static file server is as open as one to
   krm-foyer. A service that needs no cookie, a file server above all, should not get it:
   the gateway removes `Cookie` on that route, as in the recipe above.
-- **The prefixes are fixed.** An application that already uses `/auth` has to move it.
-  Make them configurable when an adopter needs it, not before.
+- **The prefixes are fixed, except the API's.** `/k8s` can be [another path](clusters.md). An
+  application that already uses `/auth` has to move it. Make the others configurable when an
+  adopter needs it, not before.
 
 ### How a domain backend knows the user
 
@@ -293,7 +294,8 @@ design rejected below: the ingress never sends anything to the API server.
 | No session, `?redirect=true`, and a page load | `302` to `/auth/login?return_to=<page>` |
 | A write without the session's CSRF proof, or from another origin | `403`, `CSRFProofRequired` or `CrossOriginRequest`, as for `/k8s` |
 | The API server cannot say who the user is (identity only) | Its own refusal, or `503`; never an identity guessed from the token |
-| An option other than `redirect=true` and `identity=true`, or a bad `X-Forwarded-Method` | `400`, so that a typo such as `identity=1` fails loudly |
+| With [several clusters](clusters.md), `?identity=true` that does not name one cluster, as `&cluster=<name>` | `400`; `404` for a name that is not served |
+| An option other than those, or a bad `X-Forwarded-Method` | `400`, so that a typo such as `identity=1` fails loudly |
 
 The check is of **the request the ingress forwards**, not of the check's own request.
 krm-foyer reads three things from it, all of which the browser could equally send to
@@ -337,6 +339,9 @@ base64url encoding of this JSON.
   token, exactly as [`/auth/whoami`](design.md#whoami) shows it: the name RBAC and the audit
   log use, with the groups and extras the cluster's authentication configuration
   maps. A backend that records who did something records the same name Kubernetes does.
+- `cluster`, only with [several clusters](clusters.md), is the one that answered. The backend
+  compares it with the one it is about to act on: the same username can be another person on
+  another cluster.
 - `displayName` and `connector` are the session's, as `/auth/session` shows them
   ([session claims](design.md#session-claims)). `connector` is present only when one is
   configured. A backend can, for example, accept votes only from `room-pass` logins.
@@ -348,7 +353,7 @@ and group names may hold commas, which a list in a header cannot carry safely.
 
 A check with identity goes through the same [bounds](bounds.md) as a request to `/k8s`:
 it counts against the session's request rate. The API server's answer is reused for 30
-seconds per token (never past the session's end), so a backend checked on every request
+seconds per API server and token (never past the session's end), so a backend checked on every request
 costs one SelfSubjectReview per user per 30 seconds. The answer depends only on the
 token and the cluster's authentication configuration, so 30 seconds is how long a change
 to that configuration can take to reach a backend. **Access decisions are not reused or
@@ -518,6 +523,77 @@ off-site. The e2e fixture runs this recipe as written here
 ([nginx-door.conf](../test/e2e/cluster/nginx-door.conf) takes it from this page), in
 front of krm-foyer, and walks a login from a gated page with several parameters, with
 percent-encoding and a literal `+`, and with parameters named like the login's own.
+
+### Recipes for several clusters
+
+When krm-foyer serves [several clusters](clusters.md), a check with identity names one, as
+[the check, per cluster](clusters.md#the-check-per-cluster) explains. The login gate asks
+nothing about a cluster and stays as it is. The backend compares `cluster` in the identity
+with the cluster it is about to act on.
+
+**nginx, several clusters.** The name comes from the page's own address, here
+`/teams/<cluster>/`, so one location serves them all.
+
+```nginx
+location ~ ^/teams/(?<foyer_cluster>[a-z0-9.-]+)/ {
+    auth_request /_check_cluster;
+    auth_request_set $foyer_identity $upstream_http_krm_foyer_identity;
+    # Overwrites the browser's copy, with krm-foyer's or with nothing.
+    proxy_set_header Krm-Foyer-Identity $foyer_identity;
+    proxy_set_header Cookie "";
+    proxy_pass http://voter-backend:8080;
+}
+
+location = /_check_cluster {
+    internal;
+    # The question mark at the end leaves out the page's own query.
+    rewrite ^ /auth/check?identity=true&cluster=$foyer_cluster? break;
+    proxy_pass https://krm-foyer.krm-foyer.svc;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/nginx/krm-foyer-ca.crt;
+    proxy_ssl_name krm-foyer.krm-foyer.svc;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    # Set here, so the browser's own copies count for nothing.
+    proxy_set_header X-Forwarded-Method $request_method;
+    proxy_set_header X-Original-URI $request_uri;
+}
+```
+
+The name is in a `rewrite` and not in `proxy_pass`: with a variable there, nginx looks the
+host up at every request and needs a `resolver`. The pattern keeps out what could end the
+value, such as `&`; krm-foyer refuses the rest of what is no cluster name. nginx turns that
+refusal (a 400 or 404) into a 500 for the browser, as it does every answer from a check but
+2xx, 401 and 403. The backend is not reached.
+
+**Traefik, several clusters.** ForwardAuth's address is fixed, so each cluster has a
+middleware and a route of its own:
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: foyer-identity-team-a }
+spec:
+  forwardAuth:
+    address: https://krm-foyer.krm-foyer.svc/auth/check?identity=true&cluster=team-a
+    tls: { caSecret: krm-foyer-ca }
+    authResponseHeaders: [Krm-Foyer-Identity]
+    trustForwardHeader: false
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: team-a }
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`voter.example.com`) && PathPrefix(`/teams/team-a/`)
+      middlewares: [{ name: foyer-identity-team-a }, { name: no-cookie }]
+      services: [{ name: voter-backend, port: 8080 }]
+  tls: { secretName: voter-tls }
+```
+
+A backend that is about no cluster has one such middleware, for one fixed cluster. The e2e
+fixture runs the nginx recipe as written here, and the Traefik one for two clusters.
 
 ### How to deploy it
 

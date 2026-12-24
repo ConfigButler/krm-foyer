@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 // serverPath is where the API server of these tests is on its host.
@@ -99,15 +101,14 @@ func FuzzStaysUnderTheServersPath(f *testing.F) {
 	} {
 		f.Add(seed)
 	}
-	u := &url.URL{Scheme: "https", Host: "api.example", Path: serverPath}
-	p := &Proxy{server: *u}
+	api := apiAt(f, "https://api.example"+serverPath)
 	f.Fuzz(func(t *testing.T, raw string) {
-		checked, refused := CheckPath(raw)
+		cluster, checked, refused := CheckPath(api, raw)
 		if refused != nil {
 			return
 		}
-		sent := p.upstreamURL(checked, "x=1").RequestURI()
-		if sent != serverPath+strings.TrimPrefix(raw, Prefix)+"?x=1" {
+		sent := upstreamURL(cluster, checked, "x=1").RequestURI()
+		if sent != serverPath+strings.TrimPrefix(raw, kubeapi.DefaultPath)+"?x=1" {
 			t.Fatalf("%q is sent as %q", raw, sent)
 		}
 		parsed, err := url.ParseRequestURI(sent)
@@ -131,7 +132,7 @@ var (
 // to decode, with "\" for "/", and without ";" parameters.
 func lenient(p string) string {
 	for encoded.MatchString(p) {
-		p = encoded.ReplaceAllStringFunc(p, func(e string) string { return string([]byte{unhex(e[1])<<4 | unhex(e[2])}) })
+		p = encoded.ReplaceAllStringFunc(p, func(e string) string { decoded, _ := url.PathUnescape(e); return decoded })
 	}
 	return parameters.ReplaceAllString(strings.ReplaceAll(p, `\`, "/"), "")
 }
