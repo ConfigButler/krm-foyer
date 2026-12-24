@@ -6,8 +6,13 @@ the Kubernetes API has on its origin.
 **Status (2026-12-24): design, nothing here is built.** Decided: the browser names the
 cluster in the address, the API server decides whether the user may use it, the path is
 configurable, all clusters are behind one host, and an ingress asks who the user is per
-cluster. The settings' names and the [open question](#open-question) are proposals. Until this is built, the [service design](design.md) holds: one cluster, at
-`/k8s`.
+cluster. The settings' names are proposals. Until this is built, the
+[service design](design.md) holds: one cluster, at `/k8s`.
+
+This is part of [the next step](roadmap.md#the-next-step), with
+[access that ends when it should](live-access.md). One krm-foyer in front of many teams'
+clusters makes that matter more: someone removed from one team must stop seeing it, while
+their pages on the others carry on.
 
 ## The idea
 
@@ -136,14 +141,22 @@ one of them has to do with a cluster:
 | Is this browser signed in? `/auth/check` | No: there is one login and one session | One check for all, as today |
 | Who is this user? `/auth/check?identity=true` | Yes: each cluster maps the token to a username and groups of its own | `/auth/check?identity=true&cluster=team-a`, one check per cluster |
 
-The second asks `team-a` itself, with the user's own token, and the `204` says which
-cluster answered:
+The second asks `team-a` itself, with the user's own token. The `204` carries the
+[same identity](ingress.md#identity-for-a-domain-backend) as today, and says which cluster
+answered:
 
 ```json
-{ "cluster": "team-a", "userInfo": { "username": "oidc:alice@example.com" } }
+{
+  "cluster": "team-a",
+  "userInfo": { "username": "oidc:alice@example.com", "groups": ["system:authenticated"] },
+  "displayName": "Alice",
+  "issuer": "https://dex.example.com",
+  "expiresAt": "2026-12-24T20:00:00Z"
+}
 ```
 
-(The [other fields](ingress.md#identity-for-a-domain-backend) are left out here.)
+`expiresAt` matters to a backend with long responses of its own. The ingress checks such a
+response only when it starts, so the backend ends it then.
 
 - **The ingress must name the cluster.** Without a name the check is a 400. krm-foyer does
   not pick a cluster, because a backend would trust the wrong username without noticing.
@@ -155,7 +168,15 @@ cluster answered:
   it for anyone who is signed in. What the user may do stays with the API server and, for
   its own data, the backend.
 
-How the ingress gets the name depends on the ingress. nginx can take it from the address of
+**A backend that is about no cluster names one fixed cluster.** A home page, or a list of a
+person's teams, comes before any cluster is chosen, but its backend still needs to know who
+is asking. Its route always asks the same cluster: `&cluster=accounts`, for example, one that
+every user can sign in to and that need hold nothing else. The backend then knows people by
+the names that cluster gives them. This is a supported use, and works with any ingress. Check
+first that the cluster answers a SelfSubjectReview for a user with no other access there.
+Kubernetes does by default; a cluster behind another front may not.
+
+How the ingress gets a name that varies depends on the ingress. nginx can take it from the address of
 the page and put it in the check's. Traefik's ForwardAuth has a fixed address, so it needs
 a middleware, and a route, for each cluster. That is fine for a few known clusters, and not
 for clusters that come and go. For those, krm-foyer could read the name from the page's
@@ -197,7 +218,8 @@ who may use them.
 **A cluster name** has lower-case letters, digits, `-` and `.`, starts and ends with a
 letter or digit, and has at most 253 characters. This is the rule krm-stream has for
 `target`, so one name works everywhere. It leaves out `..`, `*`, `/`, `:` and
-percent-encoding.
+percent-encoding. With kcp, use a workspace's logical cluster name: its path, such as
+`root:team-a`, has a `:`.
 
 **The configured path**, checked at start:
 
@@ -233,7 +255,8 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
   receives the token of each user who names a cluster there. Do not put a host in front
   of API servers run by people who may not see each other's users' tokens.
 - **Nothing learned about a user on one cluster is used on another.** The identities
-  `/auth/check` reuses are keyed by token today, and become keyed by cluster and token.
+  `/auth/check` reuses are keyed by token today, and become keyed by cluster and token. So
+  are the [checks of open answers](live-access.md#part-1-every-open-answer-is-checked-again).
 - **A domain backend is told which cluster named the user**, since the same username can be
   different people on two clusters. See [the check, per cluster](#the-check-per-cluster).
 - **Shared watches are refused at start** together with `{cluster}`. A shared watch is
@@ -247,23 +270,24 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
 
 ## Building it
 
-Each step is one pull request, with its change to the [design](design.md) and the
-[ingress recipes](ingress.md).
+One pull request, with its change to the [design](design.md) and the
+[ingress recipes](ingress.md). The path and the clusters are one mechanism, so they are
+built together:
 
-1. **`feat:` a configurable API path**, for one cluster.
-   - One type reads and builds paths from the template. The proxy, the router and the
-     interruptions' messages use it instead of the constant `/k8s`.
-   - The router still hands the proxy every spelling of the path's fixed start, so a
-     disguised path is refused and never redirected.
-   - krm-foyer serves the path as a small module, `/_foyer/config.js`, which the helper
-     imports. The helper needs no extra request before a read, and no session.
-2. **`feat:` several clusters**, on top of a server URL with a path
-   ([#52](https://github.com/ConfigButler/krm-foyer/pull/52), merged).
-   - The cluster is resolved once per request, to one server URL that the proxy, the
-     stream or the review then uses.
-   - `cluster` on `/auth/whoami`, and in the helper.
-   - The check per cluster, with `cluster` in `Krm-Foyer-Identity`, and an nginx and a
-     Traefik recipe that the e2e fixture runs.
+- One type reads and builds paths from the template. The proxy, the router and the
+  interruptions' messages use it instead of the constant `/k8s`.
+- The router still hands the proxy every spelling of the path's fixed start, so a
+  disguised path is refused and never redirected.
+- The cluster is resolved once per request, to one server URL that the proxy, the stream
+  or the review then uses.
+- krm-foyer serves the path as a small module, `/_foyer/config.js`, which the helper
+  imports. The browser loads it once, with the helper; after that no request needs a lookup
+  first, and none of it needs a session.
+- `cluster` on `/auth/whoami`, and in the helper.
+- The check per cluster, with `cluster` in `Krm-Foyer-Identity`, and an nginx and a
+  Traefik recipe that the e2e fixture runs.
+- A second API server in the e2e fixture, behind the same host, that gives the same token
+  another username. Two paths to one API server would prove much less.
 
 **Tests that try to get past it:**
 
@@ -301,9 +325,3 @@ at the others. That is fine for clusters with the same administrators, and not o
 
 **Build it when** an adopter has such clusters. Until then, run one krm-foyer per cluster,
 each on its own origin.
-
-## Open question
-
-**Are kcp's workspace paths needed as names?** `root:team-a` has a `:`, which krm-stream
-refuses in a `target`. kcp also accepts a workspace's logical cluster name, which has none.
-Proposal: use that, and ask krm-stream for `:` only if an adopter cannot.

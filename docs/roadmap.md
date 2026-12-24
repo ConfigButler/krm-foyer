@@ -13,10 +13,33 @@ when its test exists and passes, and not before. Request/response
 notes live through krm-stream. A rehearsal holds 1800 streams of 200 identities on one
 replica, both per-user and shared; sharing asks the API server about every user.
 
+## The next step
+
+**One krm-foyer in front of all of an organization's clusters, for pages that stay open all
+day.** Three designs that belong together, built as three pull requests and released as one:
+
+| | What | Design |
+| --- | --- | --- |
+| 1 | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
+| 2 | **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
+| 3 | **Refresh.** A session outlives its token, and the issuer is asked again each time | [Live access, part 2](live-access.md#part-2-refresh) |
+
+The first needs neither of the others and closes a gap that exists today. The release waits
+for all three; only refresh may follow in a release of its own, if it takes longer.
+
+**It is done when one e2e spec tells this story.** Alice has a page open on two clusters, for
+longer than one token lives, and never signs in again. Her access to one is removed: within a
+minute that cluster's stream ends with `FORBIDDEN`, and the other carries on. Her account is
+removed at the issuer: within one token lifetime everything ends. The audit logs of both
+clusters say the same.
+
+A deployment with one cluster and no refresh changes nothing in its configuration, except the
+two renamed recheck settings if it had set them.
+
 ## Order of work
 
-The next work should make the existing service usable and operable by someone outside
-this repository. Each change ends with `task verify` green; a checked box requires
+After [the next step](#the-next-step), the work should make the existing service usable and
+operable by someone outside this repository. Each change ends with `task verify` green; a checked box requires
 an implemented test, not just a design or a pending spec.
 
 For the audience release, two PRs are specified in the
@@ -56,7 +79,7 @@ new design only when multiple replicas or stronger revocation guarantees are req
    Chromium has browser e2e today. Add `/_foyer/access` beside `/auth/whoami` to make
    identity and RBAC problems diagnosable. This establishes
    reuse and identifies which lifecycle features the application actually needs.
-4. **Refresh, when sessions must outlive short ID tokens.** Serialize refresh per
+4. **Refresh**, now part of [the next step](#the-next-step). Serialize refresh per
    session, bound it, make logout win every race, never replay a mutation, and scan
    refreshed credentials for leaks. Measure disablement for the chosen issuer
    configuration. This can be delivered and tested on one replica before adding a
@@ -163,8 +186,6 @@ Security items need tests that try to get past the boundary.
       cluster's authentication config, documented and proved by one e2e spec
 - [ ] Application scope, then: a scope list in krm-foyer for clusters where the
       authentication config cannot change
-- [ ] [A configurable API path](clusters.md), instead of `/k8s`
-- [ ] [Several clusters](clusters.md) behind one krm-foyer, named in the address
 
 ### Deployment
 
@@ -228,6 +249,10 @@ Security items need tests that try to get past the boundary.
 - [x] The same scan opens nothing up for the session cookie: its value, as set and as
       decoded, holds no token or secret (unit tests; e2e)
 - [ ] The same for tokens obtained by refresh
+- [ ] Per-user streams, native watches and followed logs end within a minute of lost access
+      ([live access](live-access.md))
+- [ ] A [configurable API path](clusters.md), and several clusters named in it, with nothing
+      learned on one used on another
 - [x] Upstream bodies reach the browser decoded: the browser's `Accept-Encoding` is
       dropped, and a gzip answer from the API server arrives uncompressed without
       `Content-Encoding`
@@ -254,6 +279,8 @@ Security items need tests that try to get past the boundary.
 - [x] A token too large for the cookie is refused at login, with no cookie set
 - [ ] Refresh is serialized per session and bounded
 - [ ] A refused refresh ends the session at once: 401s, and its streams close
+- [ ] A refresh answered after a sign-out, or after a new login, never brings the old session
+      back ([the races](live-access.md#the-races))
 - [ ] The disablement bound measured for Dex in the fixture (remove a user, time the
       refused refresh), and documented per issuer configuration; elsewhere the documented
       bound is the absolute session expiry
