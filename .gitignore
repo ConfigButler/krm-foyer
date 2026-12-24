@@ -13,3 +13,6 @@
 # e2e fixture: generated certificates, kubeconfig and addresses
 .e2e/
 external/*
+
+# Working documents that stay on this machine
+/docs/local/

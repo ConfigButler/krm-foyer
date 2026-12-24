@@ -13,11 +13,36 @@ when its test exists and passes, and not before. Request/response
 notes live through krm-stream. A rehearsal holds 1800 streams of 200 identities on one
 replica, both per-user and shared; sharing asks the API server about every user.
 
+## The next step
+
+**One krm-foyer in front of all of an organization's clusters, for pages that stay open all
+day.** Two designs that belong together, built as two pull requests and released as one:
+
+| | What | Design |
+| --- | --- | --- |
+| 1 | **Every open answer is checked again.** Lost access ends a stream, a native watch or a followed log within a minute | [Live access, part 1](live-access.md#part-1-every-open-answer-is-checked-again) |
+| 2 | **Several clusters, at a path you choose.** The browser names the cluster, the API server decides | [Several clusters](clusters.md) |
+
+The first does not need the second, and closes a gap that exists today.
+
+**Refresh is designed and waits (2026-12-24).** [Live access, part 2](live-access.md#part-2-refresh)
+has the design. Until it is built, a longer ID token with a matching
+`-session-absolute-timeout` keeps a page signed in, and the first item still ends lost
+cluster access within a minute.
+
+**It is done when one e2e spec tells this story.** Alice has a page open on two clusters that
+know her by different usernames, with a stream and a native watch on each. Her access to one is
+removed: within a minute both end there, the stream with `FORBIDDEN`, and both on the other
+cluster carry on. The audit logs of the two clusters say the same.
+
+A deployment with one cluster changes nothing in its configuration, except the two renamed
+recheck settings if it had set them.
+
 ## Order of work
 
-The next work should make the existing service usable and operable by someone outside
-this repository. Each change ends with `task verify` green; a checked box requires
-an implemented test, not just a design or a pending spec.
+After [the next step](#the-next-step), the work should make the existing service usable and
+operable by someone outside this repository. Each change ends with `task verify` green; a
+checked box requires an implemented test, not just a design or a pending spec.
 
 For the audience release, two PRs are specified in the
 [encrypted cookie sessions and configurable login plan](investigations/audience-release-plan.md).
@@ -56,7 +81,7 @@ new design only when multiple replicas or stronger revocation guarantees are req
    Chromium has browser e2e today. Add `/_foyer/access` beside `/auth/whoami` to make
    identity and RBAC problems diagnosable. This establishes
    reuse and identifies which lifecycle features the application actually needs.
-4. **Refresh, when sessions must outlive short ID tokens.** Serialize refresh per
+4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Serialize refresh per
    session, bound it, make logout win every race, never replay a mutation, and scan
    refreshed credentials for leaks. Measure disablement for the chosen issuer
    configuration. This can be delivered and tested on one replica before adding a
@@ -226,6 +251,10 @@ Security items need tests that try to get past the boundary.
 - [x] The same scan opens nothing up for the session cookie: its value, as set and as
       decoded, holds no token or secret (unit tests; e2e)
 - [ ] The same for tokens obtained by refresh
+- [ ] Per-user streams, native watches and followed logs end within a minute of lost access
+      ([live access](live-access.md))
+- [ ] A [configurable API path](clusters.md), and several clusters named in it, with nothing
+      learned on one used on another
 - [x] Upstream bodies reach the browser decoded: the browser's `Accept-Encoding` is
       dropped, and a gzip answer from the API server arrives uncompressed without
       `Content-Encoding`
@@ -252,6 +281,8 @@ Security items need tests that try to get past the boundary.
 - [x] A token too large for the cookie is refused at login, with no cookie set
 - [ ] Refresh is serialized per session and bounded
 - [ ] A refused refresh ends the session at once: 401s, and its streams close
+- [ ] A refresh answered after a sign-out, or after a new login, never brings the old session
+      back ([the races](live-access.md#the-races))
 - [ ] The disablement bound measured for Dex in the fixture (remove a user, time the
       refused refresh), and documented per issuer configuration; elsewhere the documented
       bound is the absolute session expiry
