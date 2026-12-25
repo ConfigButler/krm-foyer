@@ -42,6 +42,9 @@
       <label>Namespace <input name="namespace" required value="{{.Form.Namespace}}"></label>
       <button type="submit">List the rules</button>
     </form>
+    {{- if .NoRules}}
+    <p role="status">Kubernetes could not list the rules for <code>{{.Form.Namespace}}</code>: “{{.NoRules}}”. The answer above stands without them.</p>
+    {{- end}}
     {{- with .Rules}}
     {{- if .Incomplete}}
     <p role="status">This list is not complete: Kubernetes could not list every rule that applies to you. Ask

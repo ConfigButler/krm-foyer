@@ -126,8 +126,9 @@ bugs are here, where they are cheap to find:
   denial wins, an authorizer that failed is no answer, and a refusal, a failure or a redirect
   is never an empty list. A value that is no name, or given twice, asks nothing, and nothing
   from the query or the API server becomes markup. End to end, what the page says is what ten
-  requests get, for a user with grants and one without, before and after a RoleBinding goes,
-  and on each of two clusters.
+  requests get, for a user with grants and one without, before and after a RoleBinding goes.
+  With two clusters, the one that is named is asked, and a grant on the other is worth nothing. An
+  answer stands when the list of rules beside it is refused or fails.
 - **Open responses end with their session** ([internal/proxy](../internal/proxy)), over
   every pair of HTTP/1.1 and HTTP/2 towards the browser and towards the API server: when
   the session ends, the browser's response is aborted, never ended cleanly, and the

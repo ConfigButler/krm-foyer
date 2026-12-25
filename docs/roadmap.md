@@ -304,8 +304,8 @@ Security items need tests that try to get past the boundary.
       headers changing nothing (e2e)
 - [x] `/_foyer/access`: the rules for a namespace from a SelfSubjectRulesReview, and a
       "can I?" form answered by a SelfSubjectAccessReview. What it says is what requests get,
-      before and after a RoleBinding changes, on each of two clusters (unit tests; e2e with
-      the audit log as witness, and in Chromium). See
+      before and after a RoleBinding changes, and with two clusters it asks the one that is
+      named (unit tests; e2e with the audit log as witness, and in Chromium). See
       [what may I do](design.md#what-may-i-do)
 - [ ] More than one replica: logins in progress, per-session bounds and logout's reach
       across processes ([order of work](#order-of-work), item 5). Sessions themselves

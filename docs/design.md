@@ -346,8 +346,9 @@ For a person with a browser tab, `/_foyer/access` provides:
 | A cluster that is not served | 404, the same |
 | The API server refuses the review | Its own status, and its message on the page |
 | The API server fails, or redirects | 503 [interruption](#interruptions), never a no |
+| The question is answered, and the rules for its namespace are not | 200 with the answer, and why the list is missing |
 
-One review for the rules and one for the question, both within 10 seconds, are sent through
+One review for the question and one for the rules, both within 10 seconds, are sent through
 the gate, so they count as one request of the session.
 
 **Review grants before deploying.** An existing application may enforce rules that its

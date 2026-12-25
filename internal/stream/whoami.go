@@ -88,7 +88,7 @@ func (s *Streams) identify(w http.ResponseWriter, r *http.Request, cluster kubea
 	case errors.As(err, &api) && api.Status().Code >= 400 && api.Status().Code < 500:
 		// The API server's own refusal, as it gave it: a token it does not accept
 		// is its 401, not krm-foyer's.
-		a.Refused(gate.ByKubernetes, cluster.Log("status", api.Status().Code, "reason", string(api.Status().Reason))...)
+		a.Refused(gate.ByKubernetes, cluster.Log("status", api.Status().Code, "reason", http.StatusText(int(api.Status().Code)))...)
 		st := api.Status()
 		body, _ := json.Marshal(&st)
 		w.Header().Set("Content-Type", "application/json")

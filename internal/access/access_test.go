@@ -416,8 +416,8 @@ func TestAReviewThatIsNotAnswered(t *testing.T) {
 		answer http.HandlerFunc
 		code   int
 	}{
-		"token refused": {rechecktest.Status(http.StatusUnauthorized, "Unauthorized"), http.StatusUnauthorized},
-		"forbidden":     {rechecktest.Status(http.StatusForbidden, "Forbidden"), http.StatusForbidden},
+		"token refused": {rechecktest.Status(http.StatusUnauthorized, "own-reason"), http.StatusUnauthorized},
+		"forbidden":     {rechecktest.Status(http.StatusForbidden, "own-reason"), http.StatusForbidden},
 		"failing":       {rechecktest.Status(http.StatusInternalServerError, "InternalError"), http.StatusServiceUnavailable},
 		"redirected": {func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, other.URL+"/elsewhere", http.StatusTemporaryRedirect)
@@ -445,7 +445,7 @@ func TestAReviewThatIsNotAnswered(t *testing.T) {
 				if !refused && header.Get(interruption.Header) != "ServiceUnavailable" {
 					t.Errorf("a failure is an interruption: %v", header)
 				}
-				if s := logs.String(); refused != strings.Contains(s, "by=kubernetes") || strings.Contains(s, "own-text") || strings.Contains(s, userToken) {
+				if s := logs.String(); refused != strings.Contains(s, "by=kubernetes") || strings.Contains(s, "own-") || strings.Contains(s, userToken) {
 					t.Errorf("the log says %s", s)
 				}
 				if strings.Contains(body, userToken) {
@@ -456,6 +456,42 @@ func TestAReviewThatIsNotAnswered(t *testing.T) {
 	}
 	if n := elsewhere.Load(); n != 0 {
 		t.Errorf("a redirect was followed %d times", n)
+	}
+}
+
+// The two reviews are two grants. An answer to the question stands when the list beside it is
+// refused or fails, and the page says what is missing instead of showing an empty list.
+func TestAnAnswerNeedsNoList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer  http.HandlerFunc
+		mention string
+	}{
+		"refused": {rechecktest.Status(http.StatusForbidden, "own-reason"), "the-api-servers-own-text"},
+		"failing": {rechecktest.Status(http.StatusInternalServerError, "own-reason"), "could not say"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAPIServer(t)
+			a.instead = tc.answer
+			var logs bytes.Buffer
+			code, _, body := open(t, page(t, a, "", credentials{token: userToken}, &logs), "verb=get&resource=pods&namespace=shop", nil)
+			if code != http.StatusOK || !strings.Contains(body, `<strong id="answer">Yes.</strong>`) {
+				t.Errorf("%d without the answer: %s", code, words(body))
+			}
+			if !strings.Contains(words(body), "could not list") || !strings.Contains(words(body), tc.mention) {
+				t.Errorf("the page does not say that the list is missing, and why: %s", words(body))
+			}
+			for _, wrong := range []string{"named no rule", "<table", "Nothing was asked", "refused to answer"} {
+				if strings.Contains(body, wrong) {
+					t.Errorf("the page says %q", wrong)
+				}
+			}
+			if tc.mention == "could not say" && strings.Contains(body, "own-text") {
+				t.Error("the page shows the text of a failure")
+			}
+			if s := logs.String(); s == "" || strings.Contains(s, "own-") || strings.Contains(s, userToken) {
+				t.Errorf("the log says %q", s)
+			}
+		})
 	}
 }
 

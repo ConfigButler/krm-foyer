@@ -75,6 +75,8 @@ type view struct {
 	Refused bool
 	Rules   *rules
 	Answer  *answer
+	// NoRules is why there are no Rules beside an Answer that came.
+	NoRules string
 }
 
 type form struct{ Cluster, Namespace, Verb, Resource, Name string }
@@ -118,18 +120,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(a.Request.Context(), timeout)
 	defer cancel()
 	err := h.ask(ctx, cluster, a.Token, r.UserAgent(), question, &v)
-	var api apierrors.APIStatus
-	switch {
-	case err == nil:
+	if err == nil {
 		pages.Render(w, http.StatusOK, "access.html", v)
-	case errors.As(err, &api) && api.Status().Code >= 400 && api.Status().Code < 500:
+		return
+	}
+	st, refusal := refusalOf(err)
+	if refusal {
+		// Its text is for the user alone. The log has the status, which is not text.
+		a.Refused(gate.ByKubernetes, cluster.Log("status", st.Code, "reason", http.StatusText(int(st.Code)))...)
+	} else {
+		h.gate.Logger().Warn("could not find what a user may do", cluster.Log("cause", upstream.Class(err))...)
+	}
+	switch {
+	case v.Answer != nil && refusal:
+		// The question was answered, and only the list beside it is missing.
+		v.NoRules = st.Message
+		pages.Render(w, http.StatusOK, "access.html", v)
+	case v.Answer != nil:
+		v.NoRules = "the API server could not say; try again later"
+		pages.Render(w, http.StatusOK, "access.html", v)
+	case refusal:
 		// The API server's own refusal, with its status and in its words.
-		st := api.Status()
-		a.Refused(gate.ByKubernetes, cluster.Log("status", st.Code, "reason", string(st.Reason))...)
-		v.Rules, v.Answer, v.Refused, v.Problem = nil, nil, true, st.Message
+		v.Refused, v.Problem = true, st.Message
 		pages.Render(w, int(st.Code), "access.html", v)
 	default:
-		h.gate.Logger().Warn("could not find what a user may do", cluster.Log("cause", upstream.Class(err))...)
 		a.Interrupt(w, &interruption.Interruption{
 			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
 			Message: "the API server could not say what you may do; try again later",
@@ -137,8 +151,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ask fills v with the API server's answers: the rules when a namespace was named, and the
-// question's when there is one.
+// refusalOf is the Status with which the API server refused to answer, if err is one.
+func refusalOf(err error) (metav1.Status, bool) {
+	var api apierrors.APIStatus
+	if !errors.As(err, &api) || api.Status().Code < 400 || api.Status().Code >= 500 {
+		return metav1.Status{}, false
+	}
+	return api.Status(), true
+}
+
+// ask fills v with the API server's answers: the question's when there is one, and then the
+// rules when a namespace was named. They are two grants, and the first needs no second: an
+// error with v.Answer filled in is about the rules alone.
 func (h *handler) ask(ctx context.Context, cluster kubeapi.Cluster, token, userAgent string, question *authorizationv1.ResourceAttributes, v *view) error {
 	if v.Form.Namespace == "" && question == nil {
 		return nil
@@ -151,6 +175,11 @@ func (h *handler) ask(ctx context.Context, cluster kubeapi.Cluster, token, userA
 	client, err := authorizationclient.NewForConfigAndClient(cfg, httpClient)
 	if err != nil {
 		return err
+	}
+	if question != nil {
+		if v.Answer, err = canI(ctx, client, cluster, question); err != nil {
+			return err
+		}
 	}
 	if v.Form.Namespace != "" {
 		got, err := client.SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
@@ -166,28 +195,30 @@ func (h *handler) ask(ctx context.Context, cluster kubeapi.Cluster, token, userA
 			Why:        got.Status.EvaluationError,
 		}
 	}
-	if question == nil {
-		return nil
-	}
+	return nil
+}
+
+// canI asks question.
+func canI(ctx context.Context, client authorizationclient.AuthorizationV1Interface, cluster kubeapi.Cluster, question *authorizationv1.ResourceAttributes) (*answer, error) {
 	got, err := client.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
 		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: question},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	v.Answer = &answer{Question: inWords(question, cluster), Reason: got.Status.Reason, Unserved: proxy.Unsupported(question.Subresource)}
+	said := &answer{Question: inWords(question, cluster), Reason: got.Status.Reason, Unserved: proxy.Unsupported(question.Subresource)}
 	switch {
 	case got.Status.Denied:
-		v.Answer.Said = "No."
+		said.Said = "No."
 	case got.Status.Allowed:
-		v.Answer.Said = "Yes."
+		said.Said = "Yes."
 	case got.Status.EvaluationError != "":
 		// An authorizer failed. The API server would answer the request itself with a 500.
-		v.Answer.Said, v.Answer.Reason = "Kubernetes could not tell.", got.Status.EvaluationError
+		said.Said, said.Reason = "Kubernetes could not tell.", got.Status.EvaluationError
 	default:
-		v.Answer.Said = "No."
+		said.Said = "No."
 	}
-	return nil
+	return said, nil
 }
 
 // rows writes rules one resource a line, as kubectl auth can-i --list does: the verbs of
