@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/upstream"
 )
@@ -110,24 +111,24 @@ func (c *Checker) Interval() time.Duration {
 // DecisionTTL is how long an answer is reused.
 func (c *Checker) DecisionTTL() time.Duration { return c.ttl }
 
-// Ask asks server, with cred's own token, whether its user may still do what q says: nil
+// Ask asks cluster, with cred's own token, whether its user may still do what q says: nil
 // for yes, ErrDenied or ErrTokenRefused for no, and any other error for no answer. A
-// recent answer to the same question about the same token, at the same server, stands in
+// recent answer to the same question about the same token, at the same API server, stands in
 // for asking. It returns when ctx ends.
-func (c *Checker) Ask(ctx context.Context, server url.URL, cred gate.Credential, q Question) error {
+func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential, q Question) error {
 	if cred.Token == "" {
 		return errors.New("no token to ask with") // never as the anonymous user
 	}
-	return c.answers.Ask(ctx, key(server, cred.Token, q), c.timeout, func(ctx context.Context) error {
-		err := c.review(ctx, server, cred.Token, q)
+	return c.answers.Ask(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
+		err := c.review(ctx, cluster.Server, cred.Token, q)
 		switch {
 		case err == nil || IsNo(err):
 		case apierrors.IsForbidden(err):
 			c.logger.Warn("the user may not create selfsubjectaccessreviews, so what they have open cannot be checked and ends: "+
 				"Kubernetes grants it to everyone signed in through system:basic-user; restore that grant, or turn checks off with -recheck-interval=0",
-				"user", cred.User)
+				cluster.Log("user", cred.User)...)
 		default:
-			c.logger.Warn("could not check whether a user may still read what they have open", "user", cred.User, "cause", class(err))
+			c.logger.Warn("could not check whether a user may still read what they have open", cluster.Log("user", cred.User, "cause", class(err))...)
 		}
 		return err
 	})

@@ -8,7 +8,10 @@
 #   /members/ pages behind the login gate, /auth/check?redirect=true: a signed-out page
 #             load goes to the login, and comes back
 #
-# Both are served by hello-web's nginx (hello-web-nginx.conf), which stands in for a
+#   /teams/   a domain backend per cluster, e2e and other, each behind a check that names
+#             its cluster and asks krm-foyer-clusters
+#
+# All are served by hello-web's nginx (hello-web-nginx.conf), which stands in for a
 # backend: /public/whoami echoes the identity header it received. front-door.sh applies
 # this file after gateway.yaml.
 apiVersion: traefik.io/v1alpha1
@@ -44,6 +47,35 @@ spec:
     tls:
       caSecret: foyer-check-ca
     maxResponseBodySize: 65536
+    trustForwardHeader: false
+---
+# The recipe for several clusters: a middleware, and a route below, for each.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: foyer-identity-e2e
+  namespace: fixture
+spec:
+  forwardAuth:
+    address: https://krm-foyer-clusters.krm-foyer.svc/auth/check?identity=true&cluster=e2e
+    tls:
+      caSecret: foyer-check-ca
+    maxResponseBodySize: 65536
+    authResponseHeaders: [Krm-Foyer-Identity]
+    trustForwardHeader: false
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: foyer-identity-other
+  namespace: fixture
+spec:
+  forwardAuth:
+    address: https://krm-foyer-clusters.krm-foyer.svc/auth/check?identity=true&cluster=other
+    tls:
+      caSecret: foyer-check-ca
+    maxResponseBodySize: 65536
+    authResponseHeaders: [Krm-Foyer-Identity]
     trustForwardHeader: false
 ---
 # The backend has no use for the session cookie, so it never leaves Traefik on these
@@ -94,6 +126,26 @@ spec:
       priority: 1000
       middlewares:
         - name: foyer-gate
+        - name: no-cookie
+      services:
+        - name: hello-web
+          port: 443
+          scheme: https
+          serversTransport: hello-web
+    - match: Host(`foyer.localhost`) && PathPrefix(`/teams/e2e/`)
+      priority: 1000
+      middlewares:
+        - name: foyer-identity-e2e
+        - name: no-cookie
+      services:
+        - name: hello-web
+          port: 443
+          scheme: https
+          serversTransport: hello-web
+    - match: Host(`foyer.localhost`) && PathPrefix(`/teams/other/`)
+      priority: 1000
+      middlewares:
+        - name: foyer-identity-other
         - name: no-cookie
       services:
         - name: hello-web

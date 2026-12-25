@@ -11,14 +11,16 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 // fakeIdentify stands in for the API server's SelfSubjectReview: it records the
 // request it was asked about, and answers as the API server would.
 type fakeIdentify struct {
-	mu     sync.Mutex
-	asked  []*http.Request
-	refuse bool
+	mu       sync.Mutex
+	asked    []*http.Request
+	clusters []string
+	refuse   bool
 }
 
 var aliceInfo = authenticationv1.UserInfo{
@@ -27,10 +29,10 @@ var aliceInfo = authenticationv1.UserInfo{
 	Extra:  map[string]authenticationv1.ExtraValue{"configbutler.ai/claims/email": {alice}},
 }
 
-func (f *fakeIdentify) identify(w http.ResponseWriter, r *http.Request) (authenticationv1.UserInfo, bool) {
+func (f *fakeIdentify) identify(w http.ResponseWriter, r *http.Request, cluster kubeapi.Cluster) (authenticationv1.UserInfo, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.asked = append(f.asked, r)
+	f.asked, f.clusters = append(f.asked, r), append(f.clusters, cluster.Name)
 	if f.refuse {
 		(&interruption.Interruption{Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable", Message: "no answer"}).Serve(w, r)
 		return authenticationv1.UserInfo{}, false
@@ -47,11 +49,20 @@ func (f *fakeIdentify) calls() []*http.Request {
 // checkHarness serves /auth/check beside the login routes, as the binary does.
 func checkHarness(t *testing.T, login LoginConfig) (*harness, *fakeIdentify) {
 	t.Helper()
+	return checkHarnessAt(t, login, "https://api.example")
+}
+
+func checkHarnessAt(t *testing.T, login LoginConfig, server string) (*harness, *fakeIdentify) {
+	t.Helper()
+	api, err := kubeapi.New(kubeapi.Config{Server: server})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := newHarnessWith(t, login)
 	f := &fakeIdentify{}
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", h.auth.Handler())
-	mux.Handle("GET /auth/check", h.auth.Check(f.identify))
+	mux.Handle("GET /auth/check", h.auth.Check(api, f.identify))
 	var handler http.Handler = mux
 	h.handler.Store(&handler)
 	return h, f
@@ -283,5 +294,65 @@ func TestCheckOptions(t *testing.T) {
 		if got := b.do(http.MethodGet, "/auth/check?"+query, nil); got.code != http.StatusNoContent {
 			t.Errorf("%q: %d %s", query, got.code, got.body)
 		}
+	}
+}
+
+// With several clusters, each may know the user by another name. So a check that asks who
+// they are says which cluster to ask, the identity says which one answered, and nobody is
+// asked, or answered for, when it does not.
+func TestCheckPerCluster(t *testing.T) {
+	const several = "https://api.example/clusters/{cluster}"
+	h, f := checkHarnessAt(t, LoginConfig{}, several)
+	b := h.browser()
+	b.login(alice, "/")
+	for _, cluster := range []string{"team-a", "team-b"} {
+		got := b.do(http.MethodGet, "/auth/check?identity=true&cluster="+cluster, http.Header{IdentityHeader: {forgedIdentity}})
+		if got.code != http.StatusNoContent {
+			t.Fatalf("%s: %d %s", cluster, got.code, got.body)
+		}
+		if id := decodeIdentity(t, got.header); id.Cluster != cluster {
+			t.Errorf("an identity of %s says it is of %q", cluster, id.Cluster)
+		}
+	}
+	if got := strings.Join(f.clusters, ","); got != "team-a,team-b" {
+		t.Fatalf("asked %s", got)
+	}
+	// Whether a browser is signed in depends on no cluster.
+	if got := b.do(http.MethodGet, "/auth/check", nil); got.code != http.StatusNoContent || got.header.Get(IdentityHeader) != "" {
+		t.Errorf("the page gate: %d %v", got.code, got.header)
+	}
+	for query, want := range map[string]int{
+		"identity=true":                                     400, // which?
+		"identity=true&redirect=true":                       400,
+		"identity=true&cluster=":                            400,
+		"identity=true&cluster=team-a&cluster=team-b":       400,
+		"identity=true&cluster=team-a&cluster=team-a":       400,
+		"identity=true&cluster=team-a;cluster=team-b":       400,
+		"cluster=team-a":                                    400, // asks for no identity
+		"redirect=true&cluster=team-a":                      400,
+		"identity=true&cluster=..":                          404,
+		"identity=true&cluster=*":                           404,
+		"identity=true&cluster=root:team-a":                 404,
+		"identity=true&cluster=team-a%2F..":                 404,
+		"identity=true&cluster=" + strings.Repeat("a", 254): 404,
+	} {
+		got := b.do(http.MethodGet, "/auth/check?"+query, nil)
+		if got.code != want || got.header.Get(IdentityHeader) != "" || got.header.Get(interruption.Header) == "" {
+			t.Errorf("%q: %d %v, want krm-foyer's %d", query, got.code, got.header, want)
+		}
+	}
+	if n := len(f.calls()); n != 2 {
+		t.Errorf("asked %d times, want nobody asked for a refused check", n)
+	}
+
+	one, _ := checkHarness(t, LoginConfig{})
+	b = one.browser()
+	b.login(alice, "/")
+	if got := b.do(http.MethodGet, "/auth/check?identity=true&cluster=team-a", nil); got.code != http.StatusBadRequest {
+		t.Errorf("one cluster, and a name: %d", got.code)
+	}
+	got := b.do(http.MethodGet, "/auth/check?identity=true", nil)
+	if raw, _ := base64.RawURLEncoding.DecodeString(got.header.Get(IdentityHeader)); strings.Contains(string(raw), `"cluster"`) {
+		t.Errorf("one cluster, and the identity names it: %s", raw)
 	}
 }

@@ -35,6 +35,8 @@ spec:
           ports:
             - name: https
               containerPort: 8443
+            - name: clusters
+              containerPort: 8444
           readinessProbe:
             tcpSocket:
               port: https
@@ -90,3 +92,7 @@ spec:
       port: 443
       targetPort: https
       nodePort: 30445
+    - name: clusters
+      port: 8444
+      targetPort: clusters
+      nodePort: 30449

@@ -1,9 +1,14 @@
 // krm-foyer's browser helper, served at /_foyer/foyer.js as a plain ES module. It covers
 // what every application on a krm-foyer origin needs and easily gets subtly wrong: the
-// session, signing in and out, and the CSRF proof on every change through /k8s. It
+// session, signing in and out, the path of the Kubernetes API, and the CSRF proof on every
+// change through it. It
 // holds no token, because there is none in the browser to hold. See docs/frontend.md.
 //
 //   import { requireSession, k8s, logout } from '/_foyer/foyer.js';
+
+// Where this deployment has the API, as krm-foyer serves it: '/k8s', or with several
+// clusters a path with {cluster} in it.
+import { apiPath } from './config.js';
 
 // The current session's CSRF proof, from /auth/session: {header, token}, or null.
 let csrf = null;
@@ -89,6 +94,39 @@ async function change(url, init) {
   return send();
 }
 
+// A cluster's name, as krm-foyer and krm-stream have it: it fits one segment of a path, and
+// is never a dot segment.
+const clusterName = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+
+/**
+ * The URL of path in the Kubernetes API, for a link or a fetch of your own. path is the API
+ * server's, such as /api/v1/namespaces/shop/configmaps. With several clusters, cluster
+ * names the one meant, and leaving it out is an error; with one, giving it is.
+ *
+ *   apiURL('/api/v1/namespaces/shop/configmaps/menu')
+ *   apiURL('/api/v1/namespaces/shop/configmaps/menu', { cluster: 'team-a' })
+ *
+ * A browser resolves "." and ".." in a URL before it sends it, so a name put into path
+ * unchecked could lead to another resource, or another cluster. Such a path is an error.
+ */
+export function apiURL(path, { cluster } = {}) {
+  let at = apiPath;
+  if (apiPath.includes('{cluster}')) {
+    if (typeof cluster !== 'string' || !clusterName.test(cluster)) {
+      throw new TypeError(`name one of the clusters, as {cluster: 'name'}; got ${JSON.stringify(cluster)}`);
+    }
+    at = apiPath.replace('{cluster}', cluster);
+  } else if (cluster !== undefined) {
+    throw new TypeError('krm-foyer serves one cluster here, which has no name: leave cluster out');
+  }
+  const url = at + path;
+  const segments = (s) => s.split('/').length;
+  if (!path.startsWith('/') || segments(new URL(url, 'https://foyer.invalid').pathname) !== segments(url.split(/[?#]/)[0])) {
+    throw new TypeError(`not a path of the Kubernetes API: ${JSON.stringify(path)}`);
+  }
+  return url;
+}
+
 // What each status means for an application. Anything else that is not 2xx is 'error'.
 const outcomes = {
   401: 'signed-out', // the session ended, or Kubernetes no longer takes its token: sign in again
@@ -108,13 +146,15 @@ const outcomes = {
  * stale CSRF proof never reaches Kubernetes; see change.)
  *
  *   await k8s('/api/v1/namespaces/default/configmaps')
+ *   await k8s('/api/v1/namespaces/default/configmaps', { cluster: 'team-a' }) // with several: see apiURL
  *   await k8s(path, { method: 'PUT', body: object })
  *   await k8s(path, { method: 'PATCH', body: patch, contentType: 'application/merge-patch+json' })
  *
  * auditID names the request in the API server's audit log, for a tool that follows a
  * change by it. Use a new one for each request: it is up to you that it is unique.
  */
-export async function k8s(path, { method = 'GET', body, contentType = 'application/json', auditID } = {}) {
+export async function k8s(path, { method = 'GET', body, contentType = 'application/json', auditID, cluster } = {}) {
+  const url = apiURL(path, { cluster });
   const init = { method, headers: { Accept: 'application/json' } };
   if (auditID !== undefined) {
     init.headers['Audit-ID'] = auditID;
@@ -124,7 +164,7 @@ export async function k8s(path, { method = 'GET', body, contentType = 'applicati
     init.body = JSON.stringify(body);
   }
   const reads = method === 'GET' || method === 'HEAD';
-  const res = await (reads ? fetch('/k8s' + path, init) : change('/k8s' + path, init));
+  const res = await (reads ? fetch(url, init) : change(url, init));
   let object = null;
   if ((res.headers.get('Content-Type') || '').includes('json')) {
     object = await res.json().catch(() => null);

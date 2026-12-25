@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/proxy"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 )
@@ -42,13 +42,16 @@ func TestThroughTheProxy(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	t.Cleanup(api.Close)
-	u, _ := url.Parse(api.URL)
+	at, err := kubeapi.New(kubeapi.Config{Server: api.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	g, err := gate.New(gate.Config{Credentials: h.auth})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, err := proxy.New(proxy.Config{
-		Server: u, Gate: g,
+		API: at, Gate: g,
 		RootCAs: api.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
 	})
 	if err != nil {

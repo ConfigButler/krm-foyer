@@ -1,0 +1,27 @@
+# A krm-foyer in the e2e fixture that serves several clusters, at a path of its own: the
+# suite's API server as "e2e" and a second one as "other" (other-api.sh), behind one host
+# (api-path.sh). Installed on top of foyer-values.yaml, as the brief one is: the same image,
+# certificate, public URL and Dex client, with session keys and a NodePort of its own.
+apiPath: /workspaces/{cluster}/data
+kubernetes:
+  server: https://api-path.fixture.svc/clusters/{cluster}
+  clusterNamePattern: e2e|other
+  # The front's certificate is from the fixture CA, as the issuer's is.
+  caConfigMap:
+    name: krm-foyer-issuer-ca
+# Everything open is rechecked often, so a revoked grant shows within seconds.
+recheck:
+  interval: 2s
+  decisionTTL: 1s
+# Shared watches serve one cluster only.
+sharedWatches:
+  resources: []
+  namespacedResources: null
+# The same bait as the main instance.
+serviceAccount:
+  create: false
+  name: krm-foyer
+sessionKeys:
+  secretName: krm-foyer-clusters-session-keys
+service:
+  nodePort: 30448

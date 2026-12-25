@@ -20,6 +20,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 const userToken = "user-token-4f1c9a" //nolint:gosec // a marker to search for, not a credential
@@ -150,15 +151,11 @@ type frontOptions struct {
 
 func newFoyerWith(t *testing.T, api *apiServer, creds gate.Credentials, o frontOptions) foyer {
 	t.Helper()
-	server, err := url.Parse(api.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
 	roots := x509.NewCertPool()
 	roots.AddCert(api.Certificate())
 	logs := &lockedWriter{}
 	cfg := testConfig{
-		Config:     Config{Server: server, RootCAs: roots},
+		Config:     Config{API: apiAt(t, api.URL), RootCAs: roots},
 		gateConfig: gateConfig{Credentials: creds, Logger: slog.New(slog.NewJSONHandler(logs, nil))},
 	}
 	if o.config != nil {
@@ -810,8 +807,8 @@ func TestUpstreamIsPinnedAndVerified(t *testing.T) {
 	api := newAPIServer(t, nil)
 	// Go never proxies loopback addresses, so setting HTTPS_PROXY here would prove
 	// nothing; look at the transport instead.
-	server, _ := url.Parse(api.URL)
-	pinned, err := newProxy(testConfig{Config: Config{Server: server}, gateConfig: gateConfig{Credentials: credentials{token: userToken}}})
+	server := apiAt(t, api.URL)
+	pinned, err := newProxy(testConfig{Config: Config{API: server}, gateConfig: gateConfig{Credentials: credentials{token: userToken}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +816,7 @@ func TestUpstreamIsPinnedAndVerified(t *testing.T) {
 		t.Errorf("transport is not pinned and verified: %#v", pinned.transport)
 	}
 
-	p, err := newProxy(testConfig{Config: Config{Server: server, RootCAs: x509.NewCertPool()}, gateConfig: gateConfig{Credentials: credentials{token: userToken}}})
+	p, err := newProxy(testConfig{Config: Config{API: server, RootCAs: x509.NewCertPool()}, gateConfig: gateConfig{Credentials: credentials{token: userToken}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -843,15 +840,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{"http://api.example", "https://", "https://api.example/prefix/", "https://api.example/a/../b",
-		"https://api.example?x=1", "https://u:p@api.example"} {
-		u, _ := url.Parse(raw)
-		if _, err := New(Config{Server: u, Gate: g}); err == nil {
-			t.Errorf("New accepted server %q", raw)
-		}
-	}
-	u, _ := url.Parse("https://api.example")
-	if _, err := New(Config{Server: u}); err == nil {
+	if _, err := New(Config{API: apiAt(t, "https://api.example")}); err == nil {
 		t.Error("New accepted no gate")
 	}
 	if _, err := New(Config{Gate: g}); err == nil {
@@ -1073,4 +1062,14 @@ func TestReverseProxyLogsAreStructured(t *testing.T) {
 	if !found {
 		t.Errorf("ReverseProxy's own error is not in the structured log:\n%s", f.logs.String())
 	}
+}
+
+// apiAt is the API at /k8s, or, when server has {cluster}, at its default path.
+func apiAt(t testing.TB, server string) *kubeapi.API {
+	t.Helper()
+	api, err := kubeapi.New(kubeapi.Config{Server: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
 }

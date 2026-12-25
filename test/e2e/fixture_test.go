@@ -37,8 +37,13 @@ import (
 // how to trust them. Nothing in it belongs to krm-foyer; it is the ground truth that
 // krm-foyer's answers are compared against.
 type fixture struct {
+	// The API server krm-foyer is in front of, except where a spec says otherwise.
+	*cluster
+	// other is a second API server, which gives the same tokens other usernames
+	// (other-api.sh). krm-foyer-clusters serves both.
+	other *cluster
+
 	dir             string
-	apiServer       string
 	dexIssuer       string
 	serverContainer string
 	// testIssuer is trusted by the API server under the same rules as Dex, and the suite
@@ -71,6 +76,10 @@ type fixture struct {
 	// pathTransport reaches the krm-foyer whose API server is at a path
 	// (foyer-path-values.yaml), instead of the main one.
 	pathTransport http.RoundTripper
+	// clustersTransport reaches the krm-foyer that serves both API servers
+	// (foyer-clusters-values.yaml), and clustersNginxTransport the same one through
+	// docs/ingress.md's nginx recipe for several clusters.
+	clustersTransport, clustersNginxTransport http.RoundTripper
 	// rehearsalUsers is how many rehearsal users Dex has: rehearsal-001@example.com
 	// and on, with alice's password (start-cluster.sh).
 	rehearsalUsers int
@@ -107,7 +116,21 @@ const (
 	bob          = "bob@example.com"
 	aliceK8sName = "oidc:alice@example.com"
 	bobK8sName   = "oidc:bob@example.com"
+	// Who the second API server says alice is.
+	aliceOtherName = "other:alice@example.com"
 )
+
+// cluster is one API server of the fixture, as its administrator and as its witness.
+type cluster struct {
+	// name is what krm-foyer-clusters calls it.
+	name string
+	// kubeconfig is its administrator's, for the suite's own setup.
+	kubeconfig string
+	// apiServer is its URL, for asking it directly.
+	apiServer string
+	// readAuditLog prints its audit log.
+	readAuditLog []string
+}
 
 func loadFixture() *fixture {
 	dir := os.Getenv("E2E_DIR")
@@ -123,11 +146,23 @@ func loadFixture() *fixture {
 	fixtureCA, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(roots.AppendCertsFromPEM(fixtureCA)).To(BeTrue())
-	clusterCA := kubectlOut(dir, "config", "view", "--raw", "-o",
-		"jsonpath={.clusters[0].cluster.certificate-authority-data}")
-	clusterPEM, err := base64.StdEncoding.DecodeString(clusterCA)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(roots.AppendCertsFromPEM(clusterPEM)).To(BeTrue())
+	e2e := &cluster{
+		name: "e2e", kubeconfig: filepath.Join(dir, "kubeconfig"), apiServer: env["API_SERVER"],
+		readAuditLog: []string{"docker", "exec", env["SERVER_CONTAINER"], "cat", "/etc/krm-foyer-e2e/audit.log"},
+	}
+	other := &cluster{
+		name: "other", kubeconfig: filepath.Join(dir, "other-kubeconfig"),
+		readAuditLog: []string{"kubectl", "--kubeconfig", e2e.kubeconfig, "-n", "fixture", "exec", "deployment/other-api", "--",
+			"cat", "/var/lib/rancher/k3s/audit.log"},
+	}
+	Expect(other.kubeconfig).To(BeARegularFile(), "an older deployment? run task e2e-deploy")
+	other.apiServer = other.kubectl("config", "view", "-o", "jsonpath={.clusters[0].cluster.server}")
+	for _, c := range []*cluster{e2e, other} {
+		clusterPEM, err := base64.StdEncoding.DecodeString(c.kubectl("config", "view", "--raw", "-o",
+			"jsonpath={.clusters[0].cluster.certificate-authority-data}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(roots.AppendCertsFromPEM(clusterPEM)).To(BeTrue())
+	}
 
 	keyPEM, err := os.ReadFile(filepath.Join(dir, "issuer-signing.key"))
 	Expect(err).NotTo(HaveOccurred())
@@ -146,6 +181,8 @@ func loadFixture() *fixture {
 	Expect(env["FOYER_SHARED_ACCOUNT"]).NotTo(BeEmpty(), "FOYER_SHARED_ACCOUNT in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_PATH_ADDR"]).NotTo(BeEmpty(), "FOYER_PATH_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	Expect(env["FOYER_CLUSTERS_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	Expect(env["FOYER_CLUSTERS_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	foyer, err := url.Parse(env["FOYER_URL"])
 
 	Expect(err).NotTo(HaveOccurred())
@@ -173,8 +210,9 @@ func loadFixture() *fixture {
 	transport := transportTo(env["FOYER_ADDR"])
 
 	return &fixture{
+		cluster:         e2e,
+		other:           other,
 		dir:             dir,
-		apiServer:       env["API_SERVER"],
 		dexIssuer:       env["DEX_ISSUER"],
 		serverContainer: env["SERVER_CONTAINER"],
 		testIssuer:      env["TEST_ISSUER"],
@@ -189,10 +227,12 @@ func loadFixture() *fixture {
 		// The front door: Traefik, through the port-forward on this container's
 		// loopback (port-forward.sh), under the same name as krm-foyer, as a browser
 		// reaches it.
-		frontDoorTransport: transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
-		nginxTransport:     transportTo(env["FOYER_NGINX_ADDR"]),
-		pathTransport:      transportTo(env["FOYER_PATH_ADDR"]),
-		rehearsalUsers:     rehearsalUsers,
+		frontDoorTransport:     transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
+		nginxTransport:         transportTo(env["FOYER_NGINX_ADDR"]),
+		pathTransport:          transportTo(env["FOYER_PATH_ADDR"]),
+		clustersTransport:      transportTo(env["FOYER_CLUSTERS_ADDR"]),
+		clustersNginxTransport: transportTo(env["FOYER_CLUSTERS_NGINX_ADDR"]),
+		rehearsalUsers:         rehearsalUsers,
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
@@ -328,11 +368,16 @@ func (f *fixture) direct(ctx context.Context, token, method, path string, body [
 
 // directWith is direct with extra request headers, such as a patch's Content-Type.
 func (f *fixture) directWith(ctx context.Context, token, method, path string, body []byte, header http.Header) answer {
+	return f.directTo(ctx, f.cluster, token, method, path, body, header)
+}
+
+// directTo is directWith, asking the API server of c.
+func (f *fixture) directTo(ctx context.Context, c *cluster, token, method, path string, body []byte, header http.Header) answer {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, f.apiServer+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, c.apiServer+path, r)
 	Expect(err).NotTo(HaveOccurred())
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -393,11 +438,10 @@ type auditEvent struct {
 
 // audited returns the completed audit events for requests that carried marker as
 // their User-Agent. The API server writes the log asynchronously, so callers poll.
-func (f *fixture) audited(marker string) []auditEvent {
+func (c *cluster) audited(marker string) []auditEvent {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "exec", f.serverContainer,
-		"cat", "/etc/krm-foyer-e2e/audit.log").Output()
+	out, err := exec.CommandContext(ctx, c.readAuditLog[0], c.readAuditLog[1:]...).Output() //nolint:gosec // the fixture's own commands
 	Expect(err).NotTo(HaveOccurred())
 	var events []auditEvent
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -416,27 +460,32 @@ func (f *fixture) audited(marker string) []auditEvent {
 }
 
 // namespace creates a namespace for the current spec and deletes it afterwards.
-func (f *fixture) namespace() string {
+func (c *cluster) namespace() string {
 	ns := "e2e-" + randomID()
-	f.kubectl("create", "namespace", ns)
-	DeferCleanup(func() { f.kubectl("delete", "namespace", ns, "--wait=false") })
+	c.createNamespace(ns)
 	return ns
+}
+
+// createNamespace is namespace, for a spec that needs one name on two clusters.
+func (c *cluster) createNamespace(ns string) {
+	c.kubectl("create", "namespace", ns)
+	DeferCleanup(func() { c.kubectl("delete", "namespace", ns, "--wait=false") })
 }
 
 // grant binds a Role allowing verbs on core resources in ns to a Kubernetes username.
 // The returned function removes the binding again.
-func (f *fixture) grant(ns, username, resource string, verbs ...string) (revoke func()) {
+func (c *cluster) grant(ns, username, resource string, verbs ...string) (revoke func()) {
 	name := "e2e-" + randomID()
-	f.kubectl("-n", ns, "create", "role", name, "--resource="+resource, "--verb="+strings.Join(verbs, ","))
-	f.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--user="+username)
-	return func() { f.kubectl("-n", ns, "delete", "rolebinding", name) }
+	c.kubectl("-n", ns, "create", "role", name, "--resource="+resource, "--verb="+strings.Join(verbs, ","))
+	c.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--user="+username)
+	return func() { c.kubectl("-n", ns, "delete", "rolebinding", name) }
 }
 
 // grantGroup is grant, to a Kubernetes group instead of a username.
-func (f *fixture) grantGroup(ns, group, resource string, verbs ...string) {
+func (c *cluster) grantGroup(ns, group, resource string, verbs ...string) {
 	name := "e2e-" + randomID()
-	f.kubectl("-n", ns, "create", "role", name, "--resource="+resource, "--verb="+strings.Join(verbs, ","))
-	f.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--group="+group)
+	c.kubectl("-n", ns, "create", "role", name, "--resource="+resource, "--verb="+strings.Join(verbs, ","))
+	c.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--group="+group)
 }
 
 // replaceFoyer replaces the main krm-foyer's pod by running kubectl with args in its
@@ -517,12 +566,12 @@ func (f *fixture) forgetGonePods() {
 
 // kubectl runs as the fixture's admin, for setup only. Nothing a spec asserts on is
 // obtained this way: an admin's answer says nothing about what a user may do.
-func (f *fixture) kubectl(args ...string) string { return kubectlOut(f.dir, args...) }
+func (c *cluster) kubectl(args ...string) string { return kubectlOut(c.kubeconfig, args...) }
 
-func kubectlOut(dir string, args ...string) string {
+func kubectlOut(kubeconfig string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", filepath.Join(dir, "kubeconfig")}, args...)...)
+	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -531,11 +580,11 @@ func kubectlOut(dir string, args ...string) string {
 }
 
 // kubectlApply applies a manifest as the fixture's admin, for setup only.
-func (f *fixture) kubectlApply(manifest string) {
+func (c *cluster) kubectlApply(manifest string) {
 	GinkgoHelper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", filepath.Join(f.dir, "kubeconfig"), "apply", "-f", "-")
+	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", c.kubeconfig, "apply", "-f", "-")
 	cmd.Stdin = strings.NewReader(manifest)
 	out, err := cmd.CombinedOutput()
 	Expect(err).NotTo(HaveOccurred(), "kubectl apply: %s", out)

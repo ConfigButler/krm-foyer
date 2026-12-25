@@ -11,12 +11,13 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 )
 
-// again is what the gate asks again about the answer to a request for path, as
-// CheckPath returned it: nil when it holds nothing to ask about.
-func (p *Proxy) again(method, path, query string) *gate.Recheck {
+// again is what the gate asks again about the answer to a request for path at cluster, as
+// CheckPath returned them: nil when it holds nothing to ask about.
+func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string) *gate.Recheck {
 	every := p.recheck.Interval()
 	if every == 0 {
 		return nil
@@ -26,7 +27,7 @@ func (p *Proxy) again(method, path, query string) *gate.Recheck {
 		return nil
 	}
 	return &gate.Recheck{Every: every, Ask: func(ctx context.Context, cred gate.Credential) gate.Cause {
-		return cause(p.recheck.Ask(ctx, p.server, cred, q))
+		return cause(p.recheck.Ask(ctx, cluster, cred, q))
 	}}
 }
 

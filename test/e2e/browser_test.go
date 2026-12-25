@@ -51,6 +51,9 @@ func (f *fixture) nginxBrowser() *browser { return f.browserVia(f.nginxTransport
 // pathBrowser reaches the krm-foyer whose API server is at a path.
 func (f *fixture) pathBrowser() *browser { return f.browserVia(f.pathTransport) }
 
+// clustersBrowser is browser, to the krm-foyer that serves two API servers.
+func (f *fixture) clustersBrowser() *browser { return f.browserVia(f.clustersTransport) }
+
 func (f *fixture) browserVia(transport http.RoundTripper) *browser {
 	jar, err := cookiejar.New(nil)
 	Expect(err).NotTo(HaveOccurred())

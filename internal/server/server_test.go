@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/ConfigButler/krm-stream/gateway"
+
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 func get(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -83,11 +85,81 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 	}
 }
 
+func apiAt(t *testing.T, path, server string) *kubeapi.API {
+	t.Helper()
+	api, err := kubeapi.New(kubeapi.Config{Path: path, Server: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
+}
+
+// At a path of your own, that path is the proxy's in every spelling, and /k8s is nobody's:
+// whatever spelling it has, and wherever a redirect to a cleaned path leads, it is a 404.
+func TestAnotherAPIPath(t *testing.T) {
+	const several = "https://api.example/clusters/{cluster}"
+	reached := ""
+	h := New(Config{Version: "test", API: apiAt(t, "/workspaces/{cluster}/data", several), Kubernetes: http.HandlerFunc(
+		func(_ http.ResponseWriter, r *http.Request) { reached = r.RequestURI })})
+	for _, target := range []string{
+		"/workspaces/team-a/data/api", "/workspaces", "/workspaces/team-a", "/workspaces/team-a/../team-b/data/api", "/%77orkspaces/team-a/data/api",
+		"//workspaces/team-a/data/api", "/k8s/../workspaces/team-a/data/api",
+	} {
+		reached = ""
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
+		if reached != target {
+			t.Errorf("GET %s did not reach the API handler", target)
+		}
+	}
+	for _, target := range []string{
+		"/k8s", "/k8s/", "/k8s/api/v1/pods", "/k8s/clusters/team-a/api", "//k8s/api", "/k8s//api", "/%6B8s/api", "/k8s%2Fapi", "/x/../k8s/api", "/k8s/./api",
+	} {
+		reached = ""
+		code := 0
+		for at, hops := target, 0; hops < 3; hops++ {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, at, nil))
+			if code = rec.Code; code < 300 || code > 399 {
+				break
+			}
+			at = rec.Header().Get("Location")
+		}
+		if code != http.StatusNotFound || reached != "" {
+			t.Errorf("GET %s ends in a %d, and reached the API handler as %q", target, code, reached)
+		}
+	}
+}
+
+// The helper learns the path from a module, which must run as one and never be stale. The
+// start page names the same path.
+func TestTheConfiguredPathIsServed(t *testing.T) {
+	for _, tc := range []struct{ path, server, want string }{
+		{"", "https://api.example", "/k8s"},
+		{"/data", "https://api.example", "/data"},
+		{"", "https://api.example/clusters/{cluster}", "/k8s/clusters/{cluster}"},
+	} {
+		h := New(Config{Version: "test", API: apiAt(t, tc.path, tc.server), Kubernetes: http.NotFoundHandler(), Auth: http.NotFoundHandler()})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_foyer/config.js", nil))
+		if want := "export const apiPath = \"" + tc.want + "\";\n"; rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Errorf("config.js = %d %q, want %q", rec.Code, rec.Body.String(), want)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("config.js has the headers %v", rec.Header())
+		}
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+		if !strings.Contains(rec.Body.String(), "under <code>"+tc.want+"/</code>") {
+			t.Errorf("the start page does not name %s", tc.want)
+		}
+	}
+}
+
 // /k8s in any spelling reaches the API handler, which refuses what is not
 // canonical. ServeMux must not get the chance to redirect it to a cleaned path.
 func TestKubernetesRoutesReachTheProxy(t *testing.T) {
 	reached := ""
-	h := New(Config{Version: "test", Kubernetes: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	h := New(Config{Version: "test", API: apiAt(t, "", "https://api.example"), Kubernetes: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		reached = r.RequestURI
 	})})
 	for _, target := range []string{
@@ -235,7 +307,7 @@ func TestStreamRoute(t *testing.T) {
 // depends on both; a wrapper that hid them would end every stream at once.
 func TestStreamsCanFlushAndSetWriteDeadlines(t *testing.T) {
 	got := make(chan error, 1)
-	h := New(Config{Version: "test", Kubernetes: http.NotFoundHandler(), Stream: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := New(Config{Version: "test", API: apiAt(t, "", "https://api.example"), Kubernetes: http.NotFoundHandler(), Stream: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		got <- gateway.CheckHTTPStreaming(w)
 	})})
 	h1 := httptest.NewServer(h)

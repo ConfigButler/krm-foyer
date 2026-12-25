@@ -76,3 +76,21 @@ Integers are printed as integers, which Helm would otherwise hand over as floats
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+Where the Kubernetes API is on the origin, with {cluster} in it when there are several.
+krm-foyer checks all of this at start; here it fails the install instead.
+*/}}
+{{- define "krm-foyer.apiPath" -}}
+{{- $several := contains "{cluster}" .Values.kubernetes.server }}
+{{- if and .Values.apiPath (ne $several (contains "{cluster}" .Values.apiPath)) }}
+{{- fail "{cluster} goes in both apiPath and kubernetes.server, or in neither (docs/clusters.md)" }}
+{{- end }}
+{{- if and .Values.kubernetes.clusterNamePattern (not $several) }}
+{{- fail "kubernetes.clusterNamePattern needs {cluster} in kubernetes.server (docs/clusters.md)" }}
+{{- end }}
+{{- if and $several (or .Values.sharedWatches.resources .Values.sharedWatches.namespacedResources) }}
+{{- fail "sharedWatches needs one API server, not {cluster} in kubernetes.server: a shared watch is opened with one identity, at one API server" }}
+{{- end }}
+{{- .Values.apiPath | default (ternary "/k8s/clusters/{cluster}" "/k8s" $several) }}
+{{- end }}

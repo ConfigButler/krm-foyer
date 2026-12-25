@@ -239,6 +239,9 @@ bugs are here, where they are cheap to find:
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the
   origin.
+- **The API path and its cluster names** are fuzzed in both directions: whatever is accepted is
+  sent under the server's own path, with exactly the name the browser gave, and a URL built
+  from the template is read back as the same name and path.
 - **CSRF and same origin** are fuzzed with the rule stated from outside: a request is let
   through exactly when it is a `GET` or `HEAD`, or carries one proof field equal to the
   session's token and one `Origin` equal to the configured origin (or, with no `Origin`,
@@ -311,6 +314,14 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   Bob logging out ends his stream and leaves the watch to alice. On the brief instance,
   which rechecks every 2 seconds, taking bob's grant away ends his stream within 10
   seconds while alice's carries on.
+- **Several clusters** (in the `foyer` label), against the two API servers. Alice has a stream
+  and a native watch open on each; one takes her access away, and everything of hers there
+  ends within 8 seconds while both on the other carry on. Each audit log has only the
+  requests for its own cluster, under its own name for her. A grant on the second cluster to
+  the name the first one uses lets her into nothing. Cluster names that are not served, in
+  every disguise, never reach an API server. nginx and Traefik, as
+  [ingress.md](ingress.md#recipes-for-several-clusters) has them, tell a backend who she is on
+  the cluster its route names.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
   identities on one replica, twice: streams of ConfigMaps, each a watch of its user's
   own, and streams of shared notes, one watch for all of them. It fails unless one
@@ -420,6 +431,16 @@ has its API server at a path: the same API server, behind an nginx that serves i
 `/clusters/e2e` ([api-path-nginx.conf](../test/e2e/cluster/api-path-nginx.conf)) and
 answers everything else with a success of its own, so a request that left the path would be
 loud.
+
+A fourth, with [foyer-clusters-values.yaml](../test/e2e/cluster/foyer-clusters-values.yaml)
+on top, serves [several clusters](clusters.md) at a path of its own,
+`/workspaces/{cluster}/data`: that same API server as `e2e`, and a second one as `other`,
+behind the same nginx. The second ([other-api.yaml](../test/e2e/cluster/other-api.yaml)) is
+the k3s of the first without a node, in an ordinary pod with no privileges, ready in a few
+seconds. It trusts the same issuers and calls the same token `other:<email>` where the first
+says `oidc:<email>`, and it has an audit log of its own. So an answer, an object or a
+decision from the wrong cluster always shows. `fx.other` is its administrator and its witness,
+as `fx` is the first one's; `.e2e/other-kubeconfig` is for looking around.
 
 The front door is Gateway API, implemented by Traefik: the official chart. k3s's own
 Traefik is disabled, so k3s stays minimal, and

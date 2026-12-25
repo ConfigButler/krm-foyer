@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,16 +25,16 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
-// Config is what streams need to reach one API server.
+// Config is what streams need to reach the API server, or each of several.
 type Config struct {
-	// Server is the API server's URL: https, and the path it is at, if any, which goes
-	// before the path of every request (see upstream.ServerURL).
-	Server *url.URL
+	// API is the API server, or the several a stream's target names one of.
+	API *kubeapi.API
 	// RootCAs verifies the API server's certificate. Nil means the system roots.
 	RootCAs *x509.CertPool
 	// Gate lets requests through: the user's credential, and the bounds every
@@ -59,7 +58,7 @@ const DefaultWriteTimeout = 10 * time.Second
 
 // Streams serves /stream/v1. Create it with New.
 type Streams struct {
-	server    url.URL
+	api       *kubeapi.API
 	transport http.RoundTripper
 	gate      *gate.Gate
 	logger    *slog.Logger
@@ -71,18 +70,17 @@ type Streams struct {
 	identities *identities
 }
 
-// New returns streams from cfg.Server.
+// New returns streams from cfg.API.
 func New(cfg Config) (*Streams, error) {
-	server, err := upstreamerr.ServerURL(cfg.Server)
-	if err != nil {
-		return nil, err
+	if cfg.API == nil {
+		return nil, errors.New("no API server")
 	}
 	if cfg.Gate == nil {
 		return nil, errors.New("no gate")
 	}
 	s := &Streams{
 		identities: newIdentities(nil),
-		server:     server,
+		api:        cfg.API,
 		// The user's token is added per request by client-go, from the rest.Config built
 		// for that user alone.
 		transport: upstreamerr.Transport(cfg.RootCAs),
@@ -122,7 +120,16 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer a.Close()
 	r = a.Request
 
-	u := &upstream{streams: s, userAgent: r.UserAgent()}
+	// The target names the cluster, and this is where it is resolved. The gateway holds
+	// the scope to the same rule for a name; targets has the one that was resolved, or
+	// none, so that a target that is missing or not served is refused there.
+	scope, scopeErr := gateway.ScopeFromQuery(r.URL.Query())
+	var targets []string
+	cluster, served := s.api.Named(scope.Target)
+	if served {
+		targets = []string{scope.Target}
+	}
+	u := &upstream{streams: s, cluster: cluster, userAgent: r.UserAgent()}
 	opts := gateway.Options{
 		// The gate has found the user; the gateway only carries the credential back
 		// to Clients.
@@ -130,9 +137,8 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// krm-foyer keeps no list of resources (docs/design.md, "Access"): what the
 		// user may watch is what the API server lets them, since every watch is
 		// theirs. The gateway still parses the scope itself and refuses one it will
-		// not serve, an API-server address or a credential among them; only the
-		// unnamed target, the one cluster, exists.
-		Scopes: gateway.ScopePolicy{Targets: []string{""}, AnyResource: true, AllowLabelSelector: true},
+		// not serve, an API-server address or a credential among them.
+		Scopes: gateway.ScopePolicy{Targets: targets, AnyResource: true, AllowLabelSelector: true},
 		StreamConfig: gateway.StreamConfig{
 			// Kubernetes decides: every watch is opened with the user's own token, and
 			// the API server refuses what RBAC does not allow. While the watch is open, the
@@ -140,7 +146,7 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Authorizer:  u,
 			Clients:     u.backend,
 			Projections: gateway.ProjectionPolicyFunc(project),
-			Diagnostics: func(d gateway.Diagnostic) { s.diagnose(a, d) },
+			Diagnostics: func(d gateway.Diagnostic) { s.diagnose(a, cluster, d) },
 			// Every write to the browser is bounded, so one that stopped reading ends its
 			// stream rather than holding it, and a shared stream's rechecks, which wait
 			// for the write in progress.
@@ -149,7 +155,7 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	// A scope the gateway refuses goes the user's way, and is refused there.
-	if scope, err := gateway.ScopeFromQuery(r.URL.Query()); err == nil && s.shared.serves(scope) {
+	if scopeErr == nil && s.shared.serves(scope) {
 		sh := s.shared
 		// The user is found again, as Kubernetes knows them, for the reviews.
 		opts.Principal = func(r *http.Request) (gateway.Principal, error) { return u.principal(r.Context(), a.Credential) }
@@ -160,7 +166,7 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch
 		// those alone.
-		opts.Scopes = gateway.ScopePolicy{Targets: []string{""}, Resources: sh.resources, AllowLabelSelector: true}
+		opts.Scopes = gateway.ScopePolicy{Targets: targets, Resources: sh.resources, AllowLabelSelector: true}
 	}
 	gateway.Handler(opts).ServeHTTP(w, r)
 
@@ -190,7 +196,7 @@ func project(_ context.Context, _ gateway.Principal, _ gateway.Scope, requested 
 // Kubernetes when it did not let the user list and watch, or did not accept their
 // token; by krm-foyer when the scope is not one it serves. A recovered resync is
 // routine.
-func (s *Streams) diagnose(a *gate.Admission, d gateway.Diagnostic) {
+func (s *Streams) diagnose(a *gate.Admission, cluster kubeapi.Cluster, d gateway.Diagnostic) {
 	switch d.Code {
 	case gateway.CodeResyncRequired:
 		s.logger.Debug("stream resynchronised", "cause", class(d.Err))
@@ -204,12 +210,12 @@ func (s *Streams) diagnose(a *gate.Admission, d gateway.Diagnostic) {
 		if d.Code != gateway.CodeScopeInvalid || errors.As(d.Err, &status) {
 			by = gate.ByKubernetes
 		}
-		a.Refused(by, "code", string(d.Code), "group", d.Scope.Group, "resource", d.Scope.Resource,
-			"namespace", d.Scope.Namespace, "name", d.Scope.Name)
+		a.Refused(by, cluster.Log("code", string(d.Code), "group", d.Scope.Group, "resource", d.Scope.Resource,
+			"namespace", d.Scope.Namespace, "name", d.Scope.Name)...)
 		return
 	}
-	s.logger.Warn("API server could not serve a stream", "code", string(d.Code), "terminal", d.Terminal,
-		"cause", class(d.Err))
+	s.logger.Warn("API server could not serve a stream", cluster.Log("code", string(d.Code), "terminal", d.Terminal,
+		"cause", class(d.Err))...)
 }
 
 // class is upstreamerr.Class, which also names the redirect krm-stream's client
@@ -223,7 +229,9 @@ func class(err error) string {
 
 // upstream reaches the API server for one stream, as its user.
 type upstream struct {
-	streams   *Streams
+	streams *Streams
+	// cluster is where the API server is.
+	cluster   kubeapi.Cluster
 	userAgent string
 	// watching is whether the stream's watch is open.
 	watching atomic.Bool
@@ -241,7 +249,7 @@ func (u *upstream) Authorize(ctx context.Context, p gateway.Principal, scope gat
 	if !ok {
 		return gateway.Unauthenticated("not signed in")
 	}
-	err := u.streams.recheck.Ask(ctx, u.streams.server, cred, questionOf(scope))
+	err := u.streams.recheck.Ask(ctx, u.cluster, cred, questionOf(scope))
 	switch {
 	case err == nil:
 		return nil
@@ -289,6 +297,10 @@ func (u *upstream) backend(_ context.Context, _ string, p gateway.Principal) (ga
 	if !ok || cred.Token == "" {
 		return nil, gateway.Unauthenticated("not signed in")
 	}
+	if u.cluster.Server.Host == "" {
+		// The scope policy has refused it already. client-go would take it for localhost.
+		return nil, gateway.ScopeInvalid("no such target")
+	}
 	kb, err := kube.NewBackendForConfig(u.userConfig(cred))
 	if err != nil {
 		return nil, err
@@ -303,7 +315,7 @@ func (u *upstream) backend(_ context.Context, _ string, p gateway.Principal) (ga
 // krm-stream's client refuses every redirect, as /k8s does, and ends the stream.
 func (u *upstream) userConfig(cred gate.Credential) *rest.Config {
 	return &rest.Config{
-		Host:        u.streams.server.String(),
+		Host:        u.cluster.Server.String(),
 		BearerToken: cred.Token,
 		Transport:   u.streams.transport,
 		UserAgent:   u.userAgent,

@@ -66,7 +66,7 @@ func NotSignedIn() *Interruption {
 	return &Interruption{Status: http.StatusUnauthorized, Reason: "Unauthorized", Message: "not signed in"}
 }
 
-// SetHeaders sets what every answer under /k8s carries, proxied or not, replacing
+// SetHeaders sets what every answer at the API's path carries, proxied or not, replacing
 // anything the API server sent.
 func SetHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -120,8 +120,8 @@ func (i *Interruption) Write(w http.ResponseWriter) {
 var titles = map[string]string{
 	"Unauthorized":              "Sign in to continue",
 	"ServiceUnavailable":        "Your session could not be checked",
-	"BadRequest":                "Not a canonical path",
-	"NotFound":                  "Not a Kubernetes API route",
+	"BadRequest":                "Not a request krm-foyer serves",
+	"NotFound":                  "Not served by krm-foyer",
 	"NotImplemented":            "Not supported by krm-foyer",
 	"BadGateway":                "Held back by krm-foyer",
 	"CSRFProofRequired":         "Refused by krm-foyer",

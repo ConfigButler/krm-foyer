@@ -16,6 +16,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/recheck/rechecktest"
 )
 
@@ -47,7 +48,7 @@ type fixture struct {
 	*rechecktest.Reviews
 	clock  *clock
 	logs   *strings.Builder
-	server url.URL
+	server kubeapi.Cluster
 }
 
 func newFixture(t *testing.T) fixture {
@@ -69,7 +70,7 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.server = *server
+	f.server = kubeapi.Cluster{Server: *server}
 	f.Checker, err = New(Config{
 		RootCAs: roots, Interval: DefaultInterval, DecisionTTL: DefaultDecisionTTL, Now: f.clock.now,
 		Logger: slog.New(slog.NewJSONHandler(f.logs, nil)),
@@ -218,7 +219,7 @@ func TestAnAnswerIsReusedForTheSameQuestionAlone(t *testing.T) {
 func TestTwoAPIServersNeverShareAnAnswer(t *testing.T) {
 	f := newFixture(t)
 	a, b := f.server, f.server
-	a.Path, b.Path = "/clusters/team-a", "/clusters/team-b"
+	a.Server.Path, b.Server.Path = "/clusters/team-a", "/clusters/team-b"
 	cred := gate.Credential{Token: aliceToken}
 	if err := f.Ask(t.Context(), a, cred, pods()); err != nil {
 		t.Fatal(err)

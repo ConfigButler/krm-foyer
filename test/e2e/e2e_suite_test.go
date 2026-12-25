@@ -74,7 +74,7 @@ var _ = JustAfterEach(func() {
 	if fx == nil || !CurrentSpecReport().Failed() {
 		return
 	}
-	pods := []string{"-n", fx.foyerNamespace, "-l", "app.kubernetes.io/instance=krm-foyer"}
+	pods := []string{"-n", fx.foyerNamespace, "-l", "app.kubernetes.io/name=krm-foyer"}
 	var said strings.Builder
 	for _, args := range [][]string{
 		append([]string{"get", "pods", "-o", "wide"}, pods...),

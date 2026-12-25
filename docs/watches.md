@@ -126,6 +126,10 @@ Shared watches are off until two flags are given:
 -shared-watch-token-file=/etc/krm-foyer/shared-watch/token
 ```
 
+They are refused at start together with [several clusters](clusters.md): a shared watch is one
+identity's, at one API server. A page on several clusters streams per user, and names the
+cluster as `target`.
+
 Resources are named as kubectl names them: `resource.group`, or `resource` for the core
 group. Every other resource is streamed per-user, as before.
 

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 // checkEvery is the session-check interval in these tests: short, so they are fast,
@@ -270,7 +270,7 @@ func TestACredentialWithoutLiveIsCutShort(t *testing.T) {
 // writing nothing would send an empty 200.
 func TestUpstreamErrorAfterACutAborts(t *testing.T) {
 	p, err := newProxy(testConfig{
-		Config:     Config{Server: &url.URL{Scheme: "https", Host: "kubernetes.example.test"}},
+		Config:     Config{API: apiAt(t, "https://kubernetes.example.test")},
 		gateConfig: gateConfig{Credentials: noLive{}},
 	})
 	if err != nil {
@@ -288,5 +288,5 @@ func TestUpstreamErrorAfterACutAborts(t *testing.T) {
 			t.Errorf("something was written before the abort: %d %q", w.Code, w.Body)
 		}
 	}()
-	_ = p.upstreamError(r, context.Canceled)
+	_ = p.upstreamError(r, kubeapi.Cluster{}, context.Canceled)
 }

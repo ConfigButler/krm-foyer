@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 )
 
 // whoamiFoyer serves /auth/whoami from api behind a gate with creds.
@@ -28,10 +28,10 @@ func whoamiFoyer(t *testing.T, api *apiServer, creds gate.Credentials) *httptest
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _ := url.Parse(api.URL)
+	server := apiAt(t, api.URL)
 	roots := x509.NewCertPool()
 	roots.AddCert(api.Certificate())
-	s, err := New(Config{Server: server, RootCAs: roots, Gate: g})
+	s, err := New(Config{API: server, RootCAs: roots, Gate: g})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,12 @@ func (c expiring) Token(r *http.Request) (gate.Credential, *interruption.Interru
 
 func getWhoami(t *testing.T, front *httptest.Server, header http.Header) (int, http.Header, string) {
 	t.Helper()
-	r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, front.URL+"/auth/whoami", nil)
+	return getWhoamiOf(t, front, "", header)
+}
+
+func getWhoamiOf(t *testing.T, front *httptest.Server, query string, header http.Header) (int, http.Header, string) {
+	t.Helper()
+	r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, front.URL+"/auth/whoami?"+query, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,16 +181,17 @@ func identifyFoyer(t *testing.T, api *apiServer, creds gate.Credentials, now *ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _ := url.Parse(api.URL)
+	server := apiAt(t, api.URL)
 	roots := x509.NewCertPool()
 	roots.AddCert(api.Certificate())
-	s, err := New(Config{Server: server, RootCAs: roots, Gate: g})
+	s, err := New(Config{API: server, RootCAs: roots, Gate: g})
 	if err != nil {
 		t.Fatal(err)
 	}
+	one, _ := server.Named("")
 	s.identities = newIdentities(func() time.Time { return *now })
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if info, ok := s.Identify(w, r); ok {
+		if info, ok := s.Identify(w, r, one); ok {
 			w.Header().Set("X-User", info.Username)
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -269,32 +275,32 @@ func TestIdentitiesAreBounded(t *testing.T) {
 	c := newIdentities(func() time.Time { return now })
 	c.max = 2
 	end := now.Add(time.Hour)
-	c.put("a", authenticationv1.UserInfo{Username: "a"}, end)
-	c.put("b", authenticationv1.UserInfo{Username: "b"}, end)
-	c.put("c", authenticationv1.UserInfo{Username: "c"}, end)
-	if _, ok := c.get("c"); ok {
+	c.put(kubeapi.Cluster{}, "a", authenticationv1.UserInfo{Username: "a"}, end)
+	c.put(kubeapi.Cluster{}, "b", authenticationv1.UserInfo{Username: "b"}, end)
+	c.put(kubeapi.Cluster{}, "c", authenticationv1.UserInfo{Username: "c"}, end)
+	if _, ok := c.get(kubeapi.Cluster{}, "c"); ok {
 		t.Fatal("kept an answer past the bound")
 	}
-	if info, ok := c.get("a"); !ok || info.Username != "a" {
+	if info, ok := c.get(kubeapi.Cluster{}, "a"); !ok || info.Username != "a" {
 		t.Fatal("lost an answer within the bound")
 	}
 	now = now.Add(IdentityTTL)
-	c.put("c", authenticationv1.UserInfo{Username: "c"}, end)
-	if info, ok := c.get("c"); !ok || info.Username != "c" {
+	c.put(kubeapi.Cluster{}, "c", authenticationv1.UserInfo{Username: "c"}, end)
+	if info, ok := c.get(kubeapi.Cluster{}, "c"); !ok || info.Username != "c" {
 		t.Fatal("expired answers did not make room")
 	}
 	if len(c.entries) != 1 {
 		t.Fatalf("%d answers kept, want the expired ones gone", len(c.entries))
 	}
-	if _, kept := c.entries[sha256.Sum256([]byte("c"))]; !kept {
-		t.Fatal("an answer is kept under something other than its token's hash")
+	if _, kept := c.entries[sha256.Sum256([]byte(" c"))]; !kept {
+		t.Fatal("an answer is kept under something other than the hash of its server and token")
 	}
 
 	// A copy goes out: what a caller does to it changes nothing kept.
-	c.put("d", authenticationv1.UserInfo{Username: "d", Groups: []string{"g"}}, end)
-	got, _ := c.get("d")
+	c.put(kubeapi.Cluster{}, "d", authenticationv1.UserInfo{Username: "d", Groups: []string{"g"}}, end)
+	got, _ := c.get(kubeapi.Cluster{}, "d")
 	got.Groups[0] = "system:masters"
-	if again, _ := c.get("d"); again.Groups[0] != "g" {
+	if again, _ := c.get(kubeapi.Cluster{}, "d"); again.Groups[0] != "g" {
 		t.Fatal("a caller changed a kept answer")
 	}
 }

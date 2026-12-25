@@ -41,6 +41,8 @@ tasks:
       - go test -run '^$' -fuzz '^FuzzCheckPath$' -fuzztime 10s ./internal/proxy/
       - go test -run '^$' -fuzz '^FuzzCheckResponse$' -fuzztime 10s ./internal/proxy/
       - go test -run '^$' -fuzz '^FuzzStaysUnderTheServersPath$' -fuzztime 10s ./internal/proxy/
+      - go test -run '^$' -fuzz '^FuzzReadStaysUnderTheServersPath$' -fuzztime 10s ./internal/kubeapi/
+      - go test -run '^$' -fuzz '^FuzzBuiltIsReadBack$' -fuzztime 10s ./internal/kubeapi/
       - go test -run '^$' -fuzz '^FuzzServerURL$' -fuzztime 10s ./internal/upstream/
       - go test -run '^$' -fuzz '^FuzzCheckMutation$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzForgedCookie$' -fuzztime 10s ./internal/session/
@@ -131,6 +133,7 @@ tasks:
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-brief-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-path-values.yaml
+      - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-clusters-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-room-values.yaml
 
   fmt:

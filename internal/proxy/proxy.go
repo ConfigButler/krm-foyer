@@ -1,4 +1,4 @@
-// Package proxy is krm-foyer's API half: it sends a browser's /k8s request to the
+// Package proxy is krm-foyer's API half: it sends a browser's Kubernetes API request to the
 // API server with the user's own token, and lets the API server decide. It makes
 // no access decision of its own. What it does refuse is listed as interruptions in
 // docs/design.md.
@@ -18,16 +18,16 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	"github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
-// Config is what the proxy needs to reach one API server.
+// Config is what the proxy needs to reach the API server, or each of several.
 type Config struct {
-	// Server is the API server's URL: https, and the path it is at, if any, which goes
-	// before the path of every request (see upstream.ServerURL).
-	Server *url.URL
+	// API is the path the proxy serves, and the API server it leads to.
+	API *kubeapi.API
 	// RootCAs verifies the API server's certificate. Nil means the system roots.
 	RootCAs *x509.CertPool
 	// Gate lets requests through: the user's credential, and the bounds every
@@ -44,9 +44,9 @@ type Config struct {
 // DefaultMaxResponseBytes is the response-byte limit when none is configured.
 const DefaultMaxResponseBytes = 32 << 20
 
-// Proxy serves Prefix. Create it with New.
+// Proxy serves the Kubernetes API's path. Create it with New.
 type Proxy struct {
-	server    url.URL
+	api       *kubeapi.API
 	transport http.RoundTripper
 	gate      *gate.Gate
 	logger    *slog.Logger
@@ -56,11 +56,10 @@ type Proxy struct {
 	recheck   *recheck.Checker
 }
 
-// New returns a proxy to cfg.Server.
+// New returns a proxy to cfg.API.
 func New(cfg Config) (*Proxy, error) {
-	server, err := upstream.ServerURL(cfg.Server)
-	if err != nil {
-		return nil, err
+	if cfg.API == nil {
+		return nil, errors.New("no API server")
 	}
 	if cfg.Gate == nil {
 		return nil, errors.New("no gate")
@@ -74,7 +73,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	cfg.Gate.Metrics().BoundLimit(metrics.BoundResponseBytes, float64(maxBytes))
 	return &Proxy{
-		server: server,
+		api: cfg.API,
 		// Compression is on in it: with the browser's Accept-Encoding dropped, the
 		// transport asks for gzip and decodes it, so the browser gets plain bytes.
 		transport: upstream.Transport(cfg.RootCAs),
@@ -115,7 +114,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// RequestURI is the request target as it arrived. r.URL.Path is a decoded copy
 	// and is never consulted: one parse, of the bytes that are forwarded.
 	raw, _, _ := strings.Cut(r.RequestURI, "?")
-	path, refused := CheckPath(raw)
+	cluster, path, refused := CheckPath(p.api, raw)
 	if refused != nil {
 		p.interrupt(w, r, refused)
 		return
@@ -129,7 +128,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a := p.gate.AdmitRechecked(w, r, p.again(r.Method, path, r.URL.RawQuery))
+	a := p.gate.AdmitRechecked(w, r, p.again(cluster, r.Method, path, r.URL.RawQuery))
 	if a == nil {
 		return
 	}
@@ -143,7 +142,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL = p.upstreamURL(path, pr.In.URL.RawQuery)
+			pr.Out.URL = upstreamURL(cluster, path, pr.In.URL.RawQuery)
 			pr.Out.Host = ""
 			h := http.Header{}
 			for _, k := range requestHeaders {
@@ -172,7 +171,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// ReverseProxy hands its error handler the outgoing request, whose headers
 		// are the allowlisted ones. How to answer depends on the browser's request.
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			if refused := p.upstreamError(r, err); refused != nil {
+			if refused := p.upstreamError(r, cluster, err); refused != nil {
 				a.Interrupt(w, refused)
 			}
 		},
@@ -180,14 +179,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(&headWriter{ResponseWriter: w}, r)
 }
 
-// upstreamURL is where a request for path, as CheckPath returned it, goes.
-func (p *Proxy) upstreamURL(path, query string) *url.URL {
+// upstreamURL is where a request for path at cluster, as CheckPath returned them, goes.
+func upstreamURL(cluster kubeapi.Cluster, path, query string) *url.URL {
 	return &url.URL{
-		Scheme: p.server.Scheme, Host: p.server.Host,
+		Scheme: cluster.Server.Scheme, Host: cluster.Server.Host,
 		// Opaque is written to the request line as is, so the path sent is the API
-		// server's own and then byte-for-byte the path checked. ServerURL and CheckPath
+		// server's own and then byte-for-byte the path checked. kubeapi.New and CheckPath
 		// refused "//", so Go cannot read it as an authority.
-		Opaque:   p.server.Path + path,
+		Opaque:   cluster.Server.Path + path,
 		RawQuery: query,
 	}
 }
@@ -305,7 +304,7 @@ func heldBack(field, value string) *interruption.Interruption {
 
 // upstreamError is the interruption to answer r with for err, or nil when nobody
 // is left to answer. It panics with http.ErrAbortHandler when the gate cut r short.
-func (p *Proxy) upstreamError(r *http.Request, err error) *interruption.Interruption {
+func (p *Proxy) upstreamError(r *http.Request, cluster kubeapi.Cluster, err error) *interruption.Interruption {
 	var refused *interruption.Interruption
 	if errors.As(err, &refused) {
 		return refused
@@ -318,7 +317,7 @@ func (p *Proxy) upstreamError(r *http.Request, err error) *interruption.Interrup
 	if r.Context().Err() != nil {
 		return nil // the browser went away; nobody is left to answer
 	}
-	p.logger.Warn("API server unreachable", "cause", upstream.Class(err))
+	p.logger.Warn("API server unreachable", cluster.Log("cause", upstream.Class(err))...)
 	return &interruption.Interruption{
 		Status: http.StatusBadGateway, Reason: "BadGateway",
 		Message: "the API server could not be reached",
