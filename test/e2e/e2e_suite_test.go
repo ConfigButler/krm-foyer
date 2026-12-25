@@ -6,7 +6,11 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +66,29 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		return resp.StatusCode
 	}).WithContext(ctx).WithTimeout(60 * time.Second).WithPolling(time.Second).Should(Equal(http.StatusOK))
 }, NodeTimeout(3*time.Minute))
+
+// What krm-foyer said while a spec failed: its log, that of a container that crashed
+// before it, and how often it restarted. Kept here, since a later spec may replace the pod,
+// and its log is gone by the time the CI job prints one.
+var _ = JustAfterEach(func() {
+	if fx == nil || !CurrentSpecReport().Failed() {
+		return
+	}
+	pods := []string{"-n", fx.foyerNamespace, "-l", "app.kubernetes.io/instance=krm-foyer"}
+	var said strings.Builder
+	for _, args := range [][]string{
+		append([]string{"get", "pods", "-o", "wide"}, pods...),
+		append([]string{"logs", "--prefix", "--tail=300"}, pods...),
+		append([]string{"logs", "--prefix", "--tail=100", "--previous"}, pods...),
+	} {
+		// Not fx.kubectl, which fails the spec: there is usually no previous container.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		out, _ := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", filepath.Join(fx.dir, "kubeconfig")}, args...)...).CombinedOutput()
+		cancel()
+		fmt.Fprintf(&said, "$ kubectl %s\n%s\n", strings.Join(args, " "), out)
+	}
+	AddReportEntry("krm-foyer, as the spec failed", said.String(), ReportEntryVisibilityFailureOrVerbose)
+})
 
 // The token scan, once more after every spec: no response krm-foyer sent the suite,
 // and nothing it logged, holds a credential. See credentialLeaks.

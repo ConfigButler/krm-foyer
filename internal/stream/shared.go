@@ -26,6 +26,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 )
 
 // Shared watches (docs/design.md, "Shared watches"): for the resources configured
@@ -48,14 +49,6 @@ type SharedConfig struct {
 	// identity granted them there and nowhere else. A stream of one in any other
 	// namespace, or in every namespace, is the user's own, as without sharing.
 	NamespacedResources []NamespacedResource
-	// RecheckInterval is how often an open shared stream is authorized again. Zero
-	// means DefaultRecheckInterval.
-	RecheckInterval time.Duration
-	// DecisionTTL is how long one user's access decision for one scope is reused,
-	// by the user's other streams of it and by their rechecks. Zero means
-	// DefaultDecisionTTL. A revoked grant ends a shared stream within
-	// RecheckInterval + DecisionTTL + CheckTimeout, plus the write timeout.
-	DecisionTTL time.Duration
 	// QPS is how many requests a second the shared-watch identity's client sends:
 	// every review and every shared watch, for every user. Bursts are twice as many.
 	// Zero means DefaultSharedQPS.
@@ -63,12 +56,6 @@ type SharedConfig struct {
 }
 
 const (
-	// DefaultRecheckInterval is the RecheckInterval when none is configured.
-	DefaultRecheckInterval = 30 * time.Second
-	// DefaultDecisionTTL is the DecisionTTL when none is configured.
-	DefaultDecisionTTL = 10 * time.Second
-	// CheckTimeout bounds one access decision: the list and the watch review.
-	CheckTimeout = 10 * time.Second
 	// subjectTimeout bounds the SelfSubjectReview that finds who a user is.
 	subjectTimeout = 10 * time.Second
 	// DefaultSharedQPS is the QPS when none is configured. The shared-watch
@@ -161,7 +148,6 @@ type shared struct {
 	// without an entry is shared in every namespace.
 	confined  map[gateway.GroupResource][]string
 	authorize gateway.Authorizer
-	interval  time.Duration
 }
 
 func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
@@ -188,19 +174,17 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 		resources = append(resources, gr)
 		confined[gr] = slices.Clone(nr.Namespaces)
 	}
-	interval, ttl := cfg.RecheckInterval, cfg.DecisionTTL
-	if interval == 0 {
-		interval = DefaultRecheckInterval
-	}
-	if ttl == 0 {
-		ttl = DefaultDecisionTTL
+	// The shared identity sees more than its readers may, so what they may read must be
+	// asked again: without rechecks a shared stream would outlive its user's access.
+	if s.recheck.Interval() == 0 {
+		return nil, errors.New("shared watches need a recheck interval")
 	}
 	qps := cfg.QPS
 	if qps == 0 {
 		qps = DefaultSharedQPS
 	}
-	if interval < 0 || ttl < 0 || qps < 0 {
-		return nil, fmt.Errorf("the recheck interval and the decision lifetime must be positive, got %v and %v", interval, ttl)
+	if qps < 0 {
+		return nil, fmt.Errorf("the shared-watch request rate must be positive, got %v", qps)
 	}
 	// Checked now, so a missing or empty token stops krm-foyer at startup rather than
 	// refusing every shared stream later. client-go reads the file again as it changes.
@@ -247,10 +231,9 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 		resources: resources,
 		confined:  confined,
 		authorize: &decisions{
-			check: kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
-			ttl:   ttl, now: time.Now, metrics: m, entries: map[string]*decision{},
+			check:   kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
+			answers: recheck.NewAnswers(s.recheck.DecisionTTL(), nil, isDenial, metrics.IdentityShared, m),
 		},
-		interval: interval,
 	}, nil
 }
 
@@ -390,27 +373,13 @@ func retryable(err error) bool {
 
 // decisions reuses access decisions. A user's streams of one scope (a page opened
 // in several tabs, nine streams of the rehearsal's) and their rechecks would each
-// send two SubjectAccessReviews; with this, one pair answers all of them for ttl.
-// Two checks of the same question at once wait for one answer, whatever it is.
+// send two SubjectAccessReviews; with this, one pair answers all of them for a while.
 //
 // A decision is kept for exactly the question asked: the whole subject (user, UID,
-// groups and extras, as the API server resolved them) and the whole scope. Only an
-// answer is kept, allowed or denied; an error is not, and the next check asks again.
+// groups and extras, as the API server resolved them) and the whole scope.
 type decisions struct {
 	check   gateway.Authorizer
-	ttl     time.Duration
-	now     func() time.Time
-	metrics *metrics.Metrics
-
-	mu      sync.Mutex
-	entries map[string]*decision
-	swept   time.Time
-}
-
-type decision struct {
-	done chan struct{} // closed once err is set
-	err  error
-	at   time.Time
+	answers *recheck.Answers
 }
 
 func (d *decisions) Authorize(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
@@ -423,73 +392,22 @@ func (d *decisions) Authorize(ctx context.Context, p gateway.Principal, scope ga
 	// group, version, resource, namespace and name of the scope, for list and then
 	// watch. One decision answers both verbs, as Authorize asks both. Selectors and
 	// subresource are not sent, so streams that differ only in their selector share
-	// a decision; TestTheReviewsAskAboutNoSelector fails if that changes. There is
-	// one target, so decisions need no keeping apart by API server.
-	key, err := json.Marshal(struct {
-		Subject                                   kube.Subject
-		Group, Version, Resource, Namespace, Name string
-	}{subject, scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
+	// a decision; TestTheReviewsAskAboutNoSelector fails if that changes. The target is
+	// the API server asked, and there is one: shared watches serve no other.
+	question, err := json.Marshal(struct {
+		Subject                                           kube.Subject
+		Target, Group, Version, Resource, Namespace, Name string
+	}{subject, scope.Target, scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
 	if err != nil {
 		return err
 	}
-
-	d.mu.Lock()
-	now := d.now()
-	if now.Sub(d.swept) > d.ttl {
-		for k, e := range d.entries {
-			if isDone(e) && now.Sub(e.at) >= d.ttl {
-				delete(d.entries, k)
-			}
-		}
-		d.swept = now
+	err = d.answers.Ask(ctx, string(question), recheck.Timeout, func(ctx context.Context) error {
+		return d.check.Authorize(ctx, p, scope)
+	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return couldNotCheck(err)
 	}
-	e, ok := d.entries[string(key)]
-	if ok && isDone(e) && now.Sub(e.at) >= d.ttl {
-		ok = false
-	}
-	if ok {
-		d.mu.Unlock()
-		select {
-		case <-e.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		// The answer the other check got. An error is passed on too, but not kept:
-		// the next check asks again.
-		if e.err == nil || isDenial(e.err) {
-			d.metrics.AccessCheck(metrics.SourceCache, result(e.err), 0)
-		}
-		return e.err
-	}
-	e = &decision{done: make(chan struct{})}
-	d.entries[string(key)] = e
-	d.mu.Unlock()
-
-	// Not the caller's context: others may be waiting for this answer, and the
-	// caller leaving must not fail them. CheckTimeout bounds it instead.
-	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CheckTimeout)
-	defer cancel()
-	start := time.Now()
-	err = d.check.Authorize(checkCtx, p, scope)
-	d.metrics.AccessCheck(metrics.SourceAPIServer, result(err), time.Since(start).Seconds())
-
-	d.mu.Lock()
-	e.err, e.at = err, d.now()
-	if err != nil && !isDenial(err) && d.entries[string(key)] == e {
-		delete(d.entries, string(key))
-	}
-	close(e.done)
-	d.mu.Unlock()
 	return err
-}
-
-func isDone(e *decision) bool {
-	select {
-	case <-e.done:
-		return true
-	default:
-		return false
-	}
 }
 
 // isDenial reports whether err is the API server saying no, rather than failing to
@@ -497,17 +415,6 @@ func isDone(e *decision) bool {
 func isDenial(err error) bool {
 	var se *gateway.StreamError
 	return errors.As(err, &se) && se.Code == gateway.CodeForbidden
-}
-
-func result(err error) string {
-	switch {
-	case err == nil:
-		return metrics.ResultAllowed
-	case isDenial(err):
-		return metrics.ResultDenied
-	default:
-		return metrics.ResultError
-	}
 }
 
 // sharedUpstream is the shared-watch identity's backend. Each user was authorized

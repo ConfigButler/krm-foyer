@@ -45,6 +45,19 @@ login:
 `bounds.sessionIdleTimeout` is gone; the schema refuses it. Everyone signs in again once,
 after the first upgrade: the in-memory sessions of 0.1 end with its pod.
 
+**Upgrading from 0.5:** what is open is now [checked again](../../docs/bounds.md#the-recheck)
+every 30 seconds, and ends when its user may no longer read it. The settings are `recheck`,
+for every open answer. `sharedWatches.tuning.recheckInterval` and `.decisionTTL` moved there,
+and the schema refuses them in the old place:
+
+```yaml
+recheck: {interval: 30s, decisionTTL: 10s}   # the defaults
+```
+
+`krm_foyer_access_checks_total` and `krm_foyer_access_check_duration_seconds` have a new
+label, `identity`: what they counted before is now `identity="shared"`, so add that to alerts
+on them.
+
 The API server must accept ID tokens from that issuer for that client, and an ingress or
 gateway must route `/auth`, `/k8s`, `/stream` and `/_foyer` on the application's origin
 to the Service ([ingress](../../docs/ingress.md)).

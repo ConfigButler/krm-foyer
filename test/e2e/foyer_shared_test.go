@@ -21,8 +21,8 @@ const (
 	userWatches         = `krm_foyer_upstream_watches_open{identity="user"}`
 	sharedWatches       = `krm_foyer_upstream_watches_open{identity="shared"}`
 	sharedSubscriptions = "krm_foyer_shared_subscriptions_open"
-	checksAsked         = `krm_foyer_access_checks_total{result="allowed",source="api_server"}`
-	checksReused        = `krm_foyer_access_checks_total{result="allowed",source="cache"}`
+	checksAsked         = `krm_foyer_access_checks_total{identity="shared",result="allowed",source="api_server"}`
+	checksReused        = `krm_foyer_access_checks_total{identity="shared",result="allowed",source="cache"}`
 	subjectsResolved    = `krm_foyer_subject_reviews_total{result="resolved"}`
 )
 

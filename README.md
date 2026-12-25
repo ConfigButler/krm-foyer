@@ -52,7 +52,8 @@ change in one appear in the other, and a conflict when both edit the same note.
   requests and per-user watches use the user's own OIDC token; RBAC and admission answer them.
   No impersonation, and no fallback to krm-foyer's service account. A
   [shared watch](docs/watches.md), where configured, is opened once with an identity of
-  its own, and the API server is asked about every user who reads it.
+  its own, and the API server is asked about every user who reads it. What stays open is
+  [checked again](docs/bounds.md#the-recheck), so lost access ends it within a minute.
 - **Frontend code never receives a token.** The browser holds the session sealed
   (AES-GCM) in a Secure, HttpOnly cookie that only krm-foyer's keys open. The cookie is
   itself a bearer credential until it expires, logout or not, and is guarded like one.

@@ -5,23 +5,21 @@
 package proxy
 
 import (
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	"github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
@@ -35,6 +33,9 @@ type Config struct {
 	// Gate lets requests through: the user's credential, and the bounds every
 	// request and response is held to. The proxy logs and counts where it does.
 	Gate *gate.Gate
+	// Recheck asks the API server again about the user of every open response that
+	// holds objects. Nil, or one whose interval is zero, asks nothing.
+	Recheck *recheck.Checker
 	// MaxResponseBytes is the most decoded bytes a response may have. Zero means
 	// DefaultMaxResponseBytes.
 	MaxResponseBytes int64
@@ -52,6 +53,7 @@ type Proxy struct {
 	errorLog  *log.Logger
 	metrics   *metrics.Metrics
 	maxBytes  int64
+	recheck   *recheck.Checker
 }
 
 // New returns a proxy to cfg.Server.
@@ -73,23 +75,15 @@ func New(cfg Config) (*Proxy, error) {
 	cfg.Gate.Metrics().BoundLimit(metrics.BoundResponseBytes, float64(maxBytes))
 	return &Proxy{
 		server: server,
-		transport: &http.Transport{
-			// Pinned: never HTTP_PROXY or friends from the environment.
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSClientConfig:     &tls.Config{RootCAs: cfg.RootCAs, MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout: 10 * time.Second,
-			ForceAttemptHTTP2:   true,
-			MaxIdleConnsPerHost: 100,
-			IdleConnTimeout:     90 * time.Second,
-			// Compression stays on: with the browser's Accept-Encoding dropped, the
-			// transport asks for gzip and decodes it, so the browser gets plain bytes.
-		},
-		gate:     cfg.Gate,
-		logger:   cfg.Gate.Logger(),
-		errorLog: slog.NewLogLogger(cfg.Gate.Logger().Handler(), slog.LevelWarn),
-		metrics:  cfg.Gate.Metrics(),
-		maxBytes: maxBytes,
+		// Compression is on in it: with the browser's Accept-Encoding dropped, the
+		// transport asks for gzip and decodes it, so the browser gets plain bytes.
+		transport: upstream.Transport(cfg.RootCAs),
+		recheck:   cfg.Recheck,
+		gate:      cfg.Gate,
+		logger:    cfg.Gate.Logger(),
+		errorLog:  slog.NewLogLogger(cfg.Gate.Logger().Handler(), slog.LevelWarn),
+		metrics:   cfg.Gate.Metrics(),
+		maxBytes:  maxBytes,
 	}, nil
 }
 
@@ -135,7 +129,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a := p.gate.Admit(w, r)
+	a := p.gate.AdmitRechecked(w, r, p.again(r.Method, path, r.URL.RawQuery))
 	if a == nil {
 		return
 	}

@@ -4,14 +4,13 @@ A page stays open for hours. In that time a person can lose access to a namespac
 a team at the issuer, or simply outlive their token. This document designs what krm-foyer
 does about each while the page is open.
 
-**Status (2026-12-24): design, nothing here is built.** The [service design](design.md) and
-[watches](watches.md) say what holds today. Part 1, with [several clusters](clusters.md), is
-[the next step](roadmap.md#the-next-step) of krm-foyer. **Part 2, refresh, waits:** it is
-designed here so that it can be picked up later, and part 1 does not need it.
+**Status (2026-12-24): part 1 is built.** How it behaves, and what it costs, is in
+[bounds](bounds.md#the-recheck); this document keeps why. **Part 2, refresh, waits and is not
+built:** it is designed here so that it can be picked up later, and part 1 does not need it.
 
 ## What changes
 
-| Someone… | An open answer ends today | With this design |
+| Someone… | An open answer ended before | With this design |
 | --- | --- | --- |
 | loses access in the cluster (RBAC) | Shared stream: within 60 seconds. Per-user stream, native watch or followed log: after up to 30 minutes | **All of them: within 60 seconds** |
 | is disabled, or loses a group, at the issuer | When the session ends: 8 hours, or the token's expiry | **Within one token lifetime**, with refresh on, plus what the issuer itself takes |
@@ -26,7 +25,7 @@ token shows changes at the issuer.
 
 ## Part 1: every open answer is checked again
 
-Kubernetes checks a watch when it starts and never again. So krm-foyer asks again: while an
+**Built (2026-12-24).** Kubernetes checks a watch when it starts and never again. So krm-foyer asks again: while an
 answer is open, every 30 seconds, **may this user still read this?** It asks the API server,
 with a SelfSubjectAccessReview sent with the user's own token. A no ends the answer.
 
@@ -70,9 +69,8 @@ way around the check, and there is nothing left to refuse.
 
 ### Settings
 
-One pair for every open answer, shared streams included. The current
-`-shared-watch-recheck-interval` and `-shared-watch-decision-ttl` go away, which is a
-breaking change.
+One pair for every open answer, shared streams included. It replaced
+`-shared-watch-recheck-interval` and `-shared-watch-decision-ttl`, which was a breaking change.
 
 | Flag | Chart value | Default |
 | --- | --- | --- |
@@ -83,18 +81,23 @@ The bound is the interval, plus the reuse of an answer, plus a check of at most 
 plus for a stream one write of at most 10 seconds: 60 seconds in all, as for
 [shared streams](watches.md#revocation) today.
 
-It is on by default. `-recheck-interval=0` turns it off, except with shared watches. The user
+It is on by default. `-recheck-interval=0` turns it off. With shared watches krm-foyer refuses
+to start with it, because nothing else would check their users, and a setting that was quietly
+ignored for some streams would be worse than an error. The user
 must be allowed to create SelfSubjectAccessReviews, which Kubernetes grants every signed-in
 user through `system:basic-user`. In a cluster that withdrew that grant, open answers would
 end at their first check, so krm-foyer logs that cause by name.
 
 ### Load
 
-An answer is reused for exactly the same question: cluster, token and what is asked about. Ten
-tabs on one list cost one review per interval. As an estimate, 200 users with one scope each
-cost about 7 reviews a second, and nine scopes each about 60. They are sent as the users, so
-the API server's Priority and Fairness counts them per user. The
-[rehearsal](bounds.md#measured-the-rehearsal) measures this before it becomes the default.
+An answer is reused for exactly the same question: cluster, token and what is asked about,
+selectors included, since an authorizer may decide by them. Ten tabs on one list cost one
+review per interval. They are sent as the users, so the API server's Priority and Fairness
+counts them per user.
+
+The estimate was about 7 reviews a second for 200 users with one scope each, and about 60 with
+nine. The rehearsal [measured](bounds.md#measured-what-rechecking-costs) 6.5 and 58, at 1 to 3
+ms each and about 0.05 of an API server core at most, so the defaults stayed.
 
 ## Part 2: refresh
 

@@ -35,6 +35,9 @@ we treat the following as security bugs:
   watch to a user the API server did not allow `list` and `watch` on that scope, a
   decision reused for a different subject or scope, or the shared-watch identity used
   for anything but shared watches and their reviews.
+- **An open answer outliving lost access** beyond the [recheck](docs/bounds.md#the-recheck)'s
+  bound: a stream, native watch or followed log that goes on after the API server stopped
+  allowing it, or because it gave no answer; or a recheck answered from another user's.
 - **Session and login flaws.** Session fixation, a missing CSRF check on a mutation or
   logout, an open redirect through the login return path, or a callback accepted without
   state, nonce or PKCE validation.

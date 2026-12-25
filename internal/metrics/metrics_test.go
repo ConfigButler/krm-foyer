@@ -48,10 +48,11 @@ func TestNamesAsScraped(t *testing.T) {
 	m.SharedSubscriptionOpened()
 	m.SharedSubscriptionClosed()
 	m.SharedOverflow()
-	m.AccessCheck(SourceAPIServer, ResultAllowed, 0.02)
-	m.AccessCheck(SourceCache, ResultAllowed, 0)
-	m.AccessCheck(SourceCache, ResultAllowed, 0)
-	m.AccessCheck(SourceAPIServer, ResultDenied, 0.03)
+	m.AccessCheck(IdentityUser, SourceAPIServer, ResultAllowed, 0.02)
+	m.AccessCheck(IdentityUser, SourceCache, ResultAllowed, 0)
+	m.AccessCheck(IdentityUser, SourceCache, ResultAllowed, 0)
+	m.AccessCheck(IdentityUser, SourceAPIServer, ResultDenied, 0.03)
+	m.AccessCheck(IdentityShared, SourceAPIServer, ResultAllowed, 0.02)
 	m.SubjectReview(SubjectResolved)
 	m.BoundLimit(BoundResponseDuration, 1800)
 	m.BoundUsage(BoundResponseDuration, 0.2)
@@ -64,6 +65,8 @@ func TestNamesAsScraped(t *testing.T) {
 		`krm_foyer_interruptions_total{reason="BadRequest"} 1`,
 		`krm_foyer_responses_cut_short_total{cause="session_ended"} 1`,
 		`krm_foyer_responses_cut_short_total{cause="response_duration"} 0`,
+		`krm_foyer_responses_cut_short_total{cause="access_ended"} 0`,
+		`krm_foyer_responses_cut_short_total{cause="access_unknown"} 0`,
 		"# TYPE krm_foyer_bound_limit gauge",
 		`krm_foyer_bound_limit{bound="response_duration"} 1800`,
 		"# TYPE krm_foyer_bound_usage_ratio histogram",
@@ -81,13 +84,15 @@ func TestNamesAsScraped(t *testing.T) {
 		"# TYPE krm_foyer_shared_overflows_total counter",
 		"krm_foyer_shared_overflows_total 1",
 		"# TYPE krm_foyer_access_checks_total counter",
-		`krm_foyer_access_checks_total{result="allowed",source="api_server"} 1`,
-		`krm_foyer_access_checks_total{result="allowed",source="cache"} 2`,
-		`krm_foyer_access_checks_total{result="denied",source="api_server"} 1`,
-		`krm_foyer_access_checks_total{result="error",source="api_server"} 0`,
+		`krm_foyer_access_checks_total{identity="user",result="allowed",source="api_server"} 1`,
+		`krm_foyer_access_checks_total{identity="user",result="allowed",source="cache"} 2`,
+		`krm_foyer_access_checks_total{identity="user",result="denied",source="api_server"} 1`,
+		`krm_foyer_access_checks_total{identity="user",result="error",source="api_server"} 0`,
+		`krm_foyer_access_checks_total{identity="shared",result="allowed",source="api_server"} 1`,
+		`krm_foyer_access_checks_total{identity="shared",result="denied",source="cache"} 0`,
 		"# TYPE krm_foyer_access_check_duration_seconds histogram",
-		`krm_foyer_access_check_duration_seconds_bucket{le="0.025"} 1`,
-		"krm_foyer_access_check_duration_seconds_count 2",
+		`krm_foyer_access_check_duration_seconds_bucket{identity="user",le="0.025"} 1`,
+		`krm_foyer_access_check_duration_seconds_count{identity="user"} 2`,
 		"# TYPE krm_foyer_subject_reviews_total counter",
 		`krm_foyer_subject_reviews_total{result="resolved"} 1`,
 		`krm_foyer_subject_reviews_total{result="refused"} 0`,
@@ -117,6 +122,6 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.SharedSubscriptionOpened()
 	m.SharedSubscriptionClosed()
 	m.SharedOverflow()
-	m.AccessCheck(SourceAPIServer, ResultAllowed, 1)
+	m.AccessCheck(IdentityUser, SourceAPIServer, ResultAllowed, 1)
 	m.SubjectReview(SubjectResolved)
 }

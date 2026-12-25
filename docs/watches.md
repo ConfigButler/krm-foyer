@@ -14,8 +14,8 @@ for the same krm-stream browser primitives is [requested, not yet shipped](inves
 | How the page opens it | `/stream/v1`, krm-stream's client | `/stream/v1`, krm-stream's client: the page cannot tell the two apart | `GET /k8s/...?watch=1`, read with `fetch` |
 | Who opens the watch at the API server | The user, with their own token | krm-foyer's shared-watch identity, once per scope | The user, with their own token |
 | Watches at the API server for N streams of one scope | N | 1 | N |
-| Who decides what the user sees | The API server, on the user's own request | The API server, by a SubjectAccessReview about the user, at opening and every recheck | The API server, on the user's own request |
-| When RBAC changes | The open watch carries on until it ends (Kubernetes does not end watches on RBAC changes) | The stream ends at the next recheck: within a minute at the defaults ([bound](#revocation)) | As per-user stream |
+| Who decides what the user sees | The API server, on the user's own request, and by a SelfSubjectAccessReview at every recheck | The API server, by a SubjectAccessReview about the user, at opening and every recheck | As per-user stream |
+| When RBAC changes | The stream ends at the next recheck, with `FORBIDDEN`: within a minute at the defaults ([bound](#revocation)) | The same | The response is cut short at the next recheck, and a retry gets Kubernetes' 403: within a minute at the defaults |
 | What the page gets | Snapshot, changes, resync after a gap, reconnect with backoff, drafts kept | The same | Raw watch events; the page reconnects and resumes itself |
 | In the audit log, the watch is by | The user | The shared-watch identity; the reviews name the user | The user |
 | Configuration | None | A list of resources and an identity | None |
@@ -47,9 +47,6 @@ implement recovery; until that exists, the browser helper offers none. See
   watch it.** Usually a ClusterRole on that one resource. That identity reads more than
   any one user, so keep it narrow, and never share Secrets or anything you would not
   give that identity cluster-wide.
-- **A revocation bound of tens of seconds is acceptable.** A shared stream learns of an
-  RBAC change at its next recheck. (A per-user stream does not learn of one at all until
-  its watch ends, so this is rarely worse; but it is a number you choose.)
 - **The audit log naming the reviewed user, rather than the watcher, is enough.** The
   watch is the shared identity's; the SubjectAccessReviews record who was asked about.
 
@@ -193,11 +190,11 @@ account is cluster-admin bait that must never be used.
    short of an allow is a refusal.
 4. Only then is the stream served, from the scope's shared watch, which the first
    stream opened and the last stream out closes.
-5. The question is asked again every `-shared-watch-recheck-interval` (30 seconds) and
+5. The question is asked again every `-recheck-interval` (30 seconds) and
    at every new snapshot. A no ends that user's stream with `FORBIDDEN`, and nobody
    else's.
 
-A decision is reused for `-shared-watch-decision-ttl` (10 seconds) by the same user's
+A decision is reused for `-recheck-decision-ttl` (10 seconds) by the same user's
 other streams of the same scope and by their rechecks: exactly the question the
 reviews ask (the whole subject; the scope's group, version, resource, namespace and
 name), nothing broader. The label selector is not part of that question, since RBAC
@@ -206,17 +203,20 @@ never reused.
 
 ### Revocation
 
-A grant taken away ends a shared stream within:
+A grant taken away ends a stream, shared or per-user, within:
 
 | | Default | Flag |
 | --- | --- | --- |
-| The recheck interval | 30 seconds | `-shared-watch-recheck-interval` |
-| plus the decision's lifetime | 10 seconds | `-shared-watch-decision-ttl` |
+| The recheck interval | 30 seconds | `-recheck-interval` |
+| plus the decision's lifetime | 10 seconds | `-recheck-decision-ttl` |
 | plus one check | at most 10 seconds | |
 | plus one write to the browser in progress | at most 10 seconds | `-stream-write-timeout` |
 | **In all** | **60 seconds** | |
 
-The last line is there because krm-stream delivers events and rechecks one at a time:
+The same two settings hold every open answer, native watches and followed logs included; how
+the others are asked about is in [the recheck](bounds.md#the-recheck).
+
+The write is there because krm-stream delivers events and rechecks one at a time:
 a recheck waits for the write in progress. Without a bound on writes, a browser that
 stopped reading would hold its stream open, unchecked, until the 30-minute response
 duration. With it, the write fails and the stream ends. Since 0.7.0 krm-stream refuses
@@ -225,9 +225,10 @@ timed rechecks without a write timeout, and its
 breaks down the same parts.
 
 Logout and session expiry are not affected: they end every stream within the
-session-check interval, as before. These access reviews use the subject captured by
-the SelfSubjectReview when the stream opened. They do not refresh the OIDC token or
-learn new issuer group membership; the RBAC bound is not an issuer-disablement bound.
+session-check interval, as before. A shared stream's reviews use the subject captured by
+the SelfSubjectReview when the stream opened, and the others use the token the answer was
+opened with. Neither refreshes the OIDC token or
+learns new issuer group membership; the RBAC bound is not an issuer-disablement bound.
 
 ### What the browser gets when something fails
 
@@ -241,7 +242,8 @@ learn new issuer group membership; the RBAC bound is not an issuer-disablement b
 
 ### Load on the API server
 
-Per stream opened: one SelfSubjectReview. Then two SubjectAccessReviews per decision,
+This is the load of shared streams. For the others see
+[what rechecking costs](bounds.md#measured-what-rechecking-costs). Per stream opened: one SelfSubjectReview. Then two SubjectAccessReviews per decision,
 and decisions are made per **user and scope**, not per stream. While a user has
 streams of a scope open, the API server is asked about that pair roughly:
 
@@ -264,7 +266,7 @@ question.
 What a review costs depends on the cluster's authorizers. With RBAC alone, it is an
 in-memory evaluation, with no storage. With a webhook authorizer in the chain, it can be
 a blocking HTTP call to that webhook, so the load lands there too, at the webhook's
-latency; measure it with `krm_foyer_access_check_duration_seconds`. The shared-watch
+latency; measure it with `krm_foyer_access_check_duration_seconds{identity="shared"}`. The shared-watch
 identity's client sends at most `-shared-watch-qps` (100) requests a second, bursts
 twice that (at least one request). Reviews, watch openings, fallback lists and retries
 share one transport budget; SelfSubjectReviews use each user's separate client. The
@@ -275,7 +277,7 @@ never as streams served without a check.
 How the two flags trade revocation time against load, as planning estimates for 200
 users each on one scope (nine scopes each: multiply the load by nine):
 
-| `-shared-watch-recheck-interval` / `-decision-ttl` | Revocation, at most | Reviews a second, together … scattered |
+| `-recheck-interval` / `-recheck-decision-ttl` | Revocation, at most | Reviews a second, together … scattered |
 | --- | --- | --- |
 | 30s / 10s (default) | 60 s | about 13 … up to 40 |
 | 30s / 30s | 80 s | about 13 or fewer |
@@ -285,7 +287,8 @@ users each on one scope (nine scopes each: multiply the load by nine):
 A lifetime as long as the interval caps the scattered case at the together figure, for
 20 seconds more revocation time at the default interval. The defaults favour
 revocation; relax them where the load matters more, and measure the result with
-`krm_foyer_access_checks_total{source="api_server"}` rather than relying on the table.
+`krm_foyer_access_checks_total{identity="shared", source="api_server"}` rather than relying
+on the table. The settings are the same ones that hold every other open answer.
 
 #### Why not check only when something changes?
 
@@ -322,8 +325,8 @@ one watch per replica.
 | `krm_foyer_upstream_watches_open{identity="user"}` | Watches opened with a user's own token, one per per-user stream |
 | `krm_foyer_shared_subscriptions_open` | Streams reading from a shared watch. Divided by the shared watches, the reuse |
 | `krm_foyer_shared_overflows_total` | Streams that fell so far behind that they got a fresh snapshot from the cache instead |
-| `krm_foyer_access_checks_total{source, result}` | Access decisions: from the API server or reused, allowed, denied or failed |
-| `krm_foyer_access_check_duration_seconds` | How long a decision that asked the API server took. Near 10 seconds, rechecks start failing |
+| `krm_foyer_access_checks_total{identity, source, result}` | Access decisions, `shared` streams' or a `user`'s own: from the API server or reused, allowed, denied or failed |
+| `krm_foyer_access_check_duration_seconds{identity}` | How long a decision that asked the API server took. Near 10 seconds, rechecks start failing |
 | `krm_foyer_subject_reviews_total{result}` | SelfSubjectReviews: resolved, refused, or failed |
 
 How many streams one shared watch serves, as PromQL:
@@ -333,7 +336,7 @@ krm_foyer_shared_subscriptions_open / ignoring(identity) krm_foyer_upstream_watc
 ```
 
 Worth an alert: `krm_foyer_access_checks_total{result="error"}` rising (reviews failing:
-streams are refused, which is safe, but users notice), and the check duration's p99
+answers end or are refused, which is safe, but users notice), and the check duration's p99
 approaching 10 seconds.
 
 ### What sharing does not change
@@ -371,8 +374,8 @@ in an application's own deployment, that can well be on by default.
 
 ## Native watches through `/k8s`
 
-They work, they are bounded like any request, and they end with their session
-([bounds](bounds.md#native-watches)). krm-foyer does not tell them apart from other
+They work, they are bounded like any request, and they end with their session or their
+user's access ([bounds](bounds.md#native-watches)). krm-foyer does not tell them apart from other
 requests and measures nothing about them separately. The requested native connector
 would add a browser-library option without a new foyer route or watch protocol.
 Compare both paths under the same workload before changing the browser recommendation;

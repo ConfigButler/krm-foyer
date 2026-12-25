@@ -220,8 +220,8 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 			g.SessionRequestRate != 1 || g.SessionRequestBurst != 10 || cfg.login.kubernetes.MaxResponseBytes != 131072 {
 			t.Fatalf("gate %+v, sessions %+v", g, s)
 		}
-		if cfg.login.shared.RecheckInterval != 2*time.Second || cfg.login.shared.DecisionTTL != time.Second {
-			t.Fatalf("shared %+v", cfg.login.shared)
+		if cfg.login.recheck.Interval != 2*time.Second || cfg.login.recheck.DecisionTTL != time.Second || cfg.login.shared == nil {
+			t.Fatalf("recheck %+v, shared %+v", cfg.login.recheck, cfg.login.shared)
 		}
 	})
 	t.Run("e2e fixture with the API server at a path", func(t *testing.T) {
@@ -263,7 +263,8 @@ bounds:
   maxResponseBytes: 67108864
 sharedWatches:
   resources: [notes.hello.krm-foyer.example, configmaps]
-  tuning: {recheckInterval: 1m, decisionTTL: 20s, qps: 2500000}
+  tuning: {qps: 2500000}
+recheck: {interval: 1m, decisionTTL: 20s}
 login:
   authorizationParameters:
     connector_id: {default: audience, allowFromRequest: true, allowedValues: [audience, operator]}
@@ -286,9 +287,9 @@ login:
 			l.kubernetes.MaxResponseBytes != 67108864 {
 			t.Fatalf("gate %+v, sessions %+v, bytes %d", l.gate, l.sessions, l.kubernetes.MaxResponseBytes)
 		}
-		if s := l.shared; len(s.Resources) != 2 || s.RecheckInterval != time.Minute || s.DecisionTTL != 20*time.Second ||
-			s.QPS != 2500000 {
-			t.Fatalf("shared %+v", s)
+		if s := l.shared; len(s.Resources) != 2 || s.QPS != 2500000 ||
+			l.recheck.Interval != time.Minute || l.recheck.DecisionTTL != 20*time.Second {
+			t.Fatalf("shared %+v, recheck %+v", s, l.recheck)
 		}
 		p := l.auth.Login.AuthorizationParameters
 		if c := p["connector_id"]; c.Default != "audience" || !c.AllowFromRequest || !slices.Equal(c.AllowedValues, []string{"audience", "operator"}) ||
@@ -297,6 +298,17 @@ login:
 			t.Fatalf("login %+v", l.auth.Login)
 		}
 	})
+}
+
+// Rechecks can be turned off with the chart too.
+func TestChartTurnsRechecksOff(t *testing.T) {
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte("recheck: {interval: 0s}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseRendered(t, render(t, []string{values})).login.recheck.Interval; got != 0 {
+		t.Fatalf("interval %v", got)
+	}
 }
 
 // The schema is the chart's contract: a misspelt key, a missing value or a malformed
@@ -326,6 +338,9 @@ func TestChartRefusesValues(t *testing.T) {
 		"a namespace that is no label":    {[]string{"sharedWatches.namespacedResources.Voter={configmaps}"}, "invalid propertyName 'Voter'"},
 		"a namespace with no resource":    {[]string{"sharedWatches.namespacedResources.voter=null"}, "/sharedWatches/namespacedResources/voter"},
 		"a namespaced subresource":        {[]string{"sharedWatches.namespacedResources.voter={pods/log}"}, "/sharedWatches/namespacedResources/voter/0"},
+		"the shared recheck of 0.5":       {[]string{"sharedWatches.tuning.recheckInterval=30s"}, "recheckInterval"},
+		"the shared lifetime of 0.5":      {[]string{"sharedWatches.tuning.decisionTTL=10s"}, "decisionTTL"},
+		"a recheck without a unit":        {[]string{"recheck.interval=30"}, "/recheck/interval"},
 		"two replicas":                    {[]string{"replicaCount=2"}, "replicaCount"},
 		"plain HTTP open to anyone":       {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
 		"an account named by no one":      {[]string{"serviceAccount.create=false"}, "/serviceAccount"},

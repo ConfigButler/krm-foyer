@@ -164,6 +164,15 @@
       }
     },
 
+    "recheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interval": { "$ref": "#/$defs/duration" },
+        "decisionTTL": { "$ref": "#/$defs/duration" }
+      }
+    },
+
     "sharedWatches": {
       "type": "object",
       "additionalProperties": false,
@@ -206,8 +215,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "recheckInterval": { "$ref": "#/$defs/duration" },
-            "decisionTTL": { "$ref": "#/$defs/duration" },
             "qps": { "$ref": "#/$defs/positiveNumber" }
           }
         }

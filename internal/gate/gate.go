@@ -1,7 +1,7 @@
 // Package gate is what every request to the API half passes before it may reach the
 // API server, and what watches its response while it is open: the user's credential,
 // the request rate and concurrency bounds, and the guard that cuts a response short
-// when its session ends or its duration is up. /k8s and /stream share one gate, so a
+// when its session ends, its duration is up, or its user may no longer read it. /k8s and /stream share one gate, so a
 // session's request rate is one budget for both. See docs/bounds.md.
 package gate
 
@@ -277,17 +277,34 @@ type Admission struct {
 // the response to it is guarded, and cut short when its session ends or its
 // duration is up.
 func (g *Gate) Admit(w http.ResponseWriter, r *http.Request) *Admission {
-	return g.admit(w, r, g.requests)
+	return g.admit(w, r, g.requests, nil)
+}
+
+// Recheck is a question asked again and again while a response is open: may its user
+// still read what it holds?
+type Recheck struct {
+	// Every is how long after the response was let through it is asked first, and then
+	// how often. Before that, the API server has just decided the request itself.
+	Every time.Duration
+	// Ask returns why the response must be cut short, or "" when it may go on. It must
+	// return once ctx has ended. It never holds up the session check.
+	Ask func(ctx context.Context, cred Credential) Cause
+}
+
+// AdmitRechecked lets r through as Admit does, and asks again about its response while
+// it is open. A nil again asks nothing.
+func (g *Gate) AdmitRechecked(w http.ResponseWriter, r *http.Request, again *Recheck) *Admission {
+	return g.admit(w, r, g.requests, again)
 }
 
 // AdmitStream lets r through as a stream, as Admit does, but counts it against the
 // stream limits instead of the request limits. The request rate is one budget for
 // both.
 func (g *Gate) AdmitStream(w http.ResponseWriter, r *http.Request) *Admission {
-	return g.admit(w, r, g.streams)
+	return g.admit(w, r, g.streams, nil)
 }
 
-func (g *Gate) admit(w http.ResponseWriter, r *http.Request, slots *concurrency) *Admission {
+func (g *Gate) admit(w http.ResponseWriter, r *http.Request, slots *concurrency, again *Recheck) *Admission {
 	cred, refused := g.credentials.Token(r)
 	if refused == nil && cred.Token == "" {
 		// An empty token would make the request anonymous. Never send one.
@@ -311,7 +328,7 @@ func (g *Gate) admit(w http.ResponseWriter, r *http.Request, slots *concurrency)
 	// the gate cuts the response short, which cancels the request upstream too.
 	ctx, cut := context.WithCancelCause(r.Context())
 	a := &Admission{Credential: cred, Request: r.WithContext(ctx), gate: g, cut: cut}
-	stop := g.guard(w, a)
+	stop := g.guard(w, a, again)
 	a.close = func() {
 		stop()
 		release()
@@ -326,7 +343,7 @@ func (a *Admission) Close() { a.close() }
 // and with it whatever copies its answer, which aborts the browser's response.
 func (a *Admission) Cut(why Cause) {
 	path, _, _ := strings.Cut(a.Request.RequestURI, "?")
-	a.gate.logger.Info("response cut short", "cause", string(why), "method", a.Request.Method, "path", path)
+	a.gate.logger.Info("response cut short", "cause", string(why), "method", a.Request.Method, "path", path, "user", a.User)
 	a.gate.metrics.CutShort(string(why))
 	a.cut(why)
 }
@@ -342,6 +359,12 @@ const (
 	CauseSessionEnded     = Cause(metrics.CauseSessionEnded)
 	CauseResponseDuration = Cause(metrics.BoundResponseDuration)
 	CauseResponseBytes    = Cause(metrics.BoundResponseBytes)
+	// CauseAccessEnded is the API server saying that the user may no longer read what
+	// the response holds, or that it no longer takes their token.
+	CauseAccessEnded = Cause(metrics.CauseAccessEnded)
+	// CauseAccessUnknown is the API server giving no answer to that question, which is
+	// never taken for a yes.
+	CauseAccessUnknown = Cause(metrics.CauseAccessUnknown)
 )
 
 // CutShort reports whether the gate cut short the request ctx belongs to, rather
@@ -352,10 +375,10 @@ func CutShort(ctx context.Context) bool {
 }
 
 // guard watches the response to a while it is open, and cuts it short when its
-// session ends or its duration is up. A session check that does not answer within
+// session ends, its duration is up, or again says that its user may not read it. A session check that does not answer within
 // an interval counts as a session that has ended. The returned function stops the
 // guard; it returns once the guard has.
-func (g *Gate) guard(w http.ResponseWriter, a *Admission) (stop func()) {
+func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop func()) {
 	ctx := a.Request.Context()
 	start := time.Now()
 	exited := make(chan struct{})
@@ -365,8 +388,29 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission) (stop func()) {
 		defer tick.Stop()
 		deadline := time.NewTimer(g.maxDuration)
 		defer deadline.Stop()
+		var ask <-chan time.Time // nil, and so silent, with nothing to ask
+		if again != nil {
+			every := time.NewTicker(again.Every)
+			defer every.Stop()
+			ask = every.C
+		}
+		asking, answered := false, make(chan Cause, 1)
 		for {
 			select {
+			case <-ask:
+				// Beside the session check, which must not wait for the API server, and one at
+				// a time.
+				if !asking {
+					asking = true
+					go func() { answered <- again.Ask(ctx, a.Credential) }()
+				}
+				continue
+			case why := <-answered:
+				asking = false
+				if why == "" || ctx.Err() != nil {
+					continue
+				}
+				a.Cut(why)
 			case <-ctx.Done():
 				return
 			case <-deadline.C:

@@ -69,6 +69,9 @@ func quantile(ds []time.Duration, q float64) time.Duration {
 // the spec's report; docs/bounds.md records runs.
 const streamsEach = 9
 
+// recheckInterval is krm-foyer's default, which the fixture runs with.
+const recheckInterval = 30 * time.Second
+
 // rehearsal is what differs between the two runs.
 type rehearsal struct {
 	shared bool
@@ -109,6 +112,10 @@ var _ = Describe("The rehearsal", Label("foyer", "rehearsal"), func() {
 })
 
 func rehearse(ctx SpecContext, r rehearsal, name string) {
+	asked, reused, took := selfChecksAsked, selfChecksReused, `krm_foyer_access_check_duration_seconds_sum{identity="user"}`
+	if r.shared {
+		asked, reused, took = checksAsked, checksReused, `krm_foyer_access_check_duration_seconds_sum{identity="shared"}`
+	}
 	n := fx.rehearsalUsers
 	total := n * streamsEach
 	Expect(n).To(BeNumerically(">=", 200))
@@ -137,7 +144,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	By(fmt.Sprintf("opening %d streams for each, all at once, until every snapshot is complete", streamsEach))
 	baseGoroutines := fx.metric("go_goroutines")
 	signedInResident := fx.metric("process_resident_memory_bytes")
-	baseAsked, baseReused, baseSubjects := fx.metric(checksAsked), fx.metric(checksReused), fx.metric(subjectsResolved)
+	baseAsked, baseReused, baseSubjects := fx.metric(asked), fx.metric(reused), fx.metric(subjectsResolved)
 	streams := make([]*stream, total)
 	start = time.Now()
 	inParallel(total, total, func(i int) {
@@ -146,7 +153,12 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 		streams[i].until("synced")
 	})
 	openAll := time.Since(start)
-	askedOpening, reusedOpening := fx.metric(checksAsked)-baseAsked, fx.metric(checksReused)-baseReused
+	askedOpening, reusedOpening := fx.metric(asked)-baseAsked, fx.metric(reused)-baseReused
+
+	// Past an interval, the first streams are rightly asked about again.
+	if !r.shared && openAll < recheckInterval {
+		Expect(askedOpening+reusedOpening).To(BeZero(), "krm-foyer asked about streams the API server had just allowed")
+	}
 
 	goroutines := fx.metric("go_goroutines")
 	resident := fx.metric("process_resident_memory_bytes")
@@ -188,26 +200,31 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	first, p50, p99, slowest := quantile(arrived, 0), quantile(arrived, 0.5), quantile(arrived, 0.99), quantile(arrived, 1)
 	Expect(slowest).To(BeNumerically("<", 10*time.Second), "a change took that long to reach every stream")
 
-	// While shared streams stay open, each is authorized again every recheck
-	// interval (30 seconds): the steady load on the API server sharing costs.
-	var steady string
+	// While streams stay open, each is asked about again every recheck interval (30
+	// seconds): the steady load on the API server that ending lost access costs. A shared
+	// decision is two SubjectAccessReviews, and a user's own is one SelfSubjectAccessReview
+	// for someone who may list.
+	reviews := 1.0
 	if r.shared {
-		By("holding every stream open past a recheck interval, counting the API server's reviews")
-		asked, reused := fx.metric(checksAsked), fx.metric(checksReused)
-		hold := 31 * time.Second
-		select {
-		case <-time.After(hold):
-		case <-ctx.Done():
-			Fail("interrupted")
-		}
-		askedHold, reusedHold := fx.metric(checksAsked)-asked, fx.metric(checksReused)-reused
-		Expect(askedHold).To(BeNumerically(">", 0), "no stream was authorized again in a recheck interval")
-		Expect(fx.metric("krm_foyer_streams_open")).To(Equal(baseStreams+float64(total)), "a stream ended while held")
-		steady = fmt.Sprintf(`
-  access checks, opening:         %.0f asked the API server (2 SubjectAccessReviews each), %.0f reused
-  access checks, held %v:        %.0f asked (%.1f reviews a second), %.0f reused`,
-			askedOpening, reusedOpening, hold, askedHold, 2*askedHold/hold.Seconds(), reusedHold)
+		reviews = 2
 	}
+	By("holding every stream open past a recheck interval, counting the API server's reviews")
+	askedBefore, reusedBefore := fx.metric(asked), fx.metric(reused)
+	busyBefore, tookBefore := fx.metric("process_cpu_seconds_total"), fx.metric(took)
+	hold := recheckInterval + time.Second
+	select {
+	case <-time.After(hold):
+	case <-ctx.Done():
+		Fail("interrupted")
+	}
+	askedHold, reusedHold := fx.metric(asked)-askedBefore, fx.metric(reused)-reusedBefore
+	Expect(askedHold).To(BeNumerically(">", 0), "no stream was authorized again in a recheck interval")
+	Expect(fx.metric("krm_foyer_streams_open")).To(Equal(baseStreams+float64(total)), "a stream ended while held")
+	steady := fmt.Sprintf(`
+  access checks, opening:         %.0f asked the API server (%.0f reviews each), %.0f reused
+  access checks, held %v:        %.0f asked (%.1f reviews a second, %.1f ms a check), %.0f reused; krm-foyer used %.2f CPU`,
+		askedOpening, reviews, reusedOpening, hold, askedHold, reviews*askedHold/hold.Seconds(),
+		1000*(fx.metric(took)-tookBefore)/askedHold, reusedHold, (fx.metric("process_cpu_seconds_total")-busyBefore)/hold.Seconds())
 
 	By("measuring the session cookies: the user's token, sealed, is the whole session")
 	var cookieBytes []int

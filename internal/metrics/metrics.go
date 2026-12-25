@@ -30,7 +30,7 @@ type Metrics struct {
 	subscriptions prometheus.Gauge
 	overflows     prometheus.Counter
 	accessChecks  *prometheus.CounterVec
-	checkSeconds  prometheus.Histogram
+	checkSeconds  *prometheus.HistogramVec
 	subjects      *prometheus.CounterVec
 }
 
@@ -54,6 +54,10 @@ const (
 // short. A bound that cuts responses short is a cause under its own name.
 const (
 	CauseSessionEnded = "session_ended"
+	// CauseAccessEnded: the API server no longer lets the user read what it holds.
+	CauseAccessEnded = "access_ended"
+	// CauseAccessUnknown: the API server could not say whether they still may.
+	CauseAccessUnknown = "access_unknown"
 )
 
 // Whose identity an upstream watch is opened with, as the identity label of
@@ -67,8 +71,10 @@ const (
 	IdentityShared = "shared"
 )
 
-// Where an access decision for a shared watch came from, and what it was: the
-// source and result labels of krm_foyer_access_checks_total.
+// Where an access decision about an open answer came from, and what it was: the source
+// and result labels of krm_foyer_access_checks_total. Its identity label is whose identity
+// asked: the user's own (a SelfSubjectAccessReview), or the shared-watch identity's (the
+// SubjectAccessReviews about a shared stream's user).
 const (
 	SourceAPIServer = "api_server"
 	SourceCache     = "cache"
@@ -135,14 +141,14 @@ func New() *Metrics {
 		}),
 		accessChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_access_checks_total",
-			Help: "Decisions whether a user may list and watch a shared scope, by where they came from " +
-				"(the API server's SubjectAccessReviews, or a recent decision) and what they were.",
-		}, []string{"source", "result"}),
-		checkSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Help: "Decisions whether a user may still read what they have open, by whose identity asked (the user's own, or the " +
+				"shared-watch identity), where they came from (the API server, or a recent decision) and what they were.",
+		}, []string{"identity", "source", "result"}),
+		checkSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "krm_foyer_access_check_duration_seconds",
-			Help:    "How long an access decision took that asked the API server: its list and watch SubjectAccessReviews.",
+			Help:    "How long an access decision took that asked the API server, with one review or two, by whose identity asked.",
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
-		}),
+		}, []string{"identity"}),
 		subjects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_subject_reviews_total",
 			Help: "SelfSubjectReviews that resolved who a user is to Kubernetes before a shared stream, by result.",
@@ -167,18 +173,19 @@ func New() *Metrics {
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
-	for _, cause := range []string{CauseSessionEnded, BoundResponseDuration, BoundResponseBytes} {
+	for _, cause := range []string{CauseSessionEnded, CauseAccessEnded, CauseAccessUnknown, BoundResponseDuration, BoundResponseBytes} {
 		m.cutShort.WithLabelValues(cause)
 	}
 	for _, identity := range []string{IdentityUser, IdentityShared} {
 		m.upstream.WithLabelValues(identity)
-	}
-	for _, source := range []string{SourceAPIServer, SourceCache} {
-		for _, result := range []string{ResultAllowed, ResultDenied, ResultError} {
-			if source == SourceCache && result == ResultError {
-				continue // an error is never kept
+		m.checkSeconds.WithLabelValues(identity)
+		for _, source := range []string{SourceAPIServer, SourceCache} {
+			for _, result := range []string{ResultAllowed, ResultDenied, ResultError} {
+				if source == SourceCache && result == ResultError {
+					continue // an error is never kept
+				}
+				m.accessChecks.WithLabelValues(identity, source, result)
 			}
-			m.accessChecks.WithLabelValues(source, result)
 		}
 	}
 	for _, result := range []string{SubjectResolved, SubjectRefused, SubjectError} {
@@ -289,15 +296,15 @@ func (m *Metrics) SharedOverflow() {
 	m.overflows.Inc()
 }
 
-// AccessCheck counts one access decision for a shared scope, from source with
-// result. One that asked the API server took seconds.
-func (m *Metrics) AccessCheck(source, result string, seconds float64) {
+// AccessCheck counts one access decision about an open answer, asked with identity, from
+// source with result. One that asked the API server took seconds.
+func (m *Metrics) AccessCheck(identity, source, result string, seconds float64) {
 	if m == nil {
 		return
 	}
-	m.accessChecks.WithLabelValues(source, result).Inc()
+	m.accessChecks.WithLabelValues(identity, source, result).Inc()
 	if source == SourceAPIServer {
-		m.checkSeconds.Observe(seconds)
+		m.checkSeconds.WithLabelValues(identity).Observe(seconds)
 	}
 }
 

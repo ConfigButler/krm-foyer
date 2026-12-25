@@ -87,6 +87,11 @@ spec:
                 (list "streamWriteTimeout" "stream-write-timeout"))) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
+            {{- with include "krm-foyer.flags" (list .Values.recheck (list
+                (list "interval" "recheck-interval")
+                (list "decisionTTL" "recheck-decision-ttl"))) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if $shared }}
             {{- with .Values.sharedWatches.resources }}
             - {{ printf "-shared-watch-resources=%s" (join "," .) | quote }}
@@ -102,8 +107,6 @@ spec:
             {{- end }}
             - -shared-watch-token-file=/etc/krm-foyer/shared-watch/token
             {{- with include "krm-foyer.flags" (list .Values.sharedWatches.tuning (list
-                (list "recheckInterval" "shared-watch-recheck-interval")
-                (list "decisionTTL" "shared-watch-decision-ttl")
                 (list "qps" "shared-watch-qps"))) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
