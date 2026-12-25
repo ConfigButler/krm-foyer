@@ -22,7 +22,8 @@ Reviewing krm-foyer's integration found three more, below the original asks as
 [asks 6 to 8](#ask-6-refuse-redirects-in-the-kubernetes-backend).
 
 Asks 9 to 13, about shared watches, are in a note of their own:
-[shared watches](krm-stream-shared-watches.md).
+[shared watches](krm-stream-shared-watches.md). What came after, from ask 14, is in the
+[wishlist](krm-stream-wishlist.md).
 
 ## Status (2026-10-02): asks 6 to 8 are in krm-stream 0.6.0
 

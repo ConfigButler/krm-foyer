@@ -1,8 +1,8 @@
 # krm-stream feedback from krm-foyer: shared watches
 
-**Historical findings with two deferred requests.** Asks 9, 10 and the documentation
-part of 13 were addressed in krm-stream 0.7.0, which krm-foyer now uses. Asks 11 and 12
-remain deferred. Current setup and guarantees are in [watches](../watches.md).
+**Historical findings, all addressed.** Asks 9, 10 and the documentation part of 13 were
+addressed in krm-stream 0.7.0, and asks 11 and 12 in 0.11.0. Current setup and guarantees
+are in [watches](../watches.md). What came after is in the [wishlist](krm-stream-wishlist.md).
 
 The original investigation checked krm-stream `5ca19ed` (gateway 0.6.0) on 2026-10-04,
 by reading the source and reproducing the failures in krm-foyer tests. The problem
@@ -27,14 +27,22 @@ and krm-foyer moved to 0.7.0:
 Asks 11 and 12 are deferred, with what would reopen them recorded in the proposal.
 krm-foyer keeps rechecking on the timer and reusing decisions in its own authorizer.
 
+## Status (2026-12-25): asks 11 and 12 are in krm-stream 0.11
+
+- **Ask 11** is `gateway.Rechecks`. krm-foyer does not use it: nothing tells krm-foyer that
+  access changed, so its rechecks stay on the timer.
+- **Ask 12** is `kube.CachedAuthorizer`, the second of the two forms suggested. krm-foyer keeps
+  its own cache for now, because it counts what is asked and what is reused
+  ([ask 18](krm-stream-wishlist.md#ask-18-observe-upstream-watches-and-access-decisions)).
+
 ## The asks at a glance
 
 | # | Ask | Status | Current integration |
 | --- | --- | --- | --- |
 | 9 | Open a shared watch without holding the backend-wide lock, and cancel an opening nobody waits for | Fixed in 0.7.0 | Opens normally in `Watch`; the regression test remains |
 | 10 | Make timed rechecks independent of a blocked write, or require a write timeout with them | Fixed in 0.7.0 | Sets `WriteTimeout` on every stream, and counts it in its revocation bound |
-| 11 | Let a host trigger a recheck | Deferred | Rechecks on the timer only |
-| 12 | Recheck once per principal and scope, not once per subscriber | Deferred | Reuses decisions for a short time in its own authorizer |
+| 11 | Let a host trigger a recheck | Shipped in 0.11 | Rechecks on the timer only |
+| 12 | Recheck once per principal and scope, not once per subscriber | A decision cache shipped in 0.11 | Reuses decisions for a short time in its own authorizer |
 | 13 | Say which attributes the SubjectAccessReview asks about | Documented in 0.7.0 | Keys its decisions on them, with a test that fails if they change |
 
 ## Ask 9: open a shared watch without holding the backend-wide lock
