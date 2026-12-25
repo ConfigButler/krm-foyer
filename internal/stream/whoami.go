@@ -16,6 +16,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
+	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
 // whoami is /auth/whoami's answer: who Kubernetes takes the user to be, and the
@@ -87,7 +88,7 @@ func (s *Streams) identify(w http.ResponseWriter, r *http.Request, cluster kubea
 	case errors.As(err, &api) && api.Status().Code >= 400 && api.Status().Code < 500:
 		// The API server's own refusal, as it gave it: a token it does not accept
 		// is its 401, not krm-foyer's.
-		a.Refused(gate.ByKubernetes, cluster.Log("status", api.Status().Code, "reason", string(api.Status().Reason))...)
+		a.Refused(gate.ByKubernetes, cluster.Log("status", api.Status().Code, "reason", http.StatusText(int(api.Status().Code)))...)
 		st := api.Status()
 		body, _ := json.Marshal(&st)
 		w.Header().Set("Content-Type", "application/json")
@@ -95,7 +96,7 @@ func (s *Streams) identify(w http.ResponseWriter, r *http.Request, cluster kubea
 		w.WriteHeader(int(st.Code))
 		_, _ = w.Write(body)
 	default:
-		s.logger.Warn("could not find who the user is", cluster.Log("route", route(r), "cause", class(err))...)
+		s.logger.Warn("could not find who the user is", cluster.Log("route", route(r), "cause", upstreamerr.Class(err))...)
 		a.Interrupt(w, unknownIdentity)
 	}
 	return authenticationv1.UserInfo{}, gate.Credential{}, false

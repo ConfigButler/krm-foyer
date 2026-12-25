@@ -119,7 +119,7 @@ func (i *Interruption) Write(w http.ResponseWriter) {
 // titles name each kind of interruption for a person.
 var titles = map[string]string{
 	"Unauthorized":              "Sign in to continue",
-	"ServiceUnavailable":        "Your session could not be checked",
+	"ServiceUnavailable":        "Not available just now",
 	"BadRequest":                "Not a request krm-foyer serves",
 	"NotFound":                  "Not served by krm-foyer",
 	"NotImplemented":            "Not supported by krm-foyer",
