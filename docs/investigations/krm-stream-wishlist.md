@@ -69,11 +69,13 @@ changed by someone else, is one conflict in the store that was kept, and none in
 
 **What we suggest.** Two methods:
 
-- `exportDrafts()` returns, for each dirty object, its uid, the server copy the draft was based
-  on, and the draft, as plain JSON.
+- `exportDrafts()` returns, for each dirty object, its uid, the server copy the draft was last
+  merged with, the draft, and the conflicts nobody has resolved yet, as plain JSON. The conflicts
+  have to go along: by the time one is shown, the server copy already holds the other
+  person's value, so a merge from that copy would find nothing wrong.
 - `restoreDrafts(saved)` is called after the first `synced`. It merges each draft three ways,
   with the base it was exported with, against the object as it is now. Where both changed, the
-  usual conflict appears. It reports the drafts it could not place, because the object is gone
+  usual conflict appears, and an exported conflict is still one. It reports the drafts it could not place, because the object is gone
   or was made again.
 
 Both should cover editable regions only, and leave out Secret values: what is exported will be
