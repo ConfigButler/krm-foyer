@@ -4,19 +4,19 @@ A page that shows live Kubernetes state can get it three ways through krm-foyer.
 page helps you choose one, then explains how to set up the one that needs setting up:
 shared watches. **Use the gateway for projected views and shared watches; use native
 watches when native semantics are sufficient and the client handles their lifecycle.**
-The gateway connector is the browser integration shipped today. A native connector
-for the same krm-stream browser primitives is [requested, not yet shipped](investigations/krm-stream-native-connector-request.md).
+krm-stream's browser library has a connector for each, with the same connection states and the
+same store: `connectResourceStream` and `connectNativeWatch`.
 
 ## The three kinds
 
 | | Per-user stream | Shared stream | Native watch through `/k8s` |
 | --- | --- | --- | --- |
-| How the page opens it | `/stream/v1`, krm-stream's client | `/stream/v1`, krm-stream's client: the page cannot tell the two apart | `GET /k8s/...?watch=1`, read with `fetch` |
+| How the page opens it | `/stream/v1`, krm-stream's client | `/stream/v1`, krm-stream's client: the page cannot tell the two apart | `connectNativeWatch` on a list's URL under `/k8s`, or `GET /k8s/...?watch=1` read with `fetch` |
 | Who opens the watch at the API server | The user, with their own token | krm-foyer's shared-watch identity, once per scope | The user, with their own token |
 | Watches at the API server for N streams of one scope | N | 1 | N |
 | Who decides what the user sees | The API server, on the user's own request, and by a SelfSubjectAccessReview at every recheck | The API server, by a SubjectAccessReview about the user, at opening and every recheck | As per-user stream |
 | When RBAC changes | The stream ends at the next recheck, with `FORBIDDEN`: within a minute at the defaults ([bound](#revocation)) | The same | The response is cut short at the next recheck, and a retry gets Kubernetes' 403: within a minute at the defaults |
-| What the page gets | Snapshot, changes, resync after a gap, reconnect with backoff, drafts kept | The same | Raw watch events; the page reconnects and resumes itself |
+| What the page gets | Snapshot, changes, resync after a gap, reconnect with backoff, drafts kept | The same | The original objects. krm-stream's connector lists, watches, resumes and reconnects; with a bare `fetch`, the page does |
 | In the audit log, the watch is by | The user | The shared-watch identity; the reviews name the user | The user |
 | Configuration | None | A list of resources and an identity | None |
 
@@ -25,16 +25,15 @@ All three end when their session ends, and count against the [bounds](bounds.md)
 ## Choosing
 
 **1. What view does the page need?** Use a stream for projections, Secret redaction,
-suppression of irrelevant updates or shared watches. It is also the current default
-for new pages: krm-stream's existing integration handles recovery and drafts. Its
-gateway handles upstream list/watch recovery, while a browser reconnect currently
-receives a fresh snapshot.
+suppression of irrelevant updates or shared watches. Its gateway handles upstream
+list/watch recovery, while a browser reconnect receives a fresh snapshot. The
+[hello example](../examples/hello) uses one.
 
-Use a native watch when the client already handles Kubernetes list/watch semantics
-and needs the original objects. It goes through the same session gate and API-server
-authorization. A tested native connector belongs in krm-stream so each page need not
-implement recovery; until that exists, the browser helper offers none. See
-[native watches](bounds.md#native-watches) and the [connector request](investigations/krm-stream-native-connector-request.md).
+Use a native watch when the page needs the original objects, status changes included, or a
+selector that a stream does not take, such as a field selector. It goes through the same
+session gate and API-server authorization, and a reconnect resumes without a new list. The
+[environments example](../examples/environments) uses one. See
+[native watches](bounds.md#native-watches).
 
 **2. Per-user or shared?** Share a resource when all of these hold:
 
@@ -380,7 +379,6 @@ in an application's own deployment, that can well be on by default.
 
 They work, they are bounded like any request, and they end with their session or their
 user's access ([bounds](bounds.md#native-watches)). krm-foyer does not tell them apart from other
-requests and measures nothing about them separately. The requested native connector
-would add a browser-library option without a new foyer route or watch protocol.
-Compare both paths under the same workload before changing the browser recommendation;
-retain the gateway for the views and sharing that require it.
+requests and measures nothing about them separately. A page follows one with krm-stream's
+`connectNativeWatch`, which needs no route of its own. The two paths have not been compared
+under the same workload yet; the views and the sharing are the gateway's alone.

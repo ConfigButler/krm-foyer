@@ -94,6 +94,9 @@ separate:
    for it and krm-foyer's prefixes to krm-foyer, on one origin, and `kubectl
    port-forward` brings it to the browser. `task demo` starts it in a disposable cluster,
    and the e2e suite's browser specs drive it in Chromium.
+4. **[`examples/environments/`](../examples/environments)** (exists): the same, for work that
+   takes time. A request, an operator that answers it, and a page that follows it with a
+   native watch. The [integration guide](integration.md) explains what both examples do.
 
 The start page and the auth pages came first, because the OIDC work needed them anyway.
 The routing recipes come with the ingress work.

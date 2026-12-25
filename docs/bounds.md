@@ -13,7 +13,7 @@ A *bound* is something krm-foyer limits, such as how long a response may stay op
 - **Native watches stay open, and are not a special case.** Every bound applies to every
   request through `/k8s`, so krm-foyer never has to tell a watch from any other request.
   Live-view recovery belongs in a client library ([watches](watches.md)); the gateway
-  connector ships today and a native connector is requested. See [native watches](#native-watches).
+  connector and krm-stream's native connector both do it. See [native watches](#native-watches).
 - **Five bounds**, each configurable with a documented default: the request rate per
   session, concurrent requests per session and per replica, how long a response may
   stay open, and the bytes of a response, counted decoded. On top of them, every open
@@ -90,10 +90,10 @@ all. **They stay**, for three reasons:
 - **They are no way around a check.** An open native watch is [checked
   again](#the-recheck) as a stream is, so refusing them would protect nothing.
 
-There is no watch client in the [browser helper](frontend.md), or an example that reads
-native watches. The [requested native connector](investigations/krm-stream-native-connector-request.md)
-belongs in krm-stream and should reuse its browser primitives. It would make native
-access convenient without duplicating recovery in foyer or individual pages.
+There is no watch client in the [browser helper](frontend.md). krm-stream's browser library has
+one, `connectNativeWatch`, which lists, watches and resumes with the same connection states and
+the same store as a stream, so no page has to write recovery itself. The
+[environments example](../examples/environments) follows its requests with it.
 
 **krm-foyer does not tell watches apart.** It was going to, and two measurements against
 the real API server (k3s in the e2e fixture, 2026-10-02) showed why it should not:

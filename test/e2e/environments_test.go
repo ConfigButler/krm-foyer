@@ -284,4 +284,12 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 		Expect(read(tab, chromedp.Evaluate[int](`document.querySelectorAll('#requests li').length`))).
 			To(BeZero(), "bob made no request, and sees alice's")
 	})
+
+	// The live view is a native watch, so what stops it is Kubernetes' own 403.
+	It("says that Kubernetes refuses, where bob may not read, instead of showing nothing", func() {
+		ns := fx.namespace()
+		run(tab, chromedp.Navigate(fx.foyerURL+"/environments/?namespace="+ns))
+		expectStatus(tab, "refused", `User "oidc:bob@example.com" cannot list resource "environmentrequests"`)
+		expectLive(tab, "terminal")
+	})
 })
