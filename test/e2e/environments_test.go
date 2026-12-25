@@ -257,7 +257,7 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 		Expect(uid(name)).To(Equal(first))
 	})
 
-	It("keeps what alice typed across signing in again, and never shows it to bob", func() {
+	It("keeps what alice typed across signing in again, and shows bob neither that nor her requests", func() {
 		signOutElsewhere := func() {
 			GinkgoHelper()
 			other, closeOther := chromedp.NewContext(tab)
@@ -270,11 +270,18 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 			)
 			expectStatus(tab, "signed-out", "signed out")
 		}
+		// A request of alice's that is there all along, for bob not to see.
+		hers := environmentName()
+		fill(hers, "large", "")
+		run(tab, ask)
+		expectStage(tab, hers, "rejected")
+
 		fill("not-sent-yet", "large", "half a sentence")
 		signOutElsewhere()
 		signInHere(alice)
 		Expect([]string{field("name"), field("size"), field("purpose")}).
 			To(Equal([]string{"not-sent-yet", "large", "half a sentence"}))
+		expectStage(tab, hers, "rejected")
 
 		signOutElsewhere()
 		signInHere(bob)
