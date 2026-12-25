@@ -145,7 +145,7 @@ func (o *operator) claim(ctx context.Context, name string, r *request) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("reading %s: %w", name, err)
 	}
-	return r.UID != "" && there.Annotations[requestUID] == string(r.UID), nil
+	return there.Annotations[requestUID] == string(r.UID), nil
 }
 
 // conclude writes one condition into r's status, and stores it.
