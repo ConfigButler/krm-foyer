@@ -42,11 +42,13 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
     multi-ecosystem-group: all-dependencies
 
-  # The shipped image (/) and the devcontainer, so their FROM lines keep moving.
+  # The shipped image (/), the devcontainer and the environments example's operator, so their
+  # FROM lines keep moving.
   - package-ecosystem: docker
     directories:
       - /
       - /.devcontainer
+      - /examples/environments/operator
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
 

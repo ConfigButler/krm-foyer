@@ -45,6 +45,8 @@ notes live through `/stream`, one [shared watch](docs/watches.md) for every user
 RBAC allows, and changes them through `/k8s` as the signed-in user; the 403 and 409 it
 shows are Kubernetes' own answers. Open it in two tabs to see a
 change in one appear in the other, and a conflict when both edit the same note.
+A second example, at [/environments/](https://foyer.localhost:8443/environments/), asks an
+[operator](examples/environments) for something and follows what becomes of it.
 [`/_foyer/access`](docs/design.md#what-may-i-do) on the same origin shows what Kubernetes lets
 you do.
 
@@ -77,6 +79,7 @@ you do.
 | --- | --- |
 | [docs/vision.md](docs/vision.md) | Why krm-foyer exists, who it helps, what it expects from your domain, and what it will not become |
 | [docs/design.md](docs/design.md) | The contract: routes, access, sessions, upstream responses, streams and release criteria |
+| [docs/integration.md](docs/integration.md) | Building a page on krm-foyer: the answers you will get, what they mean, and what to do with them |
 | [docs/application-scope.md](docs/application-scope.md) | Why a browser application might be limited beyond RBAC, what that would block, and how to give the browser its own narrow identity in the cluster |
 | [docs/roadmap.md](docs/roadmap.md) | What exists, what is next, and in what order |
 | [docs/bounds.md](docs/bounds.md) | Limits, defaults, metrics and the scope of the capacity measurements |

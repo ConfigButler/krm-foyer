@@ -1,0 +1,25 @@
+/* What this page has beside the hello example's style.css, which it shares. */
+select {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.4rem;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#status[data-outcome="unknown"] { color: var(--warn); }
+
+.live { font-weight: normal; }
+
+#requests { list-style: none; padding: 0; margin: 0; }
+#requests li { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+#requests p { margin: 0.25rem 0 0; }
+#requests .said { color: var(--muted); }
+#requests .stage { margin-left: 0.5rem; color: var(--muted); }
+#requests li[data-stage="ready"] .stage { color: var(--ok); }
+#requests li[data-stage="rejected"] .stage,
+#requests li[data-stage="failed"] .stage { color: var(--bad); }
