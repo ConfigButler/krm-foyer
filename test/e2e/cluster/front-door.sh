@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Puts the hello example in front of krm-foyer, so a person can use it from a browser:
-# the example's resources and grants, a file server for its pages (hello-web.yaml), and
+# Puts the examples in front of krm-foyer, so a person can use them from a browser:
+# the hello example's resources and grants, a file server for the pages (hello-web.yaml) of
+# hello and of the environments example (environments.sh has the rest of that), and
 # the front door, a Gateway with two HTTPRoutes (gateway.yaml) that Traefik implements
 # (install-traefik.sh). Then port-forward.sh forwards Traefik and Dex to this container's
 # loopback, where a browser finds https://foyer.localhost:8443. Run after deploy-foyer.sh;
@@ -45,10 +46,14 @@ kubectl -n fixture delete configmap front-door fixture-ca --ignore-not-found >/d
 apply() { kubectl -n fixture "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
 apply create configmap hello-web-config --from-file=nginx.conf="$here/hello-web-nginx.conf"
 apply create configmap hello-web --from-file="$hello/web"
+# At /environments/, with the style and the vendored library it shares with hello.
+environments="$repo/examples/environments/web"
+apply create configmap environments-web --from-file="$environments" \
+  --from-file="$hello/web/style.css" --from-file="$hello/web/krm-stream.js"
 # Its certificate is from start-cluster.sh; the Gateway checks it against the fixture CA.
 apply create secret tls hello-web-tls --cert "$E2E_DIR/tls/hello-web.crt" --key "$E2E_DIR/tls/hello-web.key"
 apply create configmap hello-web-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
-config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$E2E_DIR/tls/hello-web.crt" | sha256sum | cut -c1-16)"
+config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$environments"/* "$E2E_DIR/tls/hello-web.crt" | sha256sum | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/hello-web.yaml" \
   | kubectl apply -f - >/dev/null
 if ! kubectl -n fixture rollout status deployment/hello-web --timeout=120s; then
@@ -121,6 +126,7 @@ echo "== port-forwards"
 # (which answers 401 to a browser with no session).
 front() { curl -sS --cacert "$E2E_DIR/ca.crt" --resolve "foyer.localhost:8443:127.0.0.1" "$@"; }
 front -f https://foyer.localhost:8443/ | grep -q '<title>Hello, krm-foyer</title>'
+front -f https://foyer.localhost:8443/environments/ | grep -q '<title>Environments</title>'
 code="$(front -o /dev/null -w '%{http_code}' https://foyer.localhost:8443/auth/session)"
 [ "$code" = 401 ] || { echo "the front door does not reach krm-foyer (/auth/session: $code)" >&2; exit 1; }
 # Traefik's routes ask krm-foyer first: a signed-out fetch is its 401, a page load its
@@ -141,4 +147,4 @@ expect_code /public/whoami 401 "behind /auth/check"
 expect_code /members/ 302 "behind the login gate"
 expect_code /teams/e2e/whoami 401 "behind /auth/check for the cluster e2e"
 expect_code /teams/other/whoami 401 "behind /auth/check for the cluster other"
-echo "the hello example is at $FOYER_URL"
+echo "the hello example is at $FOYER_URL, and the environments example at $FOYER_URL/environments/"

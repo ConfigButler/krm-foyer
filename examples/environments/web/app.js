@@ -1,0 +1,244 @@
+// The environments example: a person asks for something, and a controller in the cluster
+// decides and does the work. The page makes one resource, an EnvironmentRequest, and shows what
+// the operator writes in its status. Nothing here talks to the operator, and nothing was added
+// to krm-foyer: both sides know only the resource.
+//
+// What it shows beside the hello example is work that takes time. A 201 says that Kubernetes
+// stored the request, and no more, so the page never calls that success. And when no answer
+// comes, it says that it does not know, and looks, instead of guessing.
+
+import { session, login, logout, k8s, apiURL } from '/_foyer/foyer.js';
+// krm-stream's browser library, the same file as the hello example's.
+import { LiveResourceStore, applyStreamEvent, connectNativeWatch } from './krm-stream.js';
+
+const namespace = new URLSearchParams(location.search).get('namespace') || 'environments';
+const group = 'environments.krm-foyer.example';
+const requests = `/apis/${group}/v1/namespaces/${encodeURIComponent(namespace)}/environmentrequests`;
+
+const $ = (id) => document.getElementById(id);
+
+const store = new LiveResourceStore();
+let connection = null;
+// Who Kubernetes takes this user to be. The issuer's email is not it: the API server maps the
+// token to a name in its own way, and that name is what a request must carry.
+let me = '';
+
+function say(message, outcome) {
+  $('status').textContent = message;
+  $('status').dataset.outcome = outcome;
+}
+
+function signedOut() {
+  connection?.close();
+  $('signed-in').hidden = true;
+  $('signed-in-as').hidden = true;
+  $('signed-out').hidden = false;
+  say('You are signed out. Sign in again to go on; what you typed is kept.', 'signed-out');
+}
+
+// What was typed and not sent, kept in this tab across the page load that signing in is. It
+// says whose it is, so that the next person to sign in here does not get it.
+const draft = {
+  fields: ['name', 'size', 'purpose'],
+  save() {
+    const typed = Object.fromEntries(this.fields.map((f) => [f, $(f).value]));
+    sessionStorage.setItem('environments-draft', JSON.stringify({ me, typed }));
+  },
+  restore() {
+    const kept = JSON.parse(sessionStorage.getItem('environments-draft') || 'null');
+    if (kept?.me !== me) {
+      this.forget();
+      return;
+    }
+    for (const f of this.fields) {
+      $(f).value = kept.typed[f];
+    }
+  },
+  forget() {
+    sessionStorage.removeItem('environments-draft');
+  },
+};
+
+// stageOf is how far a request is, from the conditions its operator writes. A condition that
+// is not there has not been decided; that is the normal state of a request just made, and also
+// of one nobody is working on, which looks the same from here.
+function stageOf(request) {
+  const conditions = request.status?.conditions || [];
+  const accepted = conditions.find((c) => c.type === 'Accepted');
+  const ready = conditions.find((c) => c.type === 'Ready');
+  if (accepted?.status === 'False') {
+    return { stage: 'rejected', words: 'Rejected', said: accepted };
+  }
+  if (ready?.status === 'True') {
+    return { stage: 'ready', words: 'Ready', said: ready };
+  }
+  if (ready?.status === 'False') {
+    return { stage: 'failed', words: 'Failed', said: ready };
+  }
+  if (accepted?.status === 'True') {
+    return { stage: 'accepted', words: 'Accepted, being made', said: accepted };
+  }
+  return { stage: 'pending', words: 'Received, waiting for a decision', said: null };
+}
+
+// render draws the list again on every change: nothing in it can be edited. Text from the
+// cluster only ever goes into textContent.
+function render() {
+  const all = store.ids().map((id) => store.server(id));
+  all.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name));
+  $('requests').replaceChildren(...all.map((request) => {
+    const { stage, words, said } = stageOf(request);
+    const li = document.createElement('li');
+    li.dataset.name = request.metadata.name;
+    li.dataset.stage = stage;
+    const line = (className, text, tag = 'p') => {
+      const el = document.createElement(tag);
+      el.className = className;
+      el.textContent = text;
+      li.append(el);
+    };
+    line('name', request.metadata.name, 'strong');
+    line('stage', words, 'span');
+    if (request.spec.purpose) {
+      line('purpose', request.spec.purpose);
+    }
+    if (said) {
+      line('said', `${said.message} (${said.reason})`);
+    }
+    if (stage === 'ready') {
+      const may = document.createElement('a');
+      may.href = `/_foyer/access?${new URLSearchParams({ namespace: request.status.namespace })}`;
+      may.textContent = `What you may do in ${request.status.namespace}`;
+      li.append(may);
+    }
+    return li;
+  }));
+}
+
+// What the connection is doing, in a word or two.
+function showConnection(state) {
+  const words = {
+    connecting: 'Connecting…',
+    syncing: 'Catching up…',
+    live: 'Live',
+    retrying: `Reconnecting in ${Math.ceil((state.retryInMs || 0) / 1000)}s…`,
+    terminal: 'Stopped',
+    exhausted: 'Disconnected: reload the page to try again',
+    closed: '',
+  };
+  $('live').textContent = words[state.status] ?? state.status;
+  $('live').dataset.state = state.status;
+}
+
+// connect follows this user's requests with Kubernetes' own list and watch, through /k8s. The
+// API server does the filtering, so other people's requests are not sent here. That is for
+// convenience and says nothing about access: RBAC lets every requester read them all.
+function connect() {
+  const mine = `spec.requester=${me.replace(/[\\,=]/g, '\\$&')}`;
+  const url = `${apiURL(requests)}?${new URLSearchParams({ fieldSelector: mine })}`;
+  connection = connectNativeWatch(url, (event) => applyStreamEvent(store, event), {
+    onError: (code, message, terminal) => {
+      if (!terminal) {
+        return; // the connection recovers on its own
+      }
+      if (code === 'UNAUTHENTICATED') {
+        signedOut();
+        return;
+      }
+      say(`The live view stopped: ${message}`, code === 'FORBIDDEN' ? 'refused' : 'error');
+    },
+  });
+  showConnection(connection.state);
+  connection.subscribe(showConnection);
+  connection.closed.catch((err) => say(`The live view stopped: ${err.message}`, 'error'));
+}
+
+// attempt is k8s, with null for a request that got no answer at all.
+const attempt = (path, options) => k8s(path, options).catch(() => null);
+
+// ask makes the request. Sending it again is always safe, because the name is chosen here and
+// not by the server: Kubernetes stores one object of a name, however often it is sent.
+async function ask() {
+  const name = $('name').value;
+  const spec = { requester: me, size: $('size').value, purpose: $('purpose').value };
+  const answer = await attempt(requests, {
+    method: 'POST',
+    body: { apiVersion: `${group}/v1`, kind: 'EnvironmentRequest', metadata: { name }, spec },
+  });
+  if (answer?.outcome === 'ok') {
+    sent(name);
+    return;
+  }
+  if (answer?.outcome === 'signed-out') {
+    signedOut();
+    return;
+  }
+  if (answer && answer.status < 500 && answer.outcome !== 'conflict') {
+    // An answer: nothing was stored, and Kubernetes says why.
+    say(`Kubernetes did not take the request. It said: “${answer.message}”`, answer.outcome);
+    return;
+  }
+
+  // Not an answer to whether it was stored. The connection broke, a server failed, or the name
+  // is there already, perhaps from this very request sent a moment ago. So look.
+  const there = await attempt(`${requests}/${encodeURIComponent(name)}`);
+  if (there?.outcome === 'ok') {
+    const same = Object.keys(spec).every((k) => (there.object.spec[k] ?? '') === spec[k]);
+    if (same) {
+      sent(name);
+    } else {
+      say(`There is another request named ${name}. Choose another name.`, 'conflict');
+    }
+  } else if (there?.outcome === 'signed-out') {
+    signedOut();
+  } else if (there?.outcome === 'missing') {
+    say(`The request for ${name} did not arrive. What you typed is still here: ask again.`, 'error');
+  } else {
+    say(`No answer came, so it is not known whether the request for ${name} arrived. Ask again when you are back online: it is never made twice.`, 'unknown');
+  }
+}
+
+// sent says what is known now, which is not that there is an environment. The rest arrives
+// through the watch.
+function sent(name) {
+  draft.forget();
+  $('new-request').reset();
+  say(`Your request for ${name} was received. Follow it below.`, 'ok');
+}
+
+async function start() {
+  $('sign-in').addEventListener('click', () => login());
+  $('logout').addEventListener('click', () => {
+    draft.forget();
+    logout();
+  });
+  $('new-request').addEventListener('input', () => draft.save());
+  $('new-request').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('ask').disabled = true; // a second click must not overtake the first
+    try {
+      await ask();
+    } finally {
+      $('ask').disabled = false;
+    }
+  });
+
+  const s = await session();
+  if (!s.authenticated) {
+    $('signed-out').hidden = false;
+    return;
+  }
+  const whoami = await fetch('/auth/whoami', { cache: 'no-store' });
+  if (!whoami.ok) {
+    throw new Error(`/auth/whoami answered ${whoami.status}`);
+  }
+  me = (await whoami.json()).userInfo.username;
+  $('who').textContent = s.email;
+  $('signed-in-as').hidden = false;
+  $('signed-in').hidden = false;
+  draft.restore();
+  store.subscribe(render);
+  connect();
+}
+
+start().catch((err) => say(`krm-foyer could not be reached: ${err.message}`, 'error'));

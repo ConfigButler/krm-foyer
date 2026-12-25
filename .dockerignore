@@ -1,7 +1,9 @@
-# The image build needs go.mod, go.sum, cmd/ and internal/. Everything else only
-# slows the build context down or busts the layer cache.
+# The image build needs go.mod, go.sum, cmd/ and internal/, and the environments example's
+# operator its own directory. Everything else only slows the build context down or busts the
+# layer cache.
 *
 !go.mod
 !go.sum
 !cmd/
 !internal/
+!examples/environments/operator/

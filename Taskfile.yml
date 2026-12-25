@@ -80,15 +80,16 @@ tasks:
       - test/e2e/cluster/install-traefik.sh
 
   e2e-deploy:
-    desc: "Build the image, deploy krm-foyer into the e2e fixture (as cluster-admin bait), put the hello example in front of it, and Room Pass's QR login beside it."
-    deps: [image]
+    desc: "Build the image, deploy krm-foyer into the e2e fixture (as cluster-admin bait), put the examples in front of it, and Room Pass's QR login beside it."
+    deps: [image, environments-image]
     cmds:
       - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
+      - IMAGE=krm-foyer-environments-operator:{{.VERSION}} test/e2e/cluster/environments.sh
       - test/e2e/cluster/front-door.sh
       - test/e2e/cluster/room-pass.sh
 
   demo:
-    desc: "Start the hello example in a disposable cluster, for a browser on this machine. task e2e-down removes it."
+    desc: "Start the examples in a disposable cluster, for a browser on this machine. task e2e-down removes it."
     cmds:
       - task: e2e-up
       - task: e2e-deploy
@@ -98,6 +99,7 @@ tasks:
         Open https://foyer.localhost:8443 and sign in at Dex with password "password" as
           alice@example.com, who may edit the notes, or
           bob@example.com, who may only read them.
+        At https://foyer.localhost:8443/environments/ either may ask for an environment.
 
         The certificates come from the fixture's own CA. Import .e2e/ca.crt into your
         browser, or accept the warning for foyer.localhost and then for dex.localhost.
@@ -124,7 +126,7 @@ tasks:
 
   lint-dockerfiles:
     cmds:
-      - hadolint Dockerfile .devcontainer/Dockerfile
+      - hadolint Dockerfile .devcontainer/Dockerfile examples/environments/operator/Dockerfile
 
   lint-helm:
     desc: "helm lint, with the e2e fixture's values: the chart's defaults leave its required values empty."
@@ -160,6 +162,11 @@ tasks:
     desc: "Build the container image (IMAGE and VERSION can be overridden)."
     cmds:
       - docker build --build-arg VERSION={{.VERSION}} -t {{.IMAGE}}:{{.VERSION}} .
+
+  environments-image:
+    desc: "Build the image of the environments example's operator. It is not published."
+    cmds:
+      - docker build -f examples/environments/operator/Dockerfile -t krm-foyer-environments-operator:{{.VERSION}} .
 
   image-smoke:
     desc: "Start the image and check that it answers /healthz and the start page."
