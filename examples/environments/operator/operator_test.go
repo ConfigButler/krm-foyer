@@ -107,6 +107,20 @@ func TestReady(t *testing.T) {
 	}
 }
 
+// The work takes at least the pace, however often the request is looked at meanwhile.
+func TestThePace(t *testing.T) {
+	b := newBench()
+	r := ask("shop", "1", "small")
+	for _, wait := range []time.Duration{0, 600 * time.Millisecond} {
+		b.now = b.now.Add(wait)
+		again, err := b.reconcile(t.Context(), r)
+		if err != nil || again != time.Second-wait || len(b.cluster.Actions()) != 0 {
+			t.Fatalf("after %v: look again in %v, %v, with %v", wait, again, err, b.cluster.Actions())
+		}
+	}
+	b.settle(t, r)
+}
+
 // Nothing is made before the decision is stored: an operator that stopped in between would
 // leave an environment nobody was told about.
 func TestTheDecisionIsStoredFirst(t *testing.T) {
@@ -139,7 +153,7 @@ func TestRejected(t *testing.T) {
 // request of the same name included. The request fails, and nobody is let in.
 func TestANamespaceThatIsNotOurs(t *testing.T) {
 	for name, annotations := range map[string]map[string]string{
-		"somebody's": nil, "another request's": {requestUID: "uid-0"}, "unclaimed": {requestUID: ""},
+		"somebody's": nil, "another request's": {requestUID: "uid-0"}, "unmarked": {requestUID: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "env-shop", Annotations: annotations}})
