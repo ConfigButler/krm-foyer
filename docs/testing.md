@@ -121,6 +121,13 @@ bugs are here, where they are cheap to find:
   redirects, and never forwards a browser's identity headers. End to end, Dex receives a
   link's approved options, and the attribution extras appear in `/auth/whoami`, the audit
   event and the admission request of an accepted write, whatever the browser claims.
+- **The access page** ([internal/access](../internal/access)): each question reaches the API
+  server exactly as the form has it, with the user's token alone. Only its yes is a yes: a
+  denial wins, an authorizer that failed is no answer, and a refusal, a failure or a redirect
+  is never an empty list. A value that is no name, or given twice, asks nothing, and nothing
+  from the query or the API server becomes markup. End to end, what the page says is what ten
+  requests get, for a user with grants and one without, before and after a RoleBinding goes,
+  and on each of two clusters.
 - **Open responses end with their session** ([internal/proxy](../internal/proxy)), over
   every pair of HTTP/1.1 and HTTP/2 towards the browser and towards the API server: when
   the session ends, the browser's response is aborted, never ended cleanly, and the

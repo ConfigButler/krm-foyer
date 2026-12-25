@@ -56,3 +56,47 @@ footer {
   color: var(--muted);
   font-size: 0.875rem;
 }
+
+form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 24rem;
+  margin-bottom: 1rem;
+}
+
+label {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  align-items: center;
+}
+
+input,
+button {
+  font: inherit;
+}
+
+button {
+  justify-self: start;
+}
+
+[role='alert'] {
+  border-left: 4px solid var(--accent);
+  padding-left: 0.75rem;
+}
+
+table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+caption {
+  text-align: left;
+}
+
+th,
+td {
+  padding: 0.25rem 0.75rem 0.25rem 0;
+  text-align: left;
+  vertical-align: top;
+}

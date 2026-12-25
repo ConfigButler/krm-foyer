@@ -27,6 +27,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
+	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
 // Shared watches (docs/design.md, "Shared watches"): for the resources configured
@@ -321,7 +322,7 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 		return nil, gateway.Unauthenticated("the API server does not accept this session's token")
 	default:
 		m.SubjectReview(metrics.SubjectError)
-		u.streams.logger.Warn("could not find who a shared stream's caller is", "cause", class(err))
+		u.streams.logger.Warn("could not find who a shared stream's caller is", "cause", upstreamerr.Class(err))
 		if retryable(err) {
 			delay, _ := apierrors.SuggestsClientDelay(err)
 			return nil, gateway.UpstreamUnavailable("the API server could not say who you are; retry later",

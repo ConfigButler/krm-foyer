@@ -1,0 +1,70 @@
+{{define "cluster"}}{{if .Several}}
+      <label>Cluster <input name="cluster" required maxlength="253" value="{{.Form.Cluster}}"></label>{{end}}{{end}}
+{{template "top" "What may I do?"}}
+    <h1>What may I do?</h1>
+    <p class="lede">You are signed in as {{.User}}. The answers here are Kubernetes' own, asked with your own access.</p>
+    {{- if .Problem}}
+    {{- if .Refused}}
+    <p role="alert">Kubernetes refused to answer: “{{.Problem}}”</p>
+    {{- else}}
+    <p role="alert">Nothing was asked: {{.Problem}}.</p>
+    {{- end}}
+    {{- end}}
+
+    <h2>Can I…?</h2>
+    {{- with .Answer}}
+    <p role="status"><strong id="answer">{{.Said}}</strong> <span id="question">You asked: {{.Question}}.</span></p>
+    {{- if .Reason}}
+    <p>Kubernetes gives as the reason: “{{.Reason}}”</p>
+    {{- end}}
+    {{- if .Unserved}}
+    <p>krm-foyer does not serve this subresource, whatever Kubernetes allows.</p>
+    {{- end}}
+    {{- end}}
+    <form method="get" action="/_foyer/access">
+      {{- template "cluster" .}}
+      <label>Verb <input name="verb" required list="verbs" value="{{.Form.Verb}}"></label>
+      <datalist id="verbs">
+        <option>get</option><option>list</option><option>watch</option><option>create</option>
+        <option>update</option><option>patch</option><option>delete</option>
+      </datalist>
+      <label>Resource <input name="resource" required placeholder="deployments.apps" value="{{.Form.Resource}}"></label>
+      <label>Namespace <input name="namespace" placeholder="the whole cluster" value="{{.Form.Namespace}}"></label>
+      <label>Name <input name="name" placeholder="any" value="{{.Form.Name}}"></label>
+      <button type="submit">Ask Kubernetes</button>
+    </form>
+    <p>Write a resource with its API group, as in <code>deployments.apps</code>, unless it is in the core group, as
+      <code>configmaps</code> is. Kubernetes also answers about a resource that does not exist.</p>
+
+    <h2>What I may do in a namespace</h2>
+    <form method="get" action="/_foyer/access">
+      {{- template "cluster" .}}
+      <label>Namespace <input name="namespace" required value="{{.Form.Namespace}}"></label>
+      <button type="submit">List the rules</button>
+    </form>
+    {{- with .Rules}}
+    {{- if .Incomplete}}
+    <p role="status">This list is not complete: Kubernetes could not list every rule that applies to you. Ask
+      “Can I…?” above for a certain answer.{{if .Why}} It said: “{{.Why}}”{{end}}</p>
+    {{- end}}
+    {{- if .Rows}}
+    <table id="rules">
+      <caption>In <code>{{$.Form.Namespace}}</code>{{if $.Several}} on <code>{{$.Form.Cluster}}</code>{{end}}</caption>
+      <thead><tr><th>Resource</th><th>Verbs</th><th>Only these names</th></tr></thead>
+      <tbody>
+        {{- range .Rows}}
+        <tr><td><code>{{.Resource}}</code></td><td>{{range $i, $v := .Verbs}}{{if $i}}, {{end}}{{$v}}{{end}}</td><td>{{range $i, $n := .Names}}{{if $i}}, {{end}}{{$n}}{{end}}</td></tr>
+        {{- end}}
+      </tbody>
+    </table>
+    <p>krm-foyer does not serve <code>exec</code>, <code>attach</code>, <code>portforward</code> and <code>proxy</code>,
+      whatever the list says.</p>
+    {{- else}}
+    <p>Kubernetes named no rule for you in <code>{{$.Form.Namespace}}</code>{{if $.Several}} on <code>{{$.Form.Cluster}}</code>{{end}}.</p>
+    {{- end}}
+    {{- end}}
+
+    <h2>Who I am</h2>
+    <p><a href="/auth/whoami{{if and .Several .Form.Cluster}}?cluster={{.Form.Cluster}}{{end}}"><code>/auth/whoami</code></a>
+      shows the username and groups Kubernetes knows you by, which its rules are about.</p>
+{{template "bottom"}}

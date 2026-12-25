@@ -16,6 +16,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
+	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
 // whoami is /auth/whoami's answer: who Kubernetes takes the user to be, and the
@@ -95,7 +96,7 @@ func (s *Streams) identify(w http.ResponseWriter, r *http.Request, cluster kubea
 		w.WriteHeader(int(st.Code))
 		_, _ = w.Write(body)
 	default:
-		s.logger.Warn("could not find who the user is", cluster.Log("route", route(r), "cause", class(err))...)
+		s.logger.Warn("could not find who the user is", cluster.Log("route", route(r), "cause", upstreamerr.Class(err))...)
 		a.Interrupt(w, unknownIdentity)
 	}
 	return authenticationv1.UserInfo{}, gate.Credential{}, false

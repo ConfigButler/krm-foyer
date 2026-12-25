@@ -15,6 +15,7 @@ import (
 	"net"
 	"strconv"
 
+	"github.com/ConfigButler/krm-stream/gateway/kube"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -37,7 +38,7 @@ func Class(err error) string {
 	switch {
 	case err == nil:
 		return "none"
-	case errors.Is(err, ErrRedirect):
+	case errors.Is(err, ErrRedirect), errors.Is(err, kube.ErrRedirectRefused): // krm-foyer's client, and krm-stream's
 		return "redirect"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"

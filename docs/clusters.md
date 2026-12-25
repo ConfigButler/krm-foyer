@@ -245,6 +245,7 @@ server URL, `{cluster}` is a whole path segment, and never part of the host.
 | A non-canonical path, such as an encoded character in the name | 400 interruption |
 | A stream whose `target` is missing, not valid, or not in the pattern | `SCOPE_INVALID`, terminal |
 | `/auth/whoami` without `cluster`, when there are several | 400 interruption |
+| A question on [`/_foyer/access`](design.md#what-may-i-do) without `cluster`, when there are several, or for one that is not served | 400 or 404, on the page with its form |
 | `/auth/check?identity=true` without `cluster`, when there are several, or `cluster` without `identity=true` | 400 interruption |
 | `/auth/whoami` or the identity check with a name that is not valid, or not in the pattern | 404 interruption |
 | `cluster` or `target` given when there is one cluster | Refused: a 400 interruption, or `SCOPE_INVALID` |

@@ -45,6 +45,8 @@ notes live through `/stream`, one [shared watch](docs/watches.md) for every user
 RBAC allows, and changes them through `/k8s` as the signed-in user; the 403 and 409 it
 shows are Kubernetes' own answers. Open it in two tabs to see a
 change in one appear in the other, and a conflict when both edit the same note.
+[`/_foyer/access`](docs/design.md#what-may-i-do) on the same origin shows what Kubernetes lets
+you do.
 
 ## Principles
 

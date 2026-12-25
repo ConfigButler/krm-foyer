@@ -77,8 +77,8 @@ new design only when multiple replicas or stronger revocation guarantees are req
    backend handlers, with a domain operator showing pending, accepted, rejected and
    failed outcomes. Document helper outcomes, conditional saves, unknown write results,
    stream errors and draft preservation at sign-out. State browser support: only
-   Chromium has browser e2e today. Add `/_foyer/access` beside `/auth/whoami` to make
-   identity and RBAC problems diagnosable. This establishes
+   Chromium has browser e2e today. `/_foyer/access` beside `/auth/whoami`, which makes
+   identity and RBAC problems diagnosable, exists. This establishes
    reuse and identifies which lifecycle features the application actually needs.
 4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Serialize refresh per
    session, bound it, make logout win every race, never replay a mutation, and scan
@@ -302,8 +302,10 @@ Security items need tests that try to get past the boundary.
 - [x] The attribution extras gitops-reverser reads, mapped by the API server from signed
       claims, in `/auth/whoami`, the audit event and an admission request, with spoofed
       headers changing nothing (e2e)
-- [ ] `/_foyer/access`: the rules for a namespace from a SelfSubjectRulesReview, and a
-      "can I?" form answered by a SelfSubjectAccessReview. See
+- [x] `/_foyer/access`: the rules for a namespace from a SelfSubjectRulesReview, and a
+      "can I?" form answered by a SelfSubjectAccessReview. What it says is what requests get,
+      before and after a RoleBinding changes, on each of two clusters (unit tests; e2e with
+      the audit log as witness, and in Chromium). See
       [what may I do](design.md#what-may-i-do)
 - [ ] More than one replica: logins in progress, per-session bounds and logout's reach
       across processes ([order of work](#order-of-work), item 5). Sessions themselves
