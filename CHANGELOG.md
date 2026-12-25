@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.0](https://github.com/ConfigButler/krm-foyer/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* check every open answer again ([#56](https://github.com/ConfigButler/krm-foyer/issues/56))
+
+### Features
+
+* check every open answer again ([#56](https://github.com/ConfigButler/krm-foyer/issues/56)) ([316a589](https://github.com/ConfigButler/krm-foyer/commit/316a58978ed86b896b1949567eeb26af3a96e8d5))
+* several clusters and a configurable API path ([#57](https://github.com/ConfigButler/krm-foyer/issues/57)) ([7c620bd](https://github.com/ConfigButler/krm-foyer/commit/7c620bd4c7ff4f1f47aab0071e4d23827a219fab))
+
+
+### Documentation
+
+* design the next step: several clusters, and access checked while open ([#54](https://github.com/ConfigButler/krm-foyer/issues/54)) ([b5c1c97](https://github.com/ConfigButler/krm-foyer/commit/b5c1c975401258b14af9373289ad65368fd191ef))
+
 ## [0.5.0](https://github.com/ConfigButler/krm-foyer/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
