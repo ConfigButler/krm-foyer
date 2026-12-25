@@ -4,7 +4,8 @@
 
 **Update 2026-10-06:** krm-stream built Deliverables 1 and 2 (0.8.0, and native resume
 in 0.10.0), without pagination or streaming lists. What it takes to adopt
-them here: [adopting native watches](adopting-krm-stream-native-watches.md).
+them here: [adopting native watches](adopting-krm-stream-native-watches.md). Adopted 2026-12-25,
+by the [environments example](../../examples/environments).
 
 Suggested issue title: **feat(client): add a native Kubernetes watch connector with
 the shared frontend lifecycle**

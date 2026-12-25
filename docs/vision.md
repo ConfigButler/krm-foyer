@@ -68,7 +68,8 @@ the domain, in Kubernetes:
 5. When it is ready, `status` says where to go. The destination checks access itself;
    knowing its URL is not a grant.
 
-Every step there is the domain's code. If the browser lost the create response, the
+The [environments example](../examples/environments) is these five steps in code. Every step
+there is the domain's code. If the browser lost the create response, the
 outcome is unknown, and the UI looks the request up before offering to retry. A
 disconnected stream means progress is unknown, not that the request was rejected.
 
@@ -108,20 +109,17 @@ changes, ignore status churn with `krm-spec/v1`, or share an upstream watch. The
 features of the resource-stream contract, independent of SSE framing.
 
 **Keep SSE for the gateway's existing protocol.** Replacing its small framing layer
-has no demonstrated benefit. The simpler path is already the native watch through
-`/k8s`; making that path convenient should mean adding a native-watch connector to
-krm-stream, feeding its browser primitives without a gateway transformation. That
-connector is requested work, not a shipped feature. No automatic switch may turn a
-projected stream into a raw one.
+has no demonstrated benefit. The simpler path is the native watch through `/k8s`, which
+krm-stream's native connector feeds to the same browser primitives without a gateway
+transformation. No automatic switch may turn a projected stream into a raw one.
 
-The [watch guide](watches.md) describes the available choices, the
-[investigation](investigations/sse-and-native-watches.md) explains the decision, and
-the [upstream request](investigations/krm-stream-native-connector-request.md) defines
-the missing connector and the evidence needed before recommending it.
+The [watch guide](watches.md) describes the available choices, and the
+[investigation](investigations/sse-and-native-watches.md) explains the decision.
 
 ## How we will know it works
 
 Two frontends with different API groups run on krm-foyer with no application-specific
-code in it. Until a second one exists, krm-foyer is product development, not proven
-reuse. The [roadmap](roadmap.md) tracks the way there; [heritage](heritage.md) records
+code in it. The two [examples](../examples) do, and the second needed no change to krm-foyer.
+But both are ours, written to show this. Until an application somebody needs for its own sake
+runs on it, krm-foyer is product development, not proven reuse. The [roadmap](roadmap.md) tracks the way there; [heritage](heritage.md) records
 the demo that started it.

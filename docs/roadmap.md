@@ -73,13 +73,14 @@ new design only when multiple replicas or stronger revocation guarantees are req
    active sessions and anonymous login traffic, before claiming production capacity.
    Exercise API-server and issuer outages, rotating shared credentials, and recovery.
    Preserve the current rehearsal as a regression test for watch consolidation.
-3. **A second application and an integration guide.** Use another API group without new
-   backend handlers, with a domain operator showing pending, accepted, rejected and
-   failed outcomes. Document helper outcomes, conditional saves, unknown write results,
-   stream errors and draft preservation at sign-out. State browser support: only
-   Chromium has browser e2e today. `/_foyer/access` beside `/auth/whoami`, which makes
-   identity and RBAC problems diagnosable, exists. This establishes
-   reuse and identifies which lifecycle features the application actually needs.
+3. **A second application and an integration guide.** Done, as far as we can do it
+   ourselves: the [environments example](../examples/environments) uses another API group and an
+   operator of its own, with no change to krm-foyer; the [integration guide](integration.md)
+   documents the answers and what to do with them; and `/_foyer/access` beside `/auth/whoami`
+   makes identity and RBAC problems diagnosable. What it showed about lifecycle: a session
+   that ends costs a page load, and with it every unsaved edit that the page did not store
+   itself, which [refresh](live-access.md#part-2-refresh) would make rare. What is left is
+   an application that is not ours.
 4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Serialize refresh per
    session, bound it, make logout win every race, never replay a mutation, and scan
    refreshed credentials for leaks. Measure disablement for the chosen issuer
@@ -397,8 +398,11 @@ Security items need tests that try to get past the boundary.
       Role that matches the application, next to a note on why it is the wrong tool for
       users with broad grants such as cluster-admin. See
       [application scope](application-scope.md)
-- [ ] A page for frontend developers: "the responses you will get and what they mean"
-      (`generation` versus `resourceVersion`, 409 versus 403, what an empty list means)
+- [x] A page for frontend developers: "the responses you will get and what they mean"
+      (`generation` versus `resourceVersion`, 409 versus 403, what an empty list means):
+      [the integration guide](integration.md)
+- [x] A second example, with another API group and an operator, for work that takes time
+      ([environments](../examples/environments))
 - [ ] Voter's CoffeeConfig editor running on krm-foyer, replacing its own handlers
 - [ ] A second consumer with a different API group: the reuse evidence the
       [release criteria](design.md#release-criteria) ask for
