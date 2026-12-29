@@ -1,4 +1,4 @@
-# The hello example's files: nginx as a plain file server, in the fixture namespace.
+# The examples' files: nginx as a plain file server, in the fixture namespace.
 # front-door.sh fills in the image and the configuration hash, and creates the
 # ConfigMaps. The Gateway routes / here (gateway.yaml).
 apiVersion: apps/v1
@@ -49,6 +49,9 @@ spec:
             - name: files
               mountPath: /etc/hello-web/files
               readOnly: true
+            - name: environments
+              mountPath: /etc/hello-web/environments
+              readOnly: true
             - name: tls
               mountPath: /etc/hello-web/tls
               readOnly: true
@@ -61,6 +64,9 @@ spec:
         - name: files
           configMap:
             name: hello-web
+        - name: environments
+          configMap:
+            name: environments-web
         - name: tls
           secret:
             secretName: hello-web-tls

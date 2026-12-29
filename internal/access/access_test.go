@@ -259,6 +259,10 @@ func TestCanI(t *testing.T) {
 		"verb=update&resource=notes.hello.krm-foyer.example&namespace=shop&name=menu": {
 			authorizationv1.ResourceAttributes{Verb: "update", Group: "hello.krm-foyer.example", Resource: "notes", Namespace: "shop", Name: "menu"},
 			"update notes in the API group hello.krm-foyer.example, named menu, in the namespace shop"},
+		// RBAC's names are path segments: longer than a DNS name may be, and with other characters.
+		"verb=get&resource=clusterroles.rbac.authorization.k8s.io&name=system:" + strings.Repeat("a", 300): {
+			authorizationv1.ResourceAttributes{Verb: "get", Group: "rbac.authorization.k8s.io", Resource: "clusterroles", Name: "system:" + strings.Repeat("a", 300)},
+			"named system:" + strings.Repeat("a", 300) + ", in the whole cluster"},
 		"verb=get&resource=pods/log&namespace=shop": {
 			authorizationv1.ResourceAttributes{Verb: "get", Resource: "pods", Subresource: "log", Namespace: "shop"},
 			"get pods/log in the core API group, in the namespace shop"},
@@ -346,7 +350,7 @@ func TestWhatIsNoQuestion(t *testing.T) {
 		"verb=get&resource=pods&name=a&name=b", "verb=get&resource=a&resource=b",
 		"verb=get&resource=Pods", "verb=get&resource=pods/log/x", "verb=get&resource=pods/", "verb=get&resource=/log", "verb=get&resource=.apps",
 		"verb=get&resource=pods.", "verb=get&resource=po%20ds", "verb=GET&resource=pods", "verb=get%20list&resource=pods",
-		"verb=get&resource=pods&name=a/b", "verb=get&resource=pods&name=..", "verb=get&resource=pods&name=" + strings.Repeat("a", 254),
+		"verb=get&resource=pods&name=a/b", "verb=get&resource=pods&name=..", "verb=get&resource=pods&name=a%25b",
 		"cluster=team-a", "cluster=&namespace=shop",
 	} {
 		code, header, body := open(t, h, query, nil)

@@ -325,7 +325,8 @@ func (h *handler) read(raw string, f *form) (kubeapi.Cluster, *authorizationv1.R
 	if !ok {
 		return cluster, nil, notAQuestion("give a resource, such as configmaps, deployments.apps or pods/log")
 	}
-	if len(f.Name) > validation.DNS1123SubdomainMaxLength || len(content.IsPathSegmentName(f.Name)) > 0 {
+	// Not every name is a DNS name: RBAC's are any path segment, of any length.
+	if len(content.IsPathSegmentName(f.Name)) > 0 {
 		return cluster, nil, notAQuestion("that is not the name of an object")
 	}
 	return cluster, &authorizationv1.ResourceAttributes{

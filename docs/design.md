@@ -733,10 +733,9 @@ requested: none hides anything from a user who can read the whole object through
 
 Native watches through `/k8s` stay available beside streams, bounded like every other
 request. The gateway's SSE format stays in place; its projections, recovery and
-sharing are separate from that framing choice. The current browser integration uses
-krm-stream's gateway connector. A native-watch connector feeding the same browser
-primitives is [requested work](investigations/krm-stream-native-connector-request.md),
-not part of this release ([which to use](watches.md), [why both](bounds.md#native-watches)).
+sharing are separate from that framing choice. krm-stream's browser library has a
+connector for each, feeding the same primitives, and each has an example
+([which to use](watches.md), [why both](bounds.md#native-watches)).
 
 ### Selecting a live view
 

@@ -1,0 +1,98 @@
+# The operator, and exactly what it may do. IMAGE is the image built from the Dockerfile here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: environments-operator
+  namespace: environments
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: environments-operator
+  namespace: environments
+rules:
+  - apiGroups: [environments.krm-foyer.example]
+    resources: [environmentrequests]
+    verbs: [get, list, watch]
+  - apiGroups: [environments.krm-foyer.example]
+    resources: [environmentrequests/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: environments-operator
+  namespace: environments
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: environments-operator
+subjects:
+  - {kind: ServiceAccount, name: environments-operator, namespace: environments}
+---
+# Environments are namespaces, so this part is cluster-wide. It may hand out the one role
+# environment-owner ("bind"), and no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: environments-operator
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [environment-owner]
+    verbs: [bind]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: environments-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: environments-operator
+subjects:
+  - {kind: ServiceAccount, name: environments-operator, namespace: environments}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: environments-operator
+  namespace: environments
+spec:
+  replicas: 1
+  # One at a time. Two would do no harm (see operator.go), only double work.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: environments-operator
+  template:
+    metadata:
+      labels:
+        app: environments-operator
+    spec:
+      serviceAccountName: environments-operator
+      # It has nothing to finish: whatever it was doing is done again after a restart.
+      terminationGracePeriodSeconds: 1
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: IMAGE
+          args: [-namespace=environments, -pace=2s]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
