@@ -197,11 +197,8 @@ func key(server url.URL, token string, q Question) string {
 // IsNo reports whether err is the API server saying no, rather than giving no answer.
 func IsNo(err error) bool { return errors.Is(err, ErrDenied) || errors.Is(err, ErrTokenRefused) }
 
-// class is upstream.Class, which also names the redirect krm-stream's client refuses.
+// class is upstream.Class, which also names an authorizer that failed.
 func class(err error) string {
-	if errors.Is(err, kube.ErrRedirectRefused) {
-		return "redirect"
-	}
 	if errors.Is(err, errNotEvaluated) {
 		return "not_evaluated"
 	}

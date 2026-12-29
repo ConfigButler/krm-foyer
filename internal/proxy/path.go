@@ -44,6 +44,15 @@ func CheckPath(api *kubeapi.API, raw string) (kubeapi.Cluster, string, *interrup
 	return kubeapi.Cluster{}, "", api.NotARoute()
 }
 
+// Unsupported reports whether krm-foyer refuses a subresource, whatever RBAC allows.
+func Unsupported(subresource string) bool {
+	switch subresource {
+	case "exec", "attach", "portforward", "proxy":
+		return true
+	}
+	return false
+}
+
 // unsupported returns the name of a subresource krm-foyer refuses in a resource
 // path (segments start at "api" or "apis"), or "". Exec, attach and port-forward
 // need upgrade protocols; the proxy subresources reach arbitrary applications and
@@ -65,8 +74,7 @@ func unsupported(segments []string) string {
 	}
 	// rest is now resource, name, subresource, ...
 	if len(rest) >= 3 {
-		switch rest[2] {
-		case "exec", "attach", "portforward", "proxy":
+		if Unsupported(rest[2]) {
 			return rest[2]
 		}
 	}

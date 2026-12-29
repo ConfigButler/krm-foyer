@@ -1,11 +1,13 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -170,6 +172,32 @@ func TestWhoAmIFailsClosed(t *testing.T) {
 	}
 	if n := redirected.Load(); n != 0 {
 		t.Fatalf("the redirect was followed %d times", n)
+	}
+}
+
+// A refusal is logged by its status. Its reason is the API server's text as much as its
+// message is: whatever answers may write anything there.
+func TestWhoAmILogsNoTextOfTheAPIServer(t *testing.T) {
+	api := newSharedAPI(t)
+	api.ssr = status(http.StatusForbidden, "own-reason", "own-message")
+	var logs bytes.Buffer
+	g, err := gate.New(gate.Config{Credentials: credentials{token: userToken}, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(api.Certificate())
+	s, err := New(Config{API: apiAt(t, api.URL), RootCAs: roots, Gate: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.WhoAmI().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/whoami", nil))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "own-reason") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := logs.String(); !strings.Contains(got, "status=403") || strings.Contains(got, "own-") {
+		t.Errorf("the log says %s", got)
 	}
 }
 

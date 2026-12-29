@@ -26,6 +26,9 @@ type Config struct {
 	Auth http.Handler
 	// WhoAmI serves GET /auth/whoami. Nil leaves it to Auth.
 	WhoAmI http.Handler
+	// Access serves GET /_foyer/access, the page with what the user may do. Nil leaves it
+	// unrouted.
+	Access http.Handler
 	// Check serves GET /auth/check, for an ingress. Nil leaves it to Auth.
 	Check http.Handler
 	// Ready reports whether krm-foyer can serve logins yet. Nil means always.
@@ -70,6 +73,9 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /_foyer/", http.StripPrefix("/_foyer/", noListing(http.FileServerFS(pages.Assets()))))
 	if cfg.Kubernetes != nil {
 		mux.HandleFunc("GET /_foyer/config.js", configJS(cfg.API))
+	}
+	if cfg.Access != nil {
+		mux.Handle("GET /_foyer/access", cfg.Access)
 	}
 	// {$} matches "/" only, and nothing else falls through to an application: krm-foyer
 	// owns its prefixes and the ingress routes the rest elsewhere. Behind an ingress this

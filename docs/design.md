@@ -7,7 +7,7 @@ streams on the frontend's origin.
 
 This document is the contract: what krm-foyer must do. Login, single-replica sessions,
 the API proxy, bounds, streams and opt-in shared watches have implementation and tests.
-Planned routes and lifecycle requirements are marked below; the [roadmap](roadmap.md)
+Planned lifecycle requirements are marked below; the [roadmap](roadmap.md)
 tracks the evidence still missing. A requirement is not a delivered guarantee until
 its test exists and passes. The [vision](vision.md) explains why the service exists.
 
@@ -114,9 +114,9 @@ come from krm-stream, not from a reimplementation here.
 | `/stream/v1` | A [krm-stream](https://github.com/ConfigButler/krm-stream/blob/main/spec/v1.md) resource stream (`GET`, the scope in the query): a watch opened as the user, or an opt-in shared watch guarded by API-server reviews. See [streams and editing](#streams-and-editing) |
 | `/auth/whoami` | Who Kubernetes takes the user to be: a fresh SelfSubjectReview with the user's own token, answered as `200` with the API server's `userInfo` (username, UID, groups, extra), the session's `issuer` and `expiresAt`, `no-store`. With several clusters, `?cluster=<name>` says which, and the answer repeats it. Never tokens. See [whoami](#whoami) |
 | `/_foyer/config.js` | The API path, as the module the browser helper imports: `export const apiPath = "/k8s";`. The same for everyone, with no session |
-| `/_foyer/access` **(planned)** | A page showing what the user may do, from Kubernetes' own reviews. See [what may I do](#what-may-i-do) |
+| `/_foyer/access` | A page (`GET`) with what the user may do, from Kubernetes' own reviews: `namespace` lists the rules there, and `verb` and `resource`, with an optional `name`, ask "can I?". With several clusters, `cluster` names one. See [what may I do](#what-may-i-do) |
 
-Planned routes currently return 404. The start page (`/`), logout confirmation
+The start page (`/`), logout confirmation
 (`/auth/logged-out`), probes (`/healthz`, `/readyz`) and static assets under `/_foyer/`
 also exist. `/readyz` records successful initial issuer discovery; it is not a live
 check of the issuer, API server or shared-watch permissions.
@@ -248,7 +248,7 @@ Rules:
 - **Answers from Kubernetes are never replaced.** A 403 from RBAC, a 404 or a 409 is the
   API server's answer and reaches the tab as its JSON. Interruptions are only what
   krm-foyer itself decided. For a 403, [`/_foyer/access`](#what-may-i-do) is where a
-  person will be able to investigate the refusal once that page exists.
+  person can look into the refusal.
 - **Every refusal is one log line**, whoever refused: `"msg":"refused"`, with `by`
   (`krm-foyer` or `kubernetes`), the `user` as the issuer named them once the request
   has a session, the `route`, method and path (never the query), and the reason. That is
@@ -317,20 +317,39 @@ SelfSubjectAccessReview through `/k8s` says whether the user may do one thing, a
 SelfSubjectRulesReview lists what they may do in a namespace. Without a scope layer,
 those native answers are exactly what requests through krm-foyer will get.
 
-For a person with a browser tab, the planned `/_foyer/access` page will provide:
+For a person with a browser tab, `/_foyer/access` provides:
 
 - **The rules for a namespace,** from a SelfSubjectRulesReview sent with the user's own
   token, as a table of resources and verbs. When Kubernetes marks the answer incomplete,
-  which it does for authorizers that cannot list rules, the page says so in plain words.
+  which it does for authorizers that cannot list rules, or reports an error with it, the page
+  says so in plain words.
 - **A "can I?" form** (verb, resource, namespace, optionally a name) answered by a
   SelfSubjectAccessReview, which is authoritative for every authorizer. The form is a
-  `GET`; asking changes nothing.
+  `GET`; asking changes nothing. A resource is written `deployments.apps` or `pods/log`, and
+  the answer repeats the question with its API group: Kubernetes also answers about a
+  resource that does not exist. When an authorizer failed, the answer is that Kubernetes
+  could not tell, not a no.
 - **A page only.** Code uses the native reviews above; a second JSON shape for the same
   answer would only be something to keep in step.
 - **Signed-in users only, about themselves.** Anonymous visitors get the 401
   [interruption](#interruptions). Reviews are audited as the user, and rate-limited per
   session.
 - **It shows no objects and changes nothing.** Rules and answers, not a resource browser.
+- **What krm-foyer does not serve stays unserved.** RBAC may allow `pods/exec`, and the page
+  then says that krm-foyer refuses it all the same.
+
+| Situation | Status |
+| --- | --- |
+| Nothing asked | 200 with the forms; the API server is asked nothing |
+| Not a question: a value that is not a name, given twice, or missing | 400, the page with the reason; nothing is asked |
+| No cluster named when there are several, or one named when there is one | 400, the same |
+| A cluster that is not served | 404, the same |
+| The API server refuses the review | Its own status, and its message on the page |
+| The API server fails, or redirects | 503 [interruption](#interruptions), never a no |
+| The question is answered, and the rules for its namespace are not | 200 with the answer, and why the list is missing |
+
+One review for the question and one for the rules, both within 10 seconds, are sent through
+the gate, so they count as one request of the session.
 
 **Review grants before deploying.** An existing application may enforce rules that its
 users' Kubernetes grants do not express. Once krm-foyer serves those users, every grant

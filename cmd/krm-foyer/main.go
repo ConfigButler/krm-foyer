@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ConfigButler/krm-foyer/internal/access"
 	"github.com/ConfigButler/krm-foyer/internal/auth"
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
@@ -396,8 +397,12 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 	if err != nil {
 		return nil, nil, err
 	}
+	may, err := access.New(access.Config{API: l.kubernetes.API, RootCAs: l.kubernetes.RootCAs, Gate: g})
+	if err != nil {
+		return nil, nil, err
+	}
 	return server.New(server.Config{
-		Version: version, API: l.kubernetes.API, Kubernetes: api, Stream: streams, WhoAmI: streams.WhoAmI(),
+		Version: version, API: l.kubernetes.API, Access: may, Kubernetes: api, Stream: streams, WhoAmI: streams.WhoAmI(),
 		Check: login.Check(l.kubernetes.API, streams.Identify), Auth: login.Handler(), Ready: login.Ready,
 	}), login.Run, nil
 }

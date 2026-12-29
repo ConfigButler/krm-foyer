@@ -341,6 +341,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 		"/k8s/api/v1/namespaces",
 		"/k8s/apis/apps/v1/namespaces/team-a/deployments?labelSelector=app%3Dweb&limit=10",
 		"/k8s/api/v1/namespaces/team-a/pods/web-0/log?container=app&follow=true",
+		"/_foyer/access?namespace=team-a&verb=get&resource=deployments.apps%2Fscale",
 	} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Sec-Fetch-Dest", "document")
