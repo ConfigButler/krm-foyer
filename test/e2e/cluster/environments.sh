@@ -8,12 +8,13 @@
 set -euo pipefail
 
 : "${IMAGE:?set IMAGE to the environments operator image to deploy}"
-CLUSTER_NAME="${CLUSTER_NAME:-krm-foyer-e2e}"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 example="$repo/examples/environments"
 E2E_DIR="${E2E_DIR:-$repo/.e2e}"
 [ -f "$E2E_DIR/env" ] || { echo "no fixture; run task e2e-up first" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$E2E_DIR/env" # CLUSTER_NAME, as start-cluster.sh used it
 export KUBECONFIG="$E2E_DIR/kubeconfig"
 
 echo "== the environments example's resources and operator"

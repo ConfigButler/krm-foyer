@@ -31,7 +31,8 @@ list/watch recovery, while a browser reconnect receives a fresh snapshot. The
 
 Use a native watch when the page needs the original objects, status changes included, or a
 selector that a stream does not take, such as a field selector. It goes through the same
-session gate and API-server authorization, and a reconnect resumes without a new list. The
+session gate and API-server authorization. A reconnect resumes without a new list, as long as
+the API server still has the changes since; otherwise the connector lists again. The
 [environments example](../examples/environments) uses one. See
 [native watches](bounds.md#native-watches).
 

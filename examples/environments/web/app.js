@@ -37,25 +37,38 @@ function signedOut() {
 }
 
 // What was typed and not sent, kept in this tab across the page load that signing in is. It
-// says whose it is, so that the next person to sign in here does not get it.
+// says whose it is, so that the next person to sign in here does not get it. It is a
+// convenience: a browser that refuses storage, or a draft that does not parse, costs the draft
+// and nothing else.
 const draft = {
   fields: ['name', 'size', 'purpose'],
+  typed() {
+    return Object.fromEntries(this.fields.map((f) => [f, $(f).value]));
+  },
   save() {
-    const typed = Object.fromEntries(this.fields.map((f) => [f, $(f).value]));
-    sessionStorage.setItem('environments-draft', JSON.stringify({ me, typed }));
+    try {
+      sessionStorage.setItem('environments-draft', JSON.stringify({ me, typed: this.typed() }));
+    } catch { /* not kept */ }
   },
   restore() {
-    const kept = JSON.parse(sessionStorage.getItem('environments-draft') || 'null');
+    let kept = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem('environments-draft'));
+    } catch { /* nothing to restore */ }
     if (kept?.me !== me) {
       this.forget();
       return;
     }
     for (const f of this.fields) {
-      $(f).value = kept.typed[f];
+      if (typeof kept.typed?.[f] === 'string') {
+        $(f).value = kept.typed[f];
+      }
     }
   },
   forget() {
-    sessionStorage.removeItem('environments-draft');
+    try {
+      sessionStorage.removeItem('environments-draft');
+    } catch { /* nothing was kept */ }
   },
 };
 
@@ -159,14 +172,15 @@ const attempt = (path, options) => k8s(path, options).catch(() => null);
 // ask makes the request. Sending it again is always safe, because the name is chosen here and
 // not by the server: Kubernetes stores one object of a name, however often it is sent.
 async function ask() {
-  const name = $('name').value;
-  const spec = { requester: me, size: $('size').value, purpose: $('purpose').value };
+  const typed = draft.typed();
+  const { name, size, purpose } = typed;
+  const spec = { requester: me, size, purpose };
   const answer = await attempt(requests, {
     method: 'POST',
     body: { apiVersion: `${group}/v1`, kind: 'EnvironmentRequest', metadata: { name }, spec },
   });
   if (answer?.outcome === 'ok') {
-    sent(name);
+    sent(typed);
     return;
   }
   if (answer?.outcome === 'signed-out') {
@@ -185,25 +199,28 @@ async function ask() {
   if (there?.outcome === 'ok') {
     const same = Object.keys(spec).every((k) => (there.object.spec[k] ?? '') === spec[k]);
     if (same) {
-      sent(name);
+      sent(typed);
     } else {
       say(`There is another request named ${name}. Choose another name.`, 'conflict');
     }
   } else if (there?.outcome === 'signed-out') {
     signedOut();
   } else if (there?.outcome === 'missing') {
-    say(`The request for ${name} did not arrive. What you typed is still here: ask again.`, 'error');
+    // Not there now, which is not the same as never: it can still be on its way.
+    say(`The request for ${name} is not there, but may still arrive. What you typed is still here. Ask again: it is never made twice.`, 'unknown');
   } else {
     say(`No answer came, so it is not known whether the request for ${name} arrived. Ask again when you are back online: it is never made twice.`, 'unknown');
   }
 }
 
 // sent says what is known now, which is not that there is an environment. The rest arrives
-// through the watch.
-function sent(name) {
-  draft.forget();
-  $('new-request').reset();
-  say(`Your request for ${name} was received. Follow it below.`, 'ok');
+// through the watch. The form is cleared of what was sent, and not of what was typed since.
+function sent(typed) {
+  if (draft.fields.every((f) => $(f).value === typed[f])) {
+    draft.forget();
+    $('new-request').reset();
+  }
+  say(`Your request for ${typed.name} was received. Follow it below.`, 'ok');
 }
 
 async function start() {

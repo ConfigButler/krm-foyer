@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -230,7 +231,51 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 		expectStage(tab, name, "ready")
 	})
 
-	It("keeps what was typed when a request did not arrive, and sends it once when asked again", func() {
+	// The request is held until the next one is half typed.
+	It("does not clear away what was typed while a request was on its way", func() {
+		name := environmentName()
+		fill(name, "small", "the first")
+		run(tab, chromedp.Evaluate[chromedp.Void](`(() => {
+			const real = window.fetch;
+			const held = new Promise((release) => { window.release = release; });
+			window.fetch = async (url, init) => {
+				if (init?.method !== 'POST') return real(url, init);
+				window.fetch = real;
+				await held;
+				return real(url, init);
+			};
+		})()`), ask)
+		fill("the-next", "large", "half a sentence")
+		run(tab, chromedp.Evaluate[chromedp.Void](`window.release()`))
+		expectStatus(tab, "ok", name+" was received")
+		Expect([]string{field("name"), field("size"), field("purpose")}).
+			To(Equal([]string{"the-next", "large", "half a sentence"}))
+		Expect(inPage(tab, `JSON.stringify(sessionStorage)`)).To(ContainSubstring("half a sentence"))
+	})
+
+	It("works without its draft, when the browser refuses storage or the draft is broken", func() {
+		name := environmentName()
+		run(tab, chromedp.Evaluate[chromedp.Void](`(() => {
+			for (const f of ['getItem', 'setItem', 'removeItem']) {
+				Storage.prototype[f] = () => { throw new DOMException('refused', 'SecurityError'); };
+			}
+		})()`))
+		fill(name, "small", "")
+		run(tab, ask)
+		expectStatus(tab, "ok", name+" was received")
+		Expect(field("name")).To(BeEmpty())
+
+		// Loading the page again gives storage back.
+		for _, broken := range []string{`{`, `{"me":"` + aliceK8sName + `"}`, `{"me":"` + aliceK8sName + `","typed":{"name":7}}`} {
+			run(tab, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("signed-in")))
+			Expect(inPage(tab, `sessionStorage.setItem('environments-draft', `+strconv.Quote(broken)+`), 'set'`)).To(Equal("set"))
+			run(tab, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("signed-in")))
+			expectLive(tab, "live")
+			Expect(field("name")).To(BeEmpty(), "%s", broken)
+		}
+	})
+
+	It("keeps what was typed when a request is not there, and sends it once when asked again", func() {
 		name := environmentName()
 		fill(name, "small", "kept")
 		run(tab, chromedp.Evaluate[chromedp.Void](`(() => {
@@ -241,7 +286,7 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 				throw new TypeError('the connection broke');
 			};
 		})()`), ask)
-		expectStatus(tab, "error", "did not arrive")
+		expectStatus(tab, "unknown", "may still arrive")
 		Expect(field("purpose")).To(Equal("kept"))
 		run(tab, ask)
 		expectStatus(tab, "ok", "was received")

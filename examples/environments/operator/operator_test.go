@@ -107,18 +107,45 @@ func TestReady(t *testing.T) {
 	}
 }
 
-// The work takes at least the pace, however often the request is looked at meanwhile.
+// The work takes at least the pace, however often the request is looked at meanwhile, and at
+// most a second more. What is looked at is what the API server stored, whose times have no
+// fractions: wherever in a second the decision falls, the pace is kept.
 func TestThePace(t *testing.T) {
-	b := newBench()
-	r := ask("shop", "1", "small")
-	for _, wait := range []time.Duration{0, 600 * time.Millisecond} {
-		b.now = b.now.Add(wait)
-		again, err := b.reconcile(t.Context(), r)
-		if err != nil || again != time.Second-wait || len(b.cluster.Actions()) != 0 {
-			t.Fatalf("after %v: look again in %v, %v, with %v", wait, again, err, b.cluster.Actions())
+	for _, into := range []time.Duration{0, time.Millisecond, 500 * time.Millisecond, 999 * time.Millisecond} {
+		b := newBench()
+		b.now = b.now.Add(into)
+		decided := b.now
+		r := ask("shop", "1", "small")
+		if again, err := b.reconcile(t.Context(), r); err != nil || again != b.pace {
+			t.Fatalf("decided %v into a second: look again in %v, %v", into, again, err)
+		}
+		for _, after := range []time.Duration{0, b.pace / 2, b.pace - time.Millisecond} {
+			b.now = decided.Add(after)
+			r = stored(t, r)
+			again, err := b.reconcile(t.Context(), r)
+			if err != nil || again <= 0 || len(b.cluster.Actions()) != 0 {
+				t.Fatalf("decided %v into a second, %v after: look again in %v, %v, with %v", into, after, again, err, b.cluster.Actions())
+			}
+		}
+		b.settle(t, stored(t, r))
+		if took := b.now.Sub(decided); took < b.pace || took > b.pace+time.Second {
+			t.Errorf("decided %v into a second: took %v, want %v and at most a second more", into, took, b.pace)
 		}
 	}
-	b.settle(t, r)
+}
+
+// stored is r as it comes back from the API server, by the conversions main.go uses.
+func stored(t *testing.T, r *request) *request {
+	t.Helper()
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := &request{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u, back); err != nil {
+		t.Fatal(err)
+	}
+	return back
 }
 
 // Nothing is made before the decision is stored: an operator that stopped in between would

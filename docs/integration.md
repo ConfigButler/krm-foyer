@@ -52,7 +52,7 @@ Send only what the user changed, on the version they were looking at:
 ```js
 const { uid, resourceVersion, patch } = store.captureSave(id);
 const saved = await k8s(path, { method: 'PATCH', contentType: 'application/merge-patch+json',
-  body: { ...patch, metadata: { uid, resourceVersion } } });
+  body: { ...patch, metadata: { ...patch.metadata, uid, resourceVersion } } });
 ```
 
 - The `resourceVersion` makes the save conditional: if anyone changed the object in the
@@ -72,7 +72,8 @@ A connection can break after the request arrived and before the answer came back
 page cannot tell. So it must not say "failed", and must not quietly send it again.
 
 - **A create under a name you chose** can be looked up, and sent again safely: Kubernetes
-  stores one object of a name. A 409 on the second try means that something of that name is
+  stores one object of a name. A 404 says that it is not there now, not that it never will
+  be: the first request can still be on its way. A 409 on the second try means that something of that name is
   there, so read it, and compare it with what was asked. The environments example does this.
 - **Never use `generateName` for something that must not happen twice.** Every attempt makes a
   new object, and you have no name to look up.
@@ -131,8 +132,8 @@ connection recovers on its own and there is nothing to do. When it is true:
 | --- | --- |
 | `UNAUTHENTICATED` | The session ended. Treat it as `signed-out` |
 | `FORBIDDEN` | The user may not follow this, or no longer. Access is [checked again](bounds.md#the-recheck) while the view is open, so this can come at any moment |
-| `SCOPE_INVALID` | The page asked for something that is not there: a mistake in the page, or a resource not installed |
-| `INTERNAL` | Something is wrong on the server; its log says what |
+| `SCOPE_INVALID` | A stream only: the page asked for something that is not there, by a mistake in the page or because the resource is not installed |
+| `INTERNAL` | From a stream: something is wrong on the server; its log says what. From a native watch: any other refusal by Kubernetes, a resource that is not there (404) included, so show the `message` first |
 
 **A broken connection says nothing about the work.** The controller goes on without the page.
 Show that progress is unknown for the moment, not that it failed. Also attach
@@ -150,7 +151,10 @@ everything the page held in memory. So:
 - Before that, put what was typed in `sessionStorage`, with the Kubernetes name of the user it
   belongs to. After signing in, restore it only for that same user, and otherwise throw it away:
   the next person at this browser may be somebody else.
-- Remove it once it is sent, and when the user signs out on purpose.
+- Remove it once it is sent, and when the user signs out on purpose. Leave what was typed
+  while the request was on its way.
+- A browser can refuse storage, and what is in it can be broken. Catch both: that costs the
+  draft, and must not stop the page.
 - Restoring an **edit** needs the `resourceVersion` it was made on too, so that a save after
   the break is as conditional as one before it. krm-stream's store cannot take a draft back
   yet, so the hello example loses unsaved edits here.

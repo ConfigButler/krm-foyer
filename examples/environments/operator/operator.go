@@ -89,7 +89,8 @@ func (o *operator) reconcile(ctx context.Context, r *request) (time.Duration, er
 	if decision == nil {
 		return o.decide(ctx, r)
 	}
-	if left := decision.LastTransitionTime.Add(o.pace).Sub(o.now()); left > 0 {
+	// Kubernetes stores times in whole seconds, so the decision was up to a second later than it says.
+	if left := decision.LastTransitionTime.Add(o.pace + time.Second).Sub(o.now()); left > 0 {
 		return left, nil
 	}
 	return 0, o.provide(ctx, r)
