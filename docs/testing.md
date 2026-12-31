@@ -307,7 +307,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   `/auth/whoami` names, once, whatever identities the browser forges, and a page's backend, or a
   route that asks no check, is given none. With krm-foyer stopped, nothing gets through. A unit test compares the form with the
   page appended with the query form, over hostile pages, methods and options: every answer is
-  the same but for the `200`.
+  the same.
 - **Streams** (in the `foyer` label), of ConfigMaps, which are not shared: bob streams
   the ConfigMaps RBAC lets him read, gets the
   snapshot and then a change made while he watches, and the audit log names bob, and

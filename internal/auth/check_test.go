@@ -158,7 +158,7 @@ func TestCheckSignedOut(t *testing.T) {
 	}
 }
 
-// Signed in, the gate's answer is 204 and nothing more; with identity=true it is the
+// Signed in, the gate's answer is 200 and nothing more; with identity=true it is the
 // API server's answer, with the session's display name and connector, in one header.
 // The identity is asked about the request the ingress forwards, and a browser's own
 // copy of the header is never what comes back.
@@ -176,7 +176,7 @@ func TestCheckSignedIn(t *testing.T) {
 	_, s := b.session()
 
 	gate := b.do(http.MethodGet, "/auth/check", http.Header{IdentityHeader: {forgedIdentity}})
-	if gate.code != http.StatusNoContent || gate.header.Get(IdentityHeader) != "" || gate.header.Get("Cache-Control") != "no-store" {
+	if gate.code != http.StatusOK || gate.header.Get(IdentityHeader) != "" || gate.header.Get("Cache-Control") != "no-store" {
 		t.Errorf("the page gate: %d %v", gate.code, gate.header)
 	}
 	if n := len(f.calls()); n != 0 {
@@ -186,7 +186,7 @@ func TestCheckSignedIn(t *testing.T) {
 	got := b.do(http.MethodGet, "/auth/check?identity=true", http.Header{
 		IdentityHeader: {forgedIdentity}, "X-Forwarded-Uri": {"/public/vote"},
 	})
-	if got.code != http.StatusNoContent {
+	if got.code != http.StatusOK {
 		t.Fatalf("identity: %d %s", got.code, got.body)
 	}
 	id := decodeIdentity(t, got.header)
@@ -247,7 +247,7 @@ func TestCheckHoldsWritesToTheCSRFRules(t *testing.T) {
 	}
 
 	ok := post(http.Header{"Origin": {h.foyer.URL}, csrfKey: {s.CSRFToken}})
-	if ok.code != http.StatusNoContent || decodeIdentity(t, ok.header).UserInfo.Username != aliceInfo.Username {
+	if ok.code != http.StatusOK || decodeIdentity(t, ok.header).UserInfo.Username != aliceInfo.Username {
 		t.Errorf("a write with proof: %d %v", ok.code, ok.header)
 	}
 	if asked := f.calls(); len(asked) != 1 || asked[0].Method != http.MethodPost {
@@ -296,7 +296,7 @@ func TestCheckOptions(t *testing.T) {
 		t.Errorf("asked who the user is for %d bad checks", n)
 	}
 	for _, query := range []string{"", "identity=true", "redirect=true", "redirect=true&identity=true"} {
-		if got := b.do(http.MethodGet, "/auth/check?"+query, nil); got.code != http.StatusNoContent {
+		if got := b.do(http.MethodGet, "/auth/check?"+query, nil); got.code != http.StatusOK {
 			t.Errorf("%q: %d %s", query, got.code, got.body)
 		}
 	}
@@ -312,7 +312,7 @@ func TestCheckPerCluster(t *testing.T) {
 	b.login(alice, "/")
 	for _, cluster := range []string{"team-a", "team-b"} {
 		got := b.do(http.MethodGet, "/auth/check?identity=true&cluster="+cluster, http.Header{IdentityHeader: {forgedIdentity}})
-		if got.code != http.StatusNoContent {
+		if got.code != http.StatusOK {
 			t.Fatalf("%s: %d %s", cluster, got.code, got.body)
 		}
 		if id := decodeIdentity(t, got.header); id.Cluster != cluster {
@@ -323,7 +323,7 @@ func TestCheckPerCluster(t *testing.T) {
 		t.Fatalf("asked %s", got)
 	}
 	// Whether a browser is signed in depends on no cluster.
-	if got := b.do(http.MethodGet, "/auth/check", nil); got.code != http.StatusNoContent || got.header.Get(IdentityHeader) != "" {
+	if got := b.do(http.MethodGet, "/auth/check", nil); got.code != http.StatusOK || got.header.Get(IdentityHeader) != "" {
 		t.Errorf("the page gate: %d %v", got.code, got.header)
 	}
 	for query, want := range map[string]int{
@@ -408,8 +408,8 @@ var askedPages = []string{
 
 // An ingress may append the page to the check's path rather than name it in a header, and
 // ask with the browser's own method (Envoy does both). The answer is the one it would get
-// the other way, for whatever page and whatever method, but that yes is a 200. So nothing in
-// the page means anything to the check, and no write is ever taken for a read.
+// the other way, for whatever page and whatever method. So nothing in the page means
+// anything to the check, and no write is ever taken for a read.
 func TestAnAppendedPageIsCheckedAsAForwardedOne(t *testing.T) {
 	h, f := checkHarness(t, LoginConfig{})
 	in, out := h.browser(), h.browser()
@@ -444,8 +444,7 @@ func TestAnAppendedPageIsCheckedAsAForwardedOne(t *testing.T) {
 				}
 				want := tc.b.ask(http.MethodGet, "/auth/check?"+options, forwarded)
 				got := tc.b.ask(tc.method, "/auth/check/"+options+page, appended)
-				if want.code == http.StatusNoContent {
-					want.code = http.StatusOK
+				if want.code == http.StatusOK {
 					yes++
 				}
 				if tc.method == http.MethodHead {

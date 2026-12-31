@@ -371,8 +371,8 @@ design rejected below: the ingress never sends anything to the API server.
 
 | Situation | Answer |
 | --- | --- |
-| Signed in, and the request may be made | `204`, with `Cache-Control: no-store` |
-| With `?identity=true` | `204` and a `Krm-Foyer-Identity` header: see [identity](#identity-for-a-domain-backend) |
+| Signed in, and the request may be made | `200` with no body, and `Cache-Control: no-store` |
+| With `?identity=true` | `200` and a `Krm-Foyer-Identity` header: see [identity](#identity-for-a-domain-backend) |
 | No session | `401`, the interruption `/k8s` gives: a `Status` for code, a page with a **Sign in** link for a person |
 | No session, `?redirect=true`, and a page load | `302` to `/auth/login?return_to=<page>` |
 | A write without the session's CSRF proof, or from another origin | `403`, `CSRFProofRequired` or `CrossOriginRequest`, as for `/k8s` |
@@ -383,8 +383,7 @@ design rejected below: the ingress never sends anything to the API server.
 #### The page appended
 
 Some ingresses, Envoy among them, cannot say in a header which page they ask about: they put a
-prefix before the page's path, ask with the browser's own method, and take only a `200` for a
-yes. For them the same check is at **`/auth/check/<options>`**, with the page right behind it.
+prefix before the page's path, and ask with the browser's own method. For them the same check is at **`/auth/check/<options>`**, with the page right behind it.
 The options are those of the query, in one path segment:
 
 | The ingress's prefix | The browser asks for | krm-foyer is asked |
@@ -394,7 +393,7 @@ The options are those of the query, in one path segment:
 | `/auth/check/identity=true&cluster=team-a` | `/teams/team-a/` | `/auth/check/identity=true&cluster=team-a/teams/team-a/` |
 
 - **It takes every method,** and the check is of that one.
-- **A yes is a `200`** with no body, instead of a `204`. Every other answer is the same.
+- **Every answer is the same** as in the table above.
 - **Everything from the slash after the options is the page,** its query included. A page's
   own `identity=true`, `redirect=true`, `cluster=` or `return_to=` is never an option of the check.
 - **The prefix must have its options.** With `/auth/check` alone, the page's first segment is
