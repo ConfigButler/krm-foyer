@@ -209,12 +209,12 @@ Security items need tests that try to get past the boundary.
       a pending spec are in
       [rollout-connections.md](investigations/rollout-connections.md)
 - [x] Routing recipes for one shared domain: a Gateway API `HTTPRoute`, a Traefik
-      `IngressRoute` and an nginx server block (all run by the e2e fixture, nginx's
-      copied from the document), and a Vite dev-server proxy (written, not run). See
+      `IngressRoute` and an nginx server block (all run by the e2e fixture, nginx's and
+      Gateway API's copied from the document), and a Vite dev-server proxy (written, not run). See
       [ingress](ingress.md)
 - [x] `requireSession()` in the browser helper for navigation to login
-- [x] Login gate: `GET /auth/check` for an ingress gating the application's pages, with
-      nginx and Traefik recipes
+- [x] Login gate: `/auth/check` for an ingress gating the application's pages, with
+      nginx, Traefik and Envoy Gateway recipes, all run by the e2e fixture
 - [x] Identity from the check for a domain backend, never the token
       (`?identity=true`, `Krm-Foyer-Identity`), asked for by Voter
 - [x] Room Pass's QR login run end to end through krm-foyer: Room Pass 2.0.0 and its

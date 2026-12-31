@@ -25,17 +25,17 @@ If you have no reason to do otherwise, do this:
    [`requireSession()`](frontend.md#getting-started-quickly), not from the ingress. It works
    everywhere, and a gate in the ingress [protects nothing more](#how-to-deploy-it).
 7. **Ask [`/auth/check`](#the-check) from the ingress only when a backend of your own must know
-   who the user is,** and use Traefik or nginx for that.
+   who the user is.** There are [recipes](#recipes) for Traefik, nginx and Envoy Gateway.
 
 | Ingress | Routing, streams and login | `/auth/check` |
 | --- | --- | --- |
 | Traefik | Yes | Yes |
 | nginx, configured by you | Yes | Yes, with njs for the login gate |
-| Envoy Gateway | Yes, with `timeouts` | [No](#recipes) |
-| Another gateway on Envoy (Istio, Cilium, Contour) | Not tested. Expect Envoy Gateway's answers | Not tested. Expect no |
+| Envoy Gateway | Yes, with `timeouts` | Yes, [with the page appended](#the-page-appended) |
+| Another gateway on Envoy (Istio, Cilium, Contour) | Not tested. Expect Envoy Gateway's answers | Not tested. It needs external authorization over HTTP that puts a prefix before the page's path |
 | ingress-nginx | Retired by Kubernetes: do not start with it | |
 
-A yes or a no without "not tested" has an e2e spec behind it.
+A yes without "not tested" has an e2e spec behind it.
 
 ## Decision (2026-10-01): both TLS models
 
@@ -376,17 +376,43 @@ design rejected below: the ingress never sends anything to the API server.
 | With [several clusters](clusters.md), `?identity=true` that does not name one cluster, as `&cluster=<name>` | `400`; `404` for a name that is not served |
 | An option other than those, or a bad `X-Forwarded-Method` | `400`, so that a typo such as `identity=1` fails loudly |
 
+#### The page appended
+
+Some ingresses, Envoy among them, cannot say in a header which page they ask about: they put a
+prefix before the page's path, ask with the browser's own method, and take only a `200` for a
+yes. For them the same check is at **`/auth/check/<options>`**, with the page right behind it.
+The options are those of the query, in one path segment:
+
+| The ingress's prefix | The browser asks for | krm-foyer is asked |
+| --- | --- | --- |
+| `/auth/check/redirect=true` | `/admin/x?tab=1` | `/auth/check/redirect=true/admin/x?tab=1` |
+| `/auth/check/identity=true` | `/public/vote` | `/auth/check/identity=true/public/vote` |
+| `/auth/check/identity=true&cluster=team-a` | `/teams/team-a/` | `/auth/check/identity=true&cluster=team-a/teams/team-a/` |
+
+- **It takes every method,** and the check is of that one.
+- **A yes is a `200`** with no body, instead of a `204`. Every other answer is the same.
+- **Everything from the slash after the options is the page,** its query included. A page's
+  own `identity=true`, `redirect=true`, `cluster=` or `return_to=` is never an option of the check.
+- **Without a page it is a `400`,** and so is a prefix without options, `/auth/check`, as the
+  page's first segment is then no option. Such a mistake lets nobody through.
+
+#### What the check trusts
+
 The check is of **the request the ingress forwards**, not of the check's own request.
 krm-foyer reads three things from it, all of which the browser could equally send to
 krm-foyer itself, so none is trusted for more than that:
 
-- **The method,** from `X-Forwarded-Method`. A method other than `GET` or `HEAD` is a
+- **The method,** from `X-Forwarded-Method`, or the check's own when the page is appended. A method other than `GET` or `HEAD` is a
   write, and needs what a write to `/k8s` needs: the session's CSRF token in
   `X-CSRF-Token`, and `Origin` (or `Sec-Fetch-Site: same-origin`) naming krm-foyer's
-  origin. Without the header the check is of a `GET`. Methods are case-sensitive, so
-  `get` is a write. **The ingress must set this header itself** (Traefik always does;
-  the nginx recipe below sets it), or a browser's own copy decides how a write is checked.
-- **The page,** from `X-Forwarded-Uri` (Traefik) or `X-Original-URI` (nginx). It is
+  origin. Methods are case-sensitive, so `get` is a write.
+  - At `GET /auth/check` without the header, the check is of a `GET`. **The ingress must set
+    this header itself** (Traefik always does; the nginx recipe below sets it), or a browser's
+    own copy decides how a write is checked.
+  - With the page appended, the header is not needed, and a browser's own copy can only turn a
+    read into a write: a check asked with `POST` is of a write, whatever the header says.
+- **The page,** from `X-Forwarded-Uri` (Traefik) or `X-Original-URI` (nginx), or from the path
+  when it is appended, and then from nowhere else. It is
   validated as a local path exactly like `return_to`, and anything else becomes `/`. It
   only decides where the login returns to.
 - **The browser's own headers:** `Cookie`, `Origin`, `X-CSRF-Token`, and the
@@ -396,7 +422,7 @@ krm-foyer itself, so none is trusted for more than that:
 
 ### Identity for a domain backend
 
-With `?identity=true`, a `204` carries one header, `Krm-Foyer-Identity`: the unpadded
+With `identity=true`, a yes carries one header, `Krm-Foyer-Identity`: the unpadded
 base64url encoding of this JSON.
 
 ```json
@@ -443,15 +469,16 @@ What the deployment must get right, because krm-foyer cannot check it:
 
 - **The ingress removes the browser's copy of `Krm-Foyer-Identity`** before it adds
   krm-foyer's. Traefik's ForwardAuth does this for every header in
-  `authResponseHeaders`; the nginx recipe below overwrites it. The e2e suite sends a
-  forged one through Traefik and checks the backend never sees it.
+  `authResponseHeaders`, and Envoy Gateway for `headersToBackend`; the nginx recipe below
+  overwrites it. The e2e suite sends a forged one through Traefik and Envoy Gateway and checks
+  the backend never sees it.
 - **Only the ingress reaches the backend,** on a route that always asks the check, so
   that nothing can send it a header the check did not write. A NetworkPolicy admitting only
   the ingress to the backend's port is the way to enforce that. Room Pass contained its
   own header trust the same way.
 - **The backend's route asks with `identity=true`.** A page-gate route (no identity)
-  does not remove the header, so a backend behind it would believe whatever the browser
-  sent.
+  does not remove the header by itself, so a backend behind it would believe whatever the
+  browser sent. The Envoy Gateway recipe removes it there.
 
 ### Recipes
 
@@ -634,20 +661,89 @@ off-site. The e2e fixture runs this recipe as written here
 front of krm-foyer, and walks a login from a gated page with several parameters, with
 percent-encoding and a literal `+`, and with parameters named like the login's own.
 
-**Envoy: route, but do not ask `/auth/check`.** Envoy's external authorization over HTTP, which
-Envoy Gateway's `SecurityPolicy` (`extAuth.http`) sets up, expects other answers than
-`/auth/check` gives:
+**Envoy Gateway, with a `SecurityPolicy`.** Its external authorization over HTTP
+(`extAuth.http`) asks with the browser's own method, puts `path` before the page's own path and
+query, and takes only a `200` for a yes, so it uses [the form with the page
+appended](#the-page-appended). Beside [the `HTTPRoute`](#decision-2026-10-01-sharing-one-domain-with-other-services)
+and its `BackendTLSPolicy` for krm-foyer, under which Envoy asks the check over verified TLS too,
+the gated pages and the domain backend each have a route and a policy of their own:
 
-| Envoy | So |
-| --- | --- |
-| Takes only a `200` for a yes, and gives the browser any other answer | A signed-in browser gets the check's empty `204` in place of the page |
-| Asks with the method of the browser's request | Every write gets a 404: the check is a `GET` |
-| Does not say which page it asks about, unless in the path of the question | The login returns to `/`, not to the page |
+```yaml
+# Pages behind the login gate. The policy goes before its route, so that the route is never
+# there without it.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: workspaces-pages
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: workspaces-pages }]
+  extAuth:
+    # What the check reads. Envoy sends no other header of the browser's.
+    headersToExtAuth: [Cookie, Origin, X-CSRF-Token, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-Site]
+    http:
+      backendRefs: [{ name: krm-foyer, port: 443 }]
+      # Not pathOverride: the login would not know which page to return to.
+      path: /auth/check/redirect=true
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: workspaces-pages
+spec:
+  parentRefs: [{ name: public }]
+  hostnames: [workspaces.example.com]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /admin }
+      # This check says nothing about who the user is, so the browser may not either.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+      backendRefs: [{ name: workspaces-frontend, port: 8443 }]
+---
+# A domain backend that must know who the user is.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: workspaces-domain
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: workspaces-domain }]
+  extAuth:
+    headersToExtAuth: [Cookie, Origin, X-CSRF-Token, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-Site]
+    http:
+      backendRefs: [{ name: krm-foyer, port: 443 }]
+      path: /auth/check/identity=true
+      # Replaces the browser's copy with krm-foyer's.
+      headersToBackend: [Krm-Foyer-Identity]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: workspaces-domain
+spec:
+  parentRefs: [{ name: public }]
+  hostnames: [workspaces.example.com]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /public }
+      # Not Krm-Foyer-Identity here: this comes after the check, and would remove its answer.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Cookie] }
+      backendRefs: [{ name: workspaces-api, port: 8080 }]
+```
 
-It fails closed: nobody gets past it who should not. Gateway API's experimental `ExternalAuth`
-filter asks for a `200` too. The specs in
-[foyer_envoy_test.go](../test/e2e/foyer_envoy_test.go) show each row on Envoy Gateway, and fail
-once `/auth/check` learns to answer Envoy.
+Leave `failOpen` out: with it, a request passes unchecked whenever krm-foyer cannot be
+reached. Without it, nothing passes then. Envoy Gateway cleans a page's path before it asks
+(`//` becomes `/`), and sends a browser that encoded a slash or a backslash in it to the decoded
+path first, so the login returns to that path.
+
+The e2e fixture runs this recipe as written here, but for the host name. Its specs walk a login
+from a gated page with the queries of the nginx ones, try writes without CSRF proof, from
+another origin and claiming to be a `GET`, send forged identities, and stop krm-foyer.
+
+Gateway API's experimental `ExternalAuth` filter asks the same way: a `path` put before the
+page's, the browser's method, and a `200` for a yes. No spec runs it.
 
 ### Recipes for several clusters
 
@@ -722,6 +818,10 @@ spec:
 
 A backend that is about no cluster has one such middleware, for one fixed cluster. The e2e
 fixture runs the nginx recipe as written here, and the Traefik one for two clusters.
+
+**Envoy Gateway, several clusters.** The path is fixed there too, so each cluster has a
+`SecurityPolicy` and a route of its own, with `path: /auth/check/identity=true&cluster=team-a`.
+The fixture does not run this one; unit tests hold the check to the cluster in the options.
 
 ### How to deploy it
 

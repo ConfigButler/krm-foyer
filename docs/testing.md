@@ -298,6 +298,16 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   read the files only at start failed it. The fixture's own pair is put back afterwards. Unit
   tests hold what must not be served (missing, cut off, swapped and mismatched pairs) against
   a directory laid out as the kubelet mounts a Secret, and look for the key in the log.
+- **The check behind Envoy** (in the `foyer` label) runs the two recipes of
+  [ingress.md](ingress.md#recipes) as the document has them, on a real Envoy Gateway. A
+  signed-out visitor returns from the login to the exact page, with the queries the nginx recipe
+  is held to and with parameters named like the check's own options. A write reaches the backend
+  with the session's CSRF proof, and is refused without it, from another origin, and when the
+  browser claims in a header that it is a `GET`. A domain backend is given exactly whom
+  `/auth/whoami` names, once, whatever identities the browser forges, and the pages' backend is
+  given none. With krm-foyer stopped, nothing gets through. A unit test compares the form with the
+  page appended with the query form, over hostile pages, methods and options: every answer is
+  the same but for the `200`.
 - **Streams** (in the `foyer` label), of ConfigMaps, which are not shared: bob streams
   the ConfigMaps RBAC lets him read, gets the
   snapshot and then a change made while he watches, and the audit log names bob, and
@@ -498,11 +508,12 @@ on a NodePort of its own, under the same public name, whose two backends echo wh
 receive. Specs reach it with `fx.nginxBrowser()`. One user, `long-token@example.com`, has a
 token about as large as a session cookie can hold, for the limit every ingress has on headers.
 
-[envoy-door.sh](../test/e2e/cluster/envoy-door.sh) does the same for the Gateway API recipe, on
-Envoy Gateway: it copies the recipe out of ingress.md, and applies it with a Gateway and two
-backends of the fixture's ([envoy-door.yaml](../test/e2e/cluster/envoy-door.yaml)). Beside it are
-two routes that are not in the recipe: krm-foyer's without `timeouts`, which shows that Envoy
-does cut a stream there, and a page behind `/auth/check`, which shows what goes wrong. `task
+[envoy-door.sh](../test/e2e/cluster/envoy-door.sh) does the same on Envoy Gateway, for the Gateway
+API recipe and for the `SecurityPolicy` one of `/auth/check`: it copies both out of ingress.md, and
+applies them with a Gateway and two backends of the fixture's
+([envoy-door.yaml](../test/e2e/cluster/envoy-door.yaml)), which echo the page, method and identity
+they were given. Beside them is a route that is in neither recipe: krm-foyer's without
+`timeouts`, which shows that Envoy does cut a stream there. `task
 test-e2e` runs it and `task demo` does not. Specs reach it with `fx.envoyBrowser()`.
 
 At the end of front-door.sh,

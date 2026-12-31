@@ -143,7 +143,7 @@ one of them has to do with a cluster:
 | Is this browser signed in? `/auth/check` | No: there is one login and one session | One check for all |
 | Who is this user? `/auth/check?identity=true` | Yes: each cluster maps the token to a username and groups of its own | `/auth/check?identity=true&cluster=team-a`, one check per cluster |
 
-The second asks `team-a` itself, with the user's own token. The `204` carries the
+The second asks `team-a` itself, with the user's own token. A yes carries the
 [same identity](ingress.md#identity-for-a-domain-backend) as with one cluster, and says which
 cluster answered:
 
@@ -165,7 +165,7 @@ response only when it starts, so the backend ends it then.
 - **The backend must compare it.** A backend that acts on `team-a` refuses an identity
   whose `cluster` is anything else. The page's address may say one cluster and the check's
   another, and only the backend knows which one it is about to act on.
-- **A `204` is not permission to use the cluster.** It says who the user is there. When a
+- **A yes is not permission to use the cluster.** It says who the user is there. When a
   cluster refuses the question, the check passes on that refusal, but many clusters answer
   it for anyone who is signed in. What the user may do stays with the API server and, for
   its own data, the backend.
