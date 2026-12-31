@@ -2,7 +2,6 @@ package stream
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
-	"github.com/ConfigButler/krm-stream/gateway/kube"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/flowcontrol"
@@ -25,7 +25,6 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
-	"github.com/ConfigButler/krm-foyer/internal/recheck"
 )
 
 const (
@@ -53,6 +52,10 @@ type sharedAPI struct {
 	ssr http.HandlerFunc
 	// sar answers a SubjectAccessReview instead, when set.
 	sar http.HandlerFunc
+	// decide gives the whole status of a SubjectAccessReview instead, when set.
+	decide func(authorizationv1.SubjectAccessReviewSpec) authorizationv1.SubjectAccessReviewStatus
+	// identities is who a token belongs to instead, for a token in it.
+	identities map[string]authenticationv1.UserInfo
 	// watch answers a watch instead, when set.
 	watch http.HandlerFunc
 }
@@ -78,6 +81,12 @@ func (a *sharedAPI) allow(user string, ok bool) {
 	a.allowed[user] = ok
 }
 
+func (a *sharedAPI) setDecide(decide func(authorizationv1.SubjectAccessReviewSpec) authorizationv1.SubjectAccessReviewStatus) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.decide = decide
+}
+
 func (a *sharedAPI) serve(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	user, known := a.users[token]
@@ -89,7 +98,14 @@ func (a *sharedAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/apis/authentication.k8s.io/v1/selfsubjectreviews":
 		a.mu.Lock()
 		ssr := a.ssr
+		info, given := a.identities[token]
 		a.mu.Unlock()
+		if !given {
+			info = authenticationv1.UserInfo{
+				Username: user, UID: "uid-" + user, Groups: []string{"system:authenticated", "readers"},
+				Extra: map[string]authenticationv1.ExtraValue{"scopes": {"openid"}},
+			}
+		}
 		if ssr != nil {
 			ssr(w, r)
 			return
@@ -97,10 +113,7 @@ func (a *sharedAPI) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"apiVersion": "authentication.k8s.io/v1", "kind": "SelfSubjectReview",
-			"status": map[string]any{"userInfo": map[string]any{
-				"username": user, "uid": "uid-" + user, "groups": []string{"system:authenticated", "readers"},
-				"extra": map[string]any{"scopes": []string{"openid"}},
-			}},
+			"status": map[string]any{"userInfo": info},
 		})
 	case r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/subjectaccessreviews":
 		if user != sharedName {
@@ -118,7 +131,7 @@ func (a *sharedAPI) serve(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		a.reviews = append(a.reviews, review.Spec)
 		allowed := a.allowed[review.Spec.User] && review.Spec.ResourceAttributes.Resource == "notes"
-		sar := a.sar
+		sar, decide := a.sar, a.decide
 		a.mu.Unlock()
 		if sar != nil {
 			sar(w, r)
@@ -127,6 +140,9 @@ func (a *sharedAPI) serve(w http.ResponseWriter, r *http.Request) {
 		review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: allowed}
 		if !allowed {
 			review.Status.Reason = "no RBAC policy matched"
+		}
+		if decide != nil {
+			review.Status = decide(review.Spec)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review)
@@ -446,10 +462,9 @@ func TestASharedStreamAsksAboutEachUser(t *testing.T) {
 	}
 }
 
-// Decisions are reused across label selectors because the reviews ask about none
-// (see decisions.Authorize). krm-stream documents that since 0.7.0 and announces a
-// change to it; this fails if one comes anyway, for a stream that asks for a
-// selector: the key must then take it.
+// krm-stream reuses decisions across label selectors because its reviews ask about none.
+// This fails if they start to, for a stream that asks for a selector: its decisions must
+// then be kept by selector too, and docs/watches.md says they are not.
 func TestTheReviewsAskAboutNoSelector(t *testing.T) {
 	api := newSharedAPI(t)
 	f := sharedFoyer(t, api, byHeader{}, nil, time.Minute)
@@ -462,7 +477,7 @@ func TestTheReviewsAskAboutNoSelector(t *testing.T) {
 		}
 		verbs[attrs.Verb] = true
 		if attrs.LabelSelector != nil || attrs.FieldSelector != nil || attrs.Subresource != "" {
-			t.Errorf("the %s review asks about selectors or a subresource (%+v, %+v, %q): key decisions on them",
+			t.Errorf("the %s review asks about selectors or a subresource (%+v, %+v, %q): are decisions kept by them?",
 				attrs.Verb, attrs.LabelSelector, attrs.FieldSelector, attrs.Subresource)
 		}
 	}
@@ -582,6 +597,17 @@ func TestASharedStreamFailsClosed(t *testing.T) {
 				_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{}}`))
 			}
 		}},
+		// An authorization webhook that failed, whichever way it is set to fail, is no
+		// refusal of the user: the stream may come back.
+		"SubjectAccessReviews not evaluated": {token: userToken, code: "UPSTREAM_UNAVAILABLE", adjust: func(a *sharedAPI) {
+			a.decide = answering(authorizationv1.SubjectAccessReviewStatus{EvaluationError: evaluationError})
+		}},
+		"SubjectAccessReviews denied by failing": {token: userToken, code: "UPSTREAM_UNAVAILABLE", adjust: func(a *sharedAPI) {
+			a.decide = answering(authorizationv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: evaluationError})
+		}},
+		"SubjectAccessReviews denied": {token: userToken, code: "FORBIDDEN", terminal: true, adjust: func(a *sharedAPI) {
+			a.decide = answering(authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true})
+		}},
 		"the shared identity refused": {token: userToken, code: "INTERNAL", terminal: true, adjust: func(a *sharedAPI) {
 			a.watch = status(http.StatusForbidden, "Forbidden",
 				`notes is forbidden: User "`+sharedName+`" cannot watch resource "notes"`)
@@ -614,6 +640,91 @@ func TestASharedStreamFailsClosed(t *testing.T) {
 			}
 			if strings.Contains(s.raw.String(), sharedName) || strings.Contains(f.logs.String(), sharedName) {
 				t.Errorf("the shared identity's name was passed on: %s\n%s", s.raw.String(), f.logs.String())
+			}
+			if strings.Contains(s.raw.String(), evaluationError) || strings.Contains(f.logs.String(), evaluationError) {
+				t.Errorf("what the authorizer wrote was passed on: %s\n%s", s.raw.String(), f.logs.String())
+			}
+		})
+	}
+}
+
+// evaluationError is what an authorizer that failed writes: it can name what is inside
+// the cluster, so it goes nowhere.
+const evaluationError = "webhook https://10.0.0.7/authorize timed out"
+
+func answering(s authorizationv1.SubjectAccessReviewStatus) func(authorizationv1.SubjectAccessReviewSpec) authorizationv1.SubjectAccessReviewStatus {
+	return func(authorizationv1.SubjectAccessReviewSpec) authorizationv1.SubjectAccessReviewStatus { return s }
+}
+
+// A review that failed is not kept: a shared stream whose user could not be asked about
+// may be tried again, and is served as soon as the authorizer answers.
+func TestAFailedReviewDoesNotOutliveItsOutage(t *testing.T) {
+	api := newSharedAPI(t)
+	m := metrics.New()
+	// Decisions are kept for ten seconds: a failure that was kept would be found here.
+	f := sharedFoyer(t, api, byHeader{}, m, 20*time.Second)
+	api.setDecide(answering(authorizationv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: evaluationError}))
+	seen := f.open(t.Context(), t, notes, as(userToken)).until(t, "error")
+	if e := seen[len(seen)-1]; e.Code != "UPSTREAM_UNAVAILABLE" || e.Terminal {
+		t.Fatalf("%+v, want an UPSTREAM_UNAVAILABLE that may be tried again", e)
+	}
+	if n := gauge(t, m, `krm_foyer_access_checks_total{identity="shared",result="error",source="api_server"}`); n != "1" {
+		t.Errorf("%s failed checks counted, want 1", n)
+	}
+	api.setDecide(nil)
+	f.open(t.Context(), t, notes, as(userToken)).until(t, "synced")
+}
+
+// A decision is about the whole identity the API server made of a token. Someone with the
+// same username, but another UID, other groups or other extras, is asked about anew, and
+// never served on the first one's yes.
+func TestADecisionIsNeverAnotherIdentitys(t *testing.T) {
+	alice := func(adjust func(*authenticationv1.UserInfo)) authenticationv1.UserInfo {
+		info := authenticationv1.UserInfo{
+			Username: "oidc:alice@example.com", UID: "uid-1", Groups: []string{"system:authenticated", "readers"},
+			Extra: map[string]authenticationv1.ExtraValue{"scopes": {"openid"}},
+		}
+		adjust(&info)
+		return info
+	}
+	for name, other := range map[string]authenticationv1.UserInfo{
+		"another UID":    alice(func(u *authenticationv1.UserInfo) { u.UID = "uid-2" }),
+		"fewer groups":   alice(func(u *authenticationv1.UserInfo) { u.Groups = u.Groups[:1] }),
+		"other extras":   alice(func(u *authenticationv1.UserInfo) { u.Extra["scopes"] = []string{"profile"} }),
+		"no extras":      alice(func(u *authenticationv1.UserInfo) { u.Extra = nil }),
+		"another name":   alice(func(u *authenticationv1.UserInfo) { u.Username = "oidc:bob@example.com" }),
+		"groups as one":  alice(func(u *authenticationv1.UserInfo) { u.Groups = []string{"system:authenticated,readers"} }),
+		"groups swapped": alice(func(u *authenticationv1.UserInfo) { u.Groups = []string{"system:authenticated", "writers"} }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newSharedAPI(t)
+			api.identities = map[string]authenticationv1.UserInfo{
+				userToken: alice(func(*authenticationv1.UserInfo) {}), otherToken: other,
+			}
+			// Kubernetes allows the first identity, and only that one.
+			api.decide = func(spec authorizationv1.SubjectAccessReviewSpec) authorizationv1.SubjectAccessReviewStatus {
+				return authorizationv1.SubjectAccessReviewStatus{Allowed: spec.User == "oidc:alice@example.com" && spec.UID == "uid-1" &&
+					slices.Equal(spec.Groups, []string{"system:authenticated", "readers"}) &&
+					slices.Equal(spec.Extra["scopes"], []string{"openid"})}
+			}
+			f := sharedFoyer(t, api, byHeader{}, nil, time.Minute)
+			f.open(t.Context(), t, notes, as(userToken)).until(t, "synced")
+
+			s := f.open(t.Context(), t, notes, as(otherToken))
+			e, err := s.next()
+			if err != nil || e.Type != "error" || e.Code != "FORBIDDEN" || !e.Terminal {
+				t.Errorf("%+v, %v; want a terminal FORBIDDEN", e, err)
+			}
+			_ = s.rest(t)
+			if strings.Contains(s.raw.String(), "note first") {
+				t.Errorf("served on another identity's decision: %s", s.raw.String())
+			}
+
+			// The first one again: the decision is still theirs, and nobody is asked.
+			before := len(api.subjectReviews())
+			f.open(t.Context(), t, notes, as(userToken)).until(t, "synced")
+			if after := len(api.subjectReviews()); after != before {
+				t.Errorf("%d more reviews for the identity just asked about", after-before)
 			}
 		})
 	}
@@ -780,144 +891,6 @@ func TestANamespacedResourceIsSharedInItsNamespacesAlone(t *testing.T) {
 			t.Errorf("%s %s, want %s", series, got, want)
 		}
 	}
-}
-
-// A decision is reused for the very question it answered, for its lifetime, and
-// one asked twice at once is asked once. An error is not kept.
-func TestDecisionsAreReusedForTheSameQuestionOnly(t *testing.T) {
-	var asked atomic.Int32
-	var fail atomic.Bool
-	release := make(chan struct{})
-	check := gateway.AuthorizerFunc(func(_ context.Context, p gateway.Principal, _ gateway.Scope) error {
-		asked.Add(1)
-		<-release
-		if fail.Load() {
-			return errors.New("the API server did not answer")
-		}
-		if s, _ := subjectOf(p); strings.Join(s.Groups, ",") != "readers" {
-			return gateway.Forbidden("no")
-		}
-		return nil
-	})
-	now := time.Now()
-	var clock sync.Mutex
-	d := &decisions{check: check, answers: recheck.NewAnswers(time.Minute,
-		func() time.Time { clock.Lock(); defer clock.Unlock(); return now }, isDenial, metrics.IdentityShared, nil)}
-	reader := subscriber{subject: kube.Subject{User: "alice", Groups: []string{"readers"}}}
-	other := subscriber{subject: kube.Subject{User: "alice", Groups: []string{"writers"}}}
-	scope := gateway.Scope{Group: "hello.krm-foyer.example", Version: "v1", Resource: "notes", Namespace: "hello"}
-
-	var wg sync.WaitGroup
-	for range 10 {
-		wg.Go(func() {
-			if err := d.Authorize(t.Context(), reader, scope); err != nil {
-				t.Errorf("reader: %v", err)
-			}
-		})
-	}
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	if n := asked.Load(); n != 1 {
-		t.Errorf("ten checks at once asked %d times, want 1", n)
-	}
-	if err := d.Authorize(t.Context(), other, scope); !isDenial(err) {
-		t.Errorf("alice with other groups: %v; want her own answer, a denial", err)
-	}
-	elsewhere := scope
-	elsewhere.Namespace = "other"
-	_ = d.Authorize(t.Context(), reader, elsewhere)
-	if n := asked.Load(); n != 3 {
-		t.Errorf("asked %d times, want 3: other groups and another namespace are other questions", n)
-	}
-	selected := scope
-	selected.LabelSelector = "app=notes"
-	if err := d.Authorize(t.Context(), reader, selected); err != nil || asked.Load() != 3 {
-		t.Errorf("another label selector: %v, asked %d times; want the decision reused, as the reviews ask about no selector", err, asked.Load())
-	}
-
-	clock.Lock()
-	now = now.Add(time.Minute)
-	clock.Unlock()
-	fail.Store(true)
-	if err := d.Authorize(t.Context(), reader, scope); err == nil || isDenial(err) {
-		t.Errorf("after its lifetime: %v; want the question asked again, and its error", err)
-	}
-	fail.Store(false)
-	if err := d.Authorize(t.Context(), reader, scope); err != nil {
-		t.Errorf("after an error: %v; want the question asked again", err)
-	}
-	if n := asked.Load(); n != 5 {
-		t.Errorf("asked %d times, want 5: an error is not kept", n)
-	}
-}
-
-// Reusing decisions never changes an answer: whatever the order of questions and
-// however the clock moves, each check answers exactly what the API server would say
-// to that question asked directly. The oracle knows nothing of the cache; questions
-// differ in one field of the subject or the scope at a time, the cases a key that
-// left something out would confuse.
-func FuzzDecisionsAreTransparent(f *testing.F) {
-	f.Add([]byte{0, 0, 1, 0, 2, 1, 255, 0, 0, 0, 3, 4, 0, 4, 8})
-	f.Add([]byte{17, 17, 33, 33, 200, 17, 49, 49})
-	users := []string{"alice", "bob"}
-	groups := [][]string{{"readers"}, {"writers"}, {"readers", "writers"}, nil}
-	apiGroups := []string{"hello.krm-foyer.example", "other.example"}
-	namespaces := []string{"hello", "other", ""}
-	// question builds the subscriber one byte stands for, and the scope the next, each
-	// field from bits of its own.
-	question := func(who, what byte) (subscriber, gateway.Scope) {
-		sub := subscriber{subject: kube.Subject{User: users[who&1], Groups: groups[(who>>1)&3]}}
-		if who&8 != 0 {
-			sub.subject.UID = "uid-1"
-		}
-		if who&16 != 0 {
-			sub.subject.Extra = map[string]authorizationv1.ExtraValue{"scopes": {"openid"}}
-		}
-		scope := gateway.Scope{Group: apiGroups[what&1], Version: "v1", Resource: "notes", Namespace: namespaces[int(what>>5)%3]}
-		if what&2 != 0 {
-			scope.Name = "first"
-		}
-		if what&4 != 0 {
-			scope.LabelSelector = "app=notes"
-		}
-		if what&8 != 0 {
-			scope.Resource = "configmaps"
-		}
-		if what&16 != 0 {
-			scope.Version = "v2"
-		}
-		return sub, scope
-	}
-	// oracle is the API server's answer, a fixed function of the whole question the
-	// reviews ask: the subject, and the scope but for its label selector.
-	oracle := func(sub subscriber, scope gateway.Scope) error {
-		key, _ := json.Marshal([]any{sub.subject, scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
-		if sha256.Sum256(key)[0]&1 == 0 {
-			return gateway.Forbidden("no")
-		}
-		return nil
-	}
-	f.Fuzz(func(t *testing.T, ops []byte) {
-		now := time.Unix(0, 0)
-		d := &decisions{
-			check: gateway.AuthorizerFunc(func(_ context.Context, p gateway.Principal, s gateway.Scope) error {
-				return oracle(p.(subscriber), s)
-			}),
-			answers: recheck.NewAnswers(10*time.Second, func() time.Time { return now }, isDenial, metrics.IdentityShared, nil),
-		}
-		for i := 0; i+1 < len(ops); i += 2 {
-			if ops[i] == 255 { // time passes
-				now = now.Add(7 * time.Second)
-				continue
-			}
-			sub, scope := question(ops[i], ops[i+1])
-			got, want := d.Authorize(t.Context(), sub, scope), oracle(sub, scope)
-			if (got == nil) != (want == nil) {
-				t.Fatalf("question %08b %08b (%+v, %+v): got %v, want %v", ops[i], ops[i+1], sub.subject, scope, got, want)
-			}
-		}
-	})
 }
 
 // A browser that stops reading cannot hold a shared stream open past a revoked

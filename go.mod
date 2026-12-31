@@ -3,8 +3,8 @@ module github.com/ConfigButler/krm-foyer
 go 1.27.1
 
 require (
-	github.com/ConfigButler/krm-stream/gateway v0.11.0
-	github.com/ConfigButler/krm-stream/gateway/kube v0.11.0
+	github.com/ConfigButler/krm-stream/gateway v0.12.0
+	github.com/ConfigButler/krm-stream/gateway/kube v0.12.0
 	github.com/chromedp/cdproto v0.162.6
 	github.com/chromedp/chromedp v0.24.8
 	github.com/coreos/go-oidc/v3 v3.22.0

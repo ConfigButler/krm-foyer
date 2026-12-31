@@ -208,21 +208,19 @@ bugs are here, where they are cheap to find:
   their own watches alone, the shared token with the reviews and the shared watch alone,
   and the shared identity's name reaches no browser and no log. A token the API server
   does not take, reviews failing or answered without a decision, and the shared identity
-  refused each end the stream without serving it. A session ending closes its own
+  refused each end the stream without serving it. An authorizer that failed, even one that
+  says denied because of it, ends the stream as one that may come back; its text reaches
+  neither the browser nor the log, and the next stream asks again. A session ending closes its own
   streams and leaves the watch to the others. A browser that stops reading, with the
   buffers between full, cannot hold off the recheck of a revoked grant: the write
   timeout ends its stream within the bound. A shared watch stuck opening, before even
   its headers, holds up no other scope, and is cancelled at the API server once the
   stream that asked for it leaves, freeing its slot. Both failed before their fixes,
-  as a review found them. Seven builds broken on purpose (every
-  subscriber allowed, no sharing, no timed recheck, a decision key without groups,
-  errors kept, the shared identity's refusal passed on, no reuse at all) each failed.
-  `FuzzDecisionsAreTransparent` checks, from the outside, that reusing decisions never
-  changes an answer: sequences of questions that differ in one field of the subject or
-  the scope, against an oracle that knows nothing of the cache. Keys missing the UID,
-  the extras, the name, the version or the group each failed it within a second; the
-  label selector is left out on purpose, as the reviews do not ask about it, and a test
-  fails if they start to. A rate-budget regression spends the shared identity's burst
+  as a review found them. krm-stream's `CachedAuthorizer` keeps the decisions, and has
+  tests of its own. Here, someone with the username of a user just allowed, but another
+  UID, other groups or other extras, is asked about anew and refused, while the first one's
+  next stream asks nothing. The reviews ask about no label selector, and a test fails if
+  they start to. A rate-budget regression spends the shared identity's burst
   on two reviews and checks that opening its watch waits for the same budget to refill;
   client-go's built-in limiter alone does not throttle watch openings.
 - **Upstream text in the log** ([internal/proxy](../internal/proxy),

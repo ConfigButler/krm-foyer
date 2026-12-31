@@ -7,8 +7,8 @@ vars:
   IMAGE: '{{.IMAGE | default "ghcr.io/configbutler/krm-foyer"}}'
   # The krm-stream browser bundle the hello example vendors, and npm's integrity for
   # its package. Bump both together, then `task vendor-krm-stream`.
-  KRM_STREAM_VERSION: 0.11.0
-  KRM_STREAM_INTEGRITY: sha512-f4/9vLF1BBQL0NRA44i9aZEZz6kIbAd2ozjlyCAIDX1gTfI6eMSsbfgS8Lf5VdLz9mlYacR4jwhxvb9eyTMYzA==
+  KRM_STREAM_VERSION: 0.12.0
+  KRM_STREAM_INTEGRITY: sha512-PhWsXSb+fXao94hSjadPBTntVWdKS8lXi4K8MGLyk0/s9rLBwRElGzOAh0Bbrs8LQ1zM2QsAw4Bh9ASgYNGFmg==
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo dev
 
@@ -47,7 +47,6 @@ tasks:
       - go test -run '^$' -fuzz '^FuzzCheckMutation$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzForgedCookie$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzLocalPath$' -fuzztime 10s ./internal/auth/
-      - go test -run '^$' -fuzz '^FuzzDecisionsAreTransparent$' -fuzztime 10s ./internal/stream/
       # The browser helper, /_foyer/foyer.js, with Node's own test runner: no npm, no build.
       - node --test 'internal/pages/*.test.js'
 

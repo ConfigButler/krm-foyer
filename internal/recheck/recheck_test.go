@@ -363,15 +363,15 @@ func TestAReviewTheAuthorizerCouldNotEvaluateIsNoAnswer(t *testing.T) {
 		list, watch status
 		want        string
 	}{
-		"both failed":                       {failed, failed, "no answer"},
-		"list failed, watch not allowed":    {failed, status{}, "no answer"},
-		"list not allowed, watch failed":    {status{}, failed, "no answer"},
-		"list failed, watch allowed":        {failed, status{Allowed: true}, "yes"},
-		"allowed, with an error beside it":  {status{Allowed: true, EvaluationError: "x"}, failed, "yes"},
-		"both denied by failing":            {status{Denied: true, EvaluationError: "x"}, status{Denied: true, EvaluationError: "x"}, "no answer"},
-		"one denied by failing":             {status{Denied: true, EvaluationError: "x"}, status{Denied: true}, "no answer"},
-		"both denied":                       {status{Denied: true}, status{Denied: true}, "no"},
-		"denied, though also allowed":       {status{Allowed: true, Denied: true}, status{}, "no"},
+		"both failed":                      {failed, failed, "no answer"},
+		"list failed, watch not allowed":   {failed, status{}, "no answer"},
+		"list not allowed, watch failed":   {status{}, failed, "no answer"},
+		"list failed, watch allowed":       {failed, status{Allowed: true}, "yes"},
+		"allowed, with an error beside it": {status{Allowed: true, EvaluationError: "x"}, failed, "yes"},
+		"both denied by failing":           {status{Denied: true, EvaluationError: "x"}, status{Denied: true, EvaluationError: "x"}, "no answer"},
+		"one denied by failing":            {status{Denied: true, EvaluationError: "x"}, status{Denied: true}, "no answer"},
+		"both denied":                      {status{Denied: true}, status{Denied: true}, "no"},
+		"denied, though also allowed":      {status{Allowed: true, Denied: true}, status{}, "no"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

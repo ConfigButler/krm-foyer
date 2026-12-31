@@ -76,7 +76,7 @@ type Checker struct {
 	interval, ttl, timeout time.Duration
 	transport              http.RoundTripper
 	logger                 *slog.Logger
-	answers                *Answers
+	answers                *answers
 }
 
 // New returns a checker.
@@ -95,7 +95,7 @@ func New(cfg Config) (*Checker, error) {
 	return &Checker{
 		interval: cfg.Interval, ttl: cfg.DecisionTTL, timeout: Timeout,
 		transport: upstream.Transport(cfg.RootCAs), logger: logger,
-		answers: NewAnswers(cfg.DecisionTTL, cfg.Now, IsNo, metrics.IdentityUser, cfg.Metrics),
+		answers: newAnswers(cfg.DecisionTTL, cfg.Now, cfg.Metrics),
 	}, nil
 }
 
@@ -119,7 +119,7 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 	if cred.Token == "" {
 		return errors.New("no token to ask with") // never as the anonymous user
 	}
-	return c.answers.Ask(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
+	return c.answers.get(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
 		err := c.review(ctx, cluster.Server, cred.Token, q)
 		switch {
 		case err == nil || IsNo(err):
