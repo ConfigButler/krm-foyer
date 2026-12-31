@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -421,6 +423,36 @@ func TestRunFailsWhenMetricsCannotListen(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("krm-foyer kept running without its metrics listener")
+	}
+}
+
+// A certificate that cannot be served stops krm-foyer at the start, when there is no other
+// one to go on with, before it listens on anything.
+func TestRunFailsOnABadCertificate(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	for _, name := range []string{"missing", "broken"} {
+		if name == "broken" {
+			for _, file := range []string{cert, key} {
+				if err := os.WriteFile(file, []byte("not PEM"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		done := make(chan error, 1)
+		go func() {
+			// Listening on anything would fail with an error of its own, about the address.
+			done <- run(config{listen: "no.such.host.invalid:0", metricsListen: "no.such.host.invalid:0", tlsCert: cert, tlsKey: key},
+				slog.New(slog.DiscardHandler))
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "TLS certificate") {
+				t.Errorf("%s: run = %v, want an error about the certificate", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: krm-foyer runs without a certificate", name)
+		}
 	}
 }
 

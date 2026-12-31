@@ -19,8 +19,8 @@ for applications whose domain is modelled that way.
 > application against them in your browser. Request and response bounds, live streams
 > and opt-in shared watches are implemented and tested, and a Helm chart installs it.
 > Sessions survive a restart, but last no longer than their ID token, and logout does not
-> revoke a copied cookie. Run one replica. Certificate reload, token refresh and more
-> replicas remain to be built.
+> revoke a copied cookie. Run one replica. Token refresh and more replicas remain to be
+> built.
 > The [roadmap](docs/roadmap.md) gives the next priorities and their required evidence.
 
 ## Try it

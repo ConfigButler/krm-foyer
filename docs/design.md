@@ -49,8 +49,9 @@ is no permission: the API server it leads to decides. Nothing krm-foyer learned 
 from one cluster, who they are or what they may still read, is used for another.
 
 krm-foyer terminates TLS itself from a mounted certificate, or
-sits behind an ingress that terminates TLS. Certificates are currently read at startup;
-reload on rotation is a planned requirement. Both network models are supported, but
+sits behind an ingress that terminates TLS. A renewed certificate is given to new connections
+without a restart, open ones go on, and a pair that cannot be served leaves the old one in use
+([a renewed certificate](ingress.md#a-renewed-certificate)). Both network models are supported, but
 they are not equally safe: behind an ingress, the hop to krm-foyer carries session
 cookies, and in plain HTTP anything that can observe that hop can take a session. Plain HTTP is acceptable only
 where nothing but the ingress can reach krm-foyer; otherwise the ingress re-encrypts and

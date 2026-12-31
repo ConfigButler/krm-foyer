@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scrape returns what Prometheus would read from m.
@@ -59,6 +60,11 @@ func TestNamesAsScraped(t *testing.T) {
 	m.BoundUsage(BoundResponseDuration, 0.2)
 	m.BoundUsage(BoundResponseDuration, 3) // past the limit is all of it
 	m.BoundReached(BoundResponseDuration)
+	// Without a certificate of its own there is none to expire: a 0 would be an alert.
+	if strings.Contains(got, "krm_foyer_tls_certificate") {
+		t.Error("the scrape has a certificate's expiry before one is served")
+	}
+	m.TLSCertificateExpiry(time.Unix(1_800_000_000, 0))
 	got = scrape(t, m)
 	for _, want := range []string{
 		"# TYPE krm_foyer_interruptions_total counter",
@@ -97,6 +103,8 @@ func TestNamesAsScraped(t *testing.T) {
 		"# TYPE krm_foyer_subject_reviews_total counter",
 		`krm_foyer_subject_reviews_total{result="resolved"} 1`,
 		`krm_foyer_subject_reviews_total{result="refused"} 0`,
+		"# TYPE krm_foyer_tls_certificate_expiry_timestamp_seconds gauge",
+		"krm_foyer_tls_certificate_expiry_timestamp_seconds 1.8e+09",
 		"# TYPE krm_foyer_bound_reached_total counter",
 		`krm_foyer_bound_reached_total{bound="response_duration"} 1`,
 		// The Go runtime's and the process's come along: a leaked response shows
@@ -126,4 +134,5 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.SharedOverflow()
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultAllowed, 1)
 	m.SubjectReview(SubjectResolved)
+	m.TLSCertificateExpiry(time.Unix(1, 0))
 }

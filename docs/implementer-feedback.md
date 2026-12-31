@@ -205,8 +205,6 @@ So these can be ranked lower against Voter's use:
   through `/k8s`, as the design suggests.
 - **Proxy subresources, upgrade protocols, and the native-watch connector for
   krm-stream.**
-- **Certificate reload.** It is nice to have. A rollout that briefly refuses
-  connections is something krm-stream's reconnect already handles on stage.
 
 ## What stays Voter's work
 

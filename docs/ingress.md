@@ -18,8 +18,8 @@ If you have no reason to do otherwise, do this:
    needs no external authorization.
 3. **Turn the gateway's timeout off on krm-foyer's route,** and its buffering. krm-foyer
    [bounds](bounds.md) what stays open itself.
-4. **Let krm-foyer serve TLS, and the gateway verify it.** That hop carries sessions. For
-   now, restart krm-foyer when its certificate is renewed: it reads it only at start.
+4. **Let krm-foyer serve TLS, and the gateway verify it.** That hop carries sessions. A
+   [renewed certificate](#a-renewed-certificate) needs no restart.
 5. **Put no authentication in front of krm-foyer's prefixes.** It is the login.
 6. **Send signed-out visitors to the login from the page,** with the helper's
    [`requireSession()`](frontend.md#getting-started-quickly), not from the ingress. It works
@@ -43,7 +43,7 @@ krm-foyer supports two ways of being deployed. They are **not** equally safe:
 
 | Model | How | When | What it assumes |
 | --- | --- | --- | --- |
-| **krm-foyer terminates TLS** | Certificate and key are mounted files, for example from cert-manager. Currently a restart loads a changed certificate; automatic reload is planned | Used by the e2e fixture | Nothing beyond the usual: no hop carries a session cookie in plain text |
+| **krm-foyer terminates TLS** | Certificate and key are mounted files, for example from cert-manager. A [renewed pair](#a-renewed-certificate) is served without a restart | Used by the e2e fixture | Nothing beyond the usual: no hop carries a session cookie in plain text |
 | **Behind an ingress** | The ingress or gateway terminates the browser's TLS and forwards to krm-foyer | An organization that routes everything through one ingress, or a team that already manages certificates there | The ingress is trusted, and the hop behind it is protected (see below) |
 
 Behind an ingress, every request on the hop to krm-foyer carries the session cookie, and
@@ -95,6 +95,23 @@ dedicated ingress specs remain pending: spoofed `Host` or `X-Forwarded-Host` mus
 change neither the redirect URI nor the CSRF origin, and watch events must arrive
 without buffering. The existing browser journeys exercise routing and live updates,
 but do not replace those targeted checks.
+
+### A renewed certificate
+
+krm-foyer reads `-tls-cert-file` and `-tls-key-file` again every 10 seconds, and gives a
+changed pair to new connections. Streams, watches and every other open connection go on with
+the certificate they started with. The chart mounts the pair from `tls.secretName`, so
+renewing the Secret is enough; the kubelet takes up to a minute or so to bring it to the pod.
+
+A pair that is missing, broken or does not fit together is never served: krm-foyer keeps the
+one it has and logs an error that says what is wrong, without the key. At startup there is
+none to keep, so such a pair stops krm-foyer. To hear about a renewal that did not happen,
+alert on `krm_foyer_tls_certificate_expiry_timestamp_seconds`, the end of the certificate
+being served ([metrics](bounds.md#what-is-measured)).
+
+Only the certificate and its key are read again. The CA bundles, the session keys and the
+client secret are read at startup. When the new certificate has another CA, the gateway in
+front has to trust that one first.
 
 ## Decision (2026-10-01): sharing one domain with other services
 

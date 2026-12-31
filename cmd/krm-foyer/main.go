@@ -28,6 +28,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/proxy"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	"github.com/ConfigButler/krm-foyer/internal/server"
+	"github.com/ConfigButler/krm-foyer/internal/servingcert"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 	"github.com/ConfigButler/krm-foyer/internal/stream"
 )
@@ -103,7 +104,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		sharedQPS                      float64
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
-	fs.StringVar(&cfg.tlsCert, "tls-cert-file", "", "serve TLS with this certificate (PEM); needs -tls-key-file")
+	fs.StringVar(&cfg.tlsCert, "tls-cert-file", "", "serve TLS with this certificate (PEM); needs -tls-key-file. A renewed pair is served without a restart")
 	fs.StringVar(&cfg.tlsKey, "tls-key-file", "", "the private key for -tls-cert-file (PEM)")
 	fs.StringVar(&cfg.metricsListen, "metrics-listen", ":9090", "address to serve Prometheus metrics on, apart from the origin; empty serves none")
 	fs.StringVar(&publicURL, "public-url", "", "krm-foyer's origin as browsers reach it, such as https://app.example.com")
@@ -416,6 +417,18 @@ func run(cfg config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	srv, endRequests := newServer(cfg.listen, h, logger)
+	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.tlsCert != "" {
+		// Before anything listens: with no certificate to fall back on, a bad one stops
+		// krm-foyer.
+		cert, err := servingcert.New(servingcert.Config{CertFile: cfg.tlsCert, KeyFile: cfg.tlsKey, Logger: logger, Metrics: m})
+		if err != nil {
+			return err
+		}
+		srv.TLSConfig.GetCertificate = cert.GetCertificate
+		go cert.Run(ctx)
+	}
 	go discover(ctx)
 
 	// Either listener failing stops krm-foyer: running without the metrics it was
@@ -440,14 +453,12 @@ func run(cfg config, logger *slog.Logger) error {
 		}()
 	}
 
-	srv, endRequests := newServer(cfg.listen, h, logger)
-	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-
 	go func() {
 		logger.Info("krm-foyer listening", "addr", cfg.listen, "version", version,
 			"tls", cfg.tlsCert != "", "login", cfg.login != nil)
 		if cfg.tlsCert != "" {
-			errs <- srv.ListenAndServeTLS(cfg.tlsCert, cfg.tlsKey)
+			// No files: GetCertificate has them.
+			errs <- srv.ListenAndServeTLS("", "")
 		} else {
 			errs <- srv.ListenAndServe()
 		}

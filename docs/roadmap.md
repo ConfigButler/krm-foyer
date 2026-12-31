@@ -64,7 +64,7 @@ new design only when multiple replicas or stronger revocation guarantees are req
    authentication setup, and protected metrics. The current fixture deliberately gives
    the pod cluster-admin bait and is not that deployment. Document certificate, CA and
    client-secret rotation, restart/sign-out behavior, and supported Kubernetes/issuer
-   versions. Add certificate reload and tests for draining traffic during termination.
+   versions. Add tests for draining traffic during termination.
    Finish the targeted ingress tests using the existing Traefik fixture.
 2. **Capacity and failure behavior beyond one tiny scope.** Measure large snapshots,
    many distinct scopes, staggered subscriptions, sustained writes, slow readers and
@@ -192,7 +192,9 @@ Security items need tests that try to get past the boundary.
 ### Deployment
 
 - [x] krm-foyer serves TLS from a mounted certificate (the e2e deployment does)
-- [ ] It reloads the certificate on rotation
+- [x] It serves a renewed certificate without a restart, open streams and watches go on, and
+      a metric says when the one being served expires. See
+      [a renewed certificate](ingress.md#a-renewed-certificate)
 - [ ] Behind an ingress: the public URL from configuration and no trust in `Host` or
       `X-Forwarded-*`, with targeted e2e specs through the Traefik fixture. See [ingress](ingress.md)
 - [x] Browser fixture behind Traefik with re-encryption and a BackendTLSPolicy for each

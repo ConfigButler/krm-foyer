@@ -291,6 +291,13 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   never refuses failed. A list the API server compresses to a few hundred bytes, but
   that decodes to 200 KiB, never passes the brief instance's 128 KiB bound as a complete
   answer, which a build without the byte bound failed.
+- **The certificate** (in the `foyer` label) is renewed as a certificate manager does it: a
+  new pair from the fixture's CA replaces the Secret, and a new connection is given it by the
+  same process, pod and restart count unchanged, while a stream and a native watch opened
+  before go on to deliver a change. The metric names the new certificate's end. A build that
+  read the files only at start failed it. The fixture's own pair is put back afterwards. Unit
+  tests hold what must not be served (missing, cut off, swapped and mismatched pairs) against
+  a directory laid out as the kubelet mounts a Secret, and look for the key in the log.
 - **Streams** (in the `foyer` label), of ConfigMaps, which are not shared: bob streams
   the ConfigMaps RBAC lets him read, gets the
   snapshot and then a change made while he watches, and the audit log names bob, and
