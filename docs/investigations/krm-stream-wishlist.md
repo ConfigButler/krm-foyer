@@ -8,8 +8,9 @@ second example application. The numbers go on from the [first](krm-stream-feedba
 **Status (2026-12-31): krm-stream 0.12 has four of the nine.** krm-stream accepted all nine in
 [proposal 0011](https://github.com/ConfigButler/krm-stream/blob/main/docs/proposals/0011-krm-foyer-wishlist.md),
 some in a better shape than we suggested. 0.12.0 ships asks 14, 16, 17 and 18, all in the Go
-gateway, and the documentation in ask 22; its browser library is the same as 0.11's. Checked by reading 0.12.0 (`5ca80b5`) and by building krm-foyer on it. What krm-foyer does with it
-is in [the plan](adopting-krm-stream-0.12.md).
+gateway, and the documentation in ask 22; its browser library is the same as 0.11's. Checked
+by reading 0.12.0 (`5ca80b5`) and by building krm-foyer on it. What krm-foyer does with it is in
+[the plan](adopting-krm-stream-0.12.md).
 
 | # | Ask | Status | Priority | What krm-foyer does meanwhile |
 | --- | --- | --- | --- | --- |
