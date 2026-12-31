@@ -82,6 +82,7 @@ tasks:
       - test/e2e/cluster/start-cluster.sh
       - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
       - test/e2e/cluster/kcp.sh
+      - test/e2e/cluster/port-forward.sh dex
       - go test -tags e2e -count=1 -timeout 10m ./test/e2e/ -ginkgo.label-filter=kcp {{.CLI_ARGS}}
 
   e2e-up:

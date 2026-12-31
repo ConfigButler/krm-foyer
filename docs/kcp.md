@@ -195,6 +195,23 @@ images by digest. A second run reuses all of it. `task e2e-down` removes it.
 kubectl --kubeconfig .e2e/kcp/globex.kubeconfig get configmaps -A
 ```
 
+### Do the specs notice a mistake?
+
+A security test that cannot fail proves nothing. So krm-foyer was broken on purpose, in seven
+ways, and run in front of kcp:
+
+| The break | The specs that failed |
+| --- | --- |
+| Any name goes to kcp, `*` included | cannot be steered to kcp's own workspaces |
+| Open answers are never checked again | loses their role; loses access to the workspace |
+| A review kcp refuses counts as a yes | loses access to the workspace |
+| An answer about one workspace is reused for another | loses their role; loses access to the workspace |
+| The browser's identity headers are passed on | reaches no other workspace |
+| krm-foyer's service account is used, for `/version` alone | lets a person read; gives nothing from a workspace the person may not enter; is nobody; never asked kcp anything as itself |
+| Every stream goes to the first workspace asked for | keeps two workspaces apart; is nobody; all three where access ends |
+
+Do the same when you change a spec here, or the code it is about.
+
 ## What this does not show
 
 - **More than one shard.** The fixture's kcp has one. The front-proxy finds the right shard,
