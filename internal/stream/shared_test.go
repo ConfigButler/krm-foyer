@@ -619,7 +619,10 @@ func TestASharedStreamFailsClosed(t *testing.T) {
 				tc.adjust(api)
 			}
 			f := sharedFoyer(t, api, byHeader{}, nil, time.Minute)
-			s := f.open(t.Context(), t, notes, as(tc.token))
+			// With a deadline, so a stream that is served fails the test rather than hanging it.
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			s := f.open(ctx, t, notes, as(tc.token))
 			var seen []event
 			for {
 				e, err := s.next()
@@ -664,7 +667,9 @@ func TestAFailedReviewDoesNotOutliveItsOutage(t *testing.T) {
 	// Decisions are kept for ten seconds: a failure that was kept would be found here.
 	f := sharedFoyer(t, api, byHeader{}, m, 20*time.Second)
 	api.setDecide(answering(authorizationv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: evaluationError}))
-	seen := f.open(t.Context(), t, notes, as(userToken)).until(t, "error")
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	seen := f.open(ctx, t, notes, as(userToken)).until(t, "error")
 	if e := seen[len(seen)-1]; e.Code != "UPSTREAM_UNAVAILABLE" || e.Terminal {
 		t.Fatalf("%+v, want an UPSTREAM_UNAVAILABLE that may be tried again", e)
 	}
@@ -710,7 +715,9 @@ func TestADecisionIsNeverAnotherIdentitys(t *testing.T) {
 			f := sharedFoyer(t, api, byHeader{}, nil, time.Minute)
 			f.open(t.Context(), t, notes, as(userToken)).until(t, "synced")
 
-			s := f.open(t.Context(), t, notes, as(otherToken))
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			s := f.open(ctx, t, notes, as(otherToken))
 			e, err := s.next()
 			if err != nil || e.Type != "error" || e.Code != "FORBIDDEN" || !e.Terminal {
 				t.Errorf("%+v, %v; want a terminal FORBIDDEN", e, err)
