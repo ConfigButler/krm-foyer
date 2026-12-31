@@ -1,7 +1,7 @@
-github.com/ConfigButler/krm-stream/gateway v0.11.0 h1:Ny8V2zTyWZgftSqwf+5XWadlpmHZNJfjM13iCc1cOb8=
-github.com/ConfigButler/krm-stream/gateway v0.11.0/go.mod h1:sVRhasWxXotQQHsyY4mKvvT0npkupDjrvg/i3Elq5+E=
-github.com/ConfigButler/krm-stream/gateway/kube v0.11.0 h1:ZUKU0BDvcCxKqo9WKe5Ut7kO0V74EbNbfwhmT1MxdQE=
-github.com/ConfigButler/krm-stream/gateway/kube v0.11.0/go.mod h1:7hDtuLLsVbS/8Oi5czLLA1D17CmjHBTtosfSdesyxK8=
+github.com/ConfigButler/krm-stream/gateway v0.12.0 h1:YO0kZGa4CXYiHPoghPAdDr0R7uf3WHjP4ari07JIvsQ=
+github.com/ConfigButler/krm-stream/gateway v0.12.0/go.mod h1:sVRhasWxXotQQHsyY4mKvvT0npkupDjrvg/i3Elq5+E=
+github.com/ConfigButler/krm-stream/gateway/kube v0.12.0 h1:SZg3FAN91mj7n2rXxh+vX+CkvQihM3Ou/k9IkkR6Dlo=
+github.com/ConfigButler/krm-stream/gateway/kube v0.12.0/go.mod h1:05wpSLe9RXtbbAzsTTy8rAq4z5DGz2JPkxnvG6HFCnc=
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
 github.com/Masterminds/semver/v3 v3.5.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=

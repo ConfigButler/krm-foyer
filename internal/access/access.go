@@ -208,12 +208,11 @@ func canI(ctx context.Context, client authorizationclient.AuthorizationV1Interfa
 	}
 	said := &answer{Question: inWords(question, cluster), Reason: got.Status.Reason, Unserved: proxy.Unsupported(question.Subresource)}
 	switch {
-	case got.Status.Denied:
-		said.Said = "No."
-	case got.Status.Allowed:
+	case got.Status.Allowed && !got.Status.Denied:
 		said.Said = "Yes."
 	case got.Status.EvaluationError != "":
-		// An authorizer failed. The API server would answer the request itself with a 500.
+		// An authorizer failed, and may be set to deny when it does. The API server would
+		// answer the request itself with a 500.
 		said.Said, said.Reason = "Kubernetes could not tell.", got.Status.EvaluationError
 	default:
 		said.Said = "No."

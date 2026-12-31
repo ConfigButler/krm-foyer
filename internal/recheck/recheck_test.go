@@ -354,8 +354,8 @@ func TestAFailedReviewIsNoAnswer(t *testing.T) {
 
 // An API server whose authorizer failed says "not allowed" with an evaluation error. It
 // would have answered the request itself with a 500, so it is no answer here either: not
-// a denial, and never an allow. Another verb that is allowed still settles the question,
-// and an explicit denial is one whatever else failed.
+// a denial, and never an allow. That holds for an explicit denial too: a webhook set to
+// deny when it fails answers both. Another verb that is allowed still settles the question.
 func TestAReviewTheAuthorizerCouldNotEvaluateIsNoAnswer(t *testing.T) {
 	type status = authorizationv1.SubjectAccessReviewStatus
 	failed := status{EvaluationError: "the-api-servers-own-text"}
@@ -363,12 +363,15 @@ func TestAReviewTheAuthorizerCouldNotEvaluateIsNoAnswer(t *testing.T) {
 		list, watch status
 		want        string
 	}{
-		"both failed":                       {failed, failed, "no answer"},
-		"list failed, watch not allowed":    {failed, status{}, "no answer"},
-		"list not allowed, watch failed":    {status{}, failed, "no answer"},
-		"list failed, watch allowed":        {failed, status{Allowed: true}, "yes"},
-		"allowed, with an error beside it":  {status{Allowed: true, EvaluationError: "x"}, failed, "yes"},
-		"both denied, with an error beside": {status{Denied: true, EvaluationError: "x"}, status{Denied: true, EvaluationError: "x"}, "no"},
+		"both failed":                      {failed, failed, "no answer"},
+		"list failed, watch not allowed":   {failed, status{}, "no answer"},
+		"list not allowed, watch failed":   {status{}, failed, "no answer"},
+		"list failed, watch allowed":       {failed, status{Allowed: true}, "yes"},
+		"allowed, with an error beside it": {status{Allowed: true, EvaluationError: "x"}, failed, "yes"},
+		"both denied by failing":           {status{Denied: true, EvaluationError: "x"}, status{Denied: true, EvaluationError: "x"}, "no answer"},
+		"one denied by failing":            {status{Denied: true, EvaluationError: "x"}, status{Denied: true}, "no answer"},
+		"both denied":                      {status{Denied: true}, status{Denied: true}, "no"},
+		"denied, though also allowed":      {status{Allowed: true, Denied: true}, status{}, "no"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

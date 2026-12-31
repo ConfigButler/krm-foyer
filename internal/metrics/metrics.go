@@ -260,15 +260,21 @@ func (m *Metrics) StreamOpen() (done func()) {
 	return m.streamsOpen.Dec
 }
 
-// UpstreamWatch counts a watch open at the API server, opened with identity (see
-// IdentityUser); done counts it out again.
-func (m *Metrics) UpstreamWatch(identity string) (done func()) {
+// UpstreamWatchOpened counts a watch opened at the API server with identity (see
+// IdentityUser), and UpstreamWatchClosed one that was stopped.
+func (m *Metrics) UpstreamWatchOpened(identity string) {
 	if m == nil {
-		return func() {}
+		return
 	}
-	g := m.upstream.WithLabelValues(identity)
-	g.Inc()
-	return g.Dec
+	m.upstream.WithLabelValues(identity).Inc()
+}
+
+// UpstreamWatchClosed: see UpstreamWatchOpened.
+func (m *Metrics) UpstreamWatchClosed(identity string) {
+	if m == nil {
+		return
+	}
+	m.upstream.WithLabelValues(identity).Dec()
 }
 
 // SharedSubscriptionOpened counts a stream that started reading from a shared watch,

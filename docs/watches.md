@@ -63,7 +63,7 @@ either way later: only krm-foyer's flags change, never the page.
 
 ## Choosing a projection
 
-These views are implemented in the pinned krm-stream **0.11.0** gateway, and krm-foyer
+These views are implemented in the pinned krm-stream **0.12.0** gateway, and krm-foyer
 accepts all three. Pass `projection` on `/stream/v1`; omitting it selects `krm-full/v1`.
 
 | Projection | Status | Secret values | Use when |
@@ -240,7 +240,7 @@ learns new issuer group membership; the RBAC bound is not an issuer-disablement 
 | --- | --- |
 | RBAC does not allow the user `list` and `watch` | `FORBIDDEN`, terminal, with the API server's reason |
 | The API server does not take the user's token | `UNAUTHENTICATED`, terminal |
-| The API server could not answer a review | `UPSTREAM_UNAVAILABLE`, not terminal, with its hint: the client retries |
+| The API server could not answer a review, or its authorizer failed: a webhook that timed out, whichever way it is set to fail | `UPSTREAM_UNAVAILABLE`, not terminal, with the API server's hint if it gave one: the client retries |
 | The API server takes the user's token but cannot say who it is (its SelfSubjectReview refused or empty) | `INTERNAL`, terminal: not `UNAUTHENTICATED`, since signing in again would not help, and a page that signs in again on it would loop |
 | The API server refuses the shared-watch identity itself | `INTERNAL`, terminal, without the API server's message, which would name the identity. This is a configuration error: the log says `status_403` |
 
@@ -259,7 +259,7 @@ streams of a scope open, the API server is asked about that pair roughly:
 So, **as a planning estimate,** the steady load is around `2 × pairs / recheck
 interval` reviews a second, and up to `2 × pairs / decision lifetime`, where *pairs* is
 the number of distinct (user, scope) combinations with a stream open. Exact counts
-depend on timing: a decision's lifetime starts when its review finishes, so a recheck
+depend on timing: a decision's lifetime starts when its review is sent, so a recheck
 can land just inside it (and reuse it) or just outside (and ask again), and a run can
 come out below the first figure. The rehearsal, 200 users on one scope opening
 together, measured 12.9 reviews a second ([the rehearsal](bounds.md#measured-the-rehearsal)).
@@ -309,14 +309,14 @@ wait for. One could watch RBAC's Roles and Bindings and recheck when they change
   for one namespace can share RoleBindings there alone (see
   [Shared in some namespaces only](#shared-in-some-namespaces-only)); krm-foyer itself
   does not watch them.
-- **krm-stream rechecks on its own timer,** per stream; a host cannot ask it to
-  recheck now.
+- **krm-foyer rechecks on a timer,** per stream. krm-stream can recheck at once since
+  0.11, when its host asks; krm-foyer has nothing that would tell it to.
 
 The useful version is both: an RBAC watch that rechecks at once, making the common
 revocation immediate, with a long periodic recheck (minutes) behind it, cutting the
-load by as much. That needs krm-stream to let a host trigger rechecks, and is asked
-for in [the shared-watch requests](investigations/krm-stream-shared-watches.md#ask-11-let-a-host-trigger-a-recheck).
-Until then, the interval is the lever.
+load by as much. krm-stream has its half of that
+([the request](investigations/krm-stream-shared-watches.md#ask-11-let-a-host-trigger-a-recheck));
+the RBAC watch is not built. Until then, the interval is the lever.
 
 Each replica holds its own shared watches. With several replicas, a scope has at most
 one watch per replica.

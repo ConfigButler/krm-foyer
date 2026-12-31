@@ -298,7 +298,8 @@ func TestCanI(t *testing.T) {
 }
 
 // A yes is only ever the API server's yes. A denial wins over an allow, as it does for a
-// request, and an authorizer that failed is no answer: not a yes and not a no.
+// request, and an authorizer that failed is no answer: not a yes and not a no, even when
+// it is set to deny when it fails.
 func TestCanIIsNeverAGuess(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status  authorizationv1.SubjectAccessReviewStatus
@@ -308,7 +309,7 @@ func TestCanIIsNeverAGuess(t *testing.T) {
 		"allowed":            {authorizationv1.SubjectAccessReviewStatus{Allowed: true, Reason: `RBAC: allowed by "x"`}, "Yes.", `RBAC: allowed by "x"`},
 		"allowed, one error": {authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "e"}, "Yes.", ""},
 		"denied and allowed": {authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true, Reason: "frozen"}, "No.", "frozen"},
-		"denied, one error":  {authorizationv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: "e"}, "No.", ""},
+		"denied by failing":  {authorizationv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: "the webhook timed out"}, "Kubernetes could not tell.", "the webhook timed out"},
 		"not evaluated":      {authorizationv1.SubjectAccessReviewStatus{EvaluationError: "the webhook <timed> out"}, "Kubernetes could not tell.", "the webhook <timed> out"},
 	} {
 		t.Run(name, func(t *testing.T) {
