@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
@@ -142,8 +140,8 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		StreamConfig: gateway.StreamConfig{
 			// Kubernetes decides: every watch is opened with the user's own token, and
 			// the API server refuses what RBAC does not allow. While the watch is open, the
-			// API server is asked again whether that still holds.
-			Authorizer:  u,
+			// API server is asked again whether that still holds (WhileOpen, below).
+			Authorizer:  gateway.AllowAll{},
 			Clients:     u.backend,
 			Projections: gateway.ProjectionPolicyFunc(project),
 			Diagnostics: func(d gateway.Diagnostic) { s.diagnose(a, cluster, d) },
@@ -154,6 +152,9 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ReauthorizationInterval: s.recheck.Interval(), ReauthorizationTimeout: recheck.Timeout,
 		},
 	}
+	if s.recheck.Interval() > 0 { // the gateway panics on a WhileOpen that never runs
+		opts.WhileOpen = u
+	}
 	// A scope the gateway refuses goes the user's way, and is refused there.
 	if scopeErr == nil && s.shared.serves(scope) {
 		sh := s.shared
@@ -161,8 +162,9 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		opts.Principal = func(r *http.Request) (gateway.Principal, error) { return u.principal(r.Context(), a.Credential) }
 		// The shared watch is opened with krm-foyer's own identity, so the API server
 		// is asked whether this user may list and watch the scope: before the stream
-		// is served from it, at each new snapshot, and every recheck interval.
-		opts.Authorizer = sh.authorize
+		// is served from it, at each new snapshot, and every recheck interval. That is all
+		// of it: WhileOpen asks with a credential, which this principal is not.
+		opts.Authorizer, opts.WhileOpen = sh.authorize, nil
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch
 		// those alone.
@@ -224,18 +226,12 @@ type upstream struct {
 	// cluster is where the API server is.
 	cluster   kubeapi.Cluster
 	userAgent string
-	// watching is whether the stream's watch is open.
-	watching atomic.Bool
 }
 
-// Authorize asks the API server whether the user behind p may still list or watch scope,
-// for krm-stream, which asks when a stream opens, at each new snapshot and every recheck
-// interval. The first two are about to open a watch as the user, which the API server
-// decides itself; so there is something to ask only while a watch is open.
+// Authorize asks the API server whether the user behind p may still list or watch scope.
+// It is krm-stream's WhileOpen, asked every recheck interval. Not when a stream opens or at
+// a new snapshot: those open a watch as the user, which the API server decides itself.
 func (u *upstream) Authorize(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-	if !u.watching.Load() {
-		return nil
-	}
 	cred, ok := p.(gate.Credential)
 	if !ok {
 		return gateway.Unauthenticated("not signed in")
@@ -296,7 +292,7 @@ func (u *upstream) backend(_ context.Context, _ string, p gateway.Principal) (ga
 	if err != nil {
 		return nil, err
 	}
-	return &backend{user: u, kube: kb}, nil
+	return gateway.ObserveBackend(kb, observer{u.streams.gate.Metrics(), metrics.IdentityUser}), nil
 }
 
 // userConfig reaches the API server as the user behind cred. Built by hand, with
@@ -313,34 +309,24 @@ func (u *upstream) userConfig(cred gate.Credential) *rest.Config {
 	}
 }
 
-// backend is krm-stream's Kubernetes backend, counting the watches open at the API
-// server.
-type backend struct {
-	user *upstream
-	kube *kube.Backend
+// observer counts what krm-stream reports about the watches opened with one identity, and
+// the streams that share them.
+type observer struct {
+	metrics  *metrics.Metrics
+	identity string
 }
 
-func (b *backend) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watcher, error) {
-	w, err := b.kube.Watch(ctx, scope)
-	if err != nil {
-		return nil, err
+func (o observer) Observe(obs gateway.Observation) {
+	switch obs.Kind {
+	case gateway.ObservationUpstreamWatchOpened:
+		o.metrics.UpstreamWatchOpened(o.identity)
+	case gateway.ObservationUpstreamWatchClosed:
+		o.metrics.UpstreamWatchClosed(o.identity)
+	case gateway.ObservationSharedSubscriptionOpened:
+		o.metrics.SharedSubscriptionOpened()
+	case gateway.ObservationSharedSubscriptionClosed:
+		o.metrics.SharedSubscriptionClosed()
+	case gateway.ObservationSharedOverflow:
+		o.metrics.SharedOverflow()
 	}
-	closed := b.user.streams.gate.Metrics().UpstreamWatch(metrics.IdentityUser)
-	b.user.watching.Store(true)
-	return &watcher{Watcher: w, done: func() {
-		b.user.watching.Store(false)
-		closed()
-	}}, nil
-}
-
-// watcher passes on an open watch's events, and counts the watch while it is open.
-type watcher struct {
-	gateway.Watcher
-	done func()
-	stop sync.Once
-}
-
-func (w *watcher) Stop() {
-	w.Watcher.Stop()
-	w.stop.Do(w.done)
 }

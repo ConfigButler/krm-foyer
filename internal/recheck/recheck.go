@@ -76,7 +76,7 @@ type Checker struct {
 	interval, ttl, timeout time.Duration
 	transport              http.RoundTripper
 	logger                 *slog.Logger
-	answers                *Answers
+	answers                *answers
 }
 
 // New returns a checker.
@@ -95,7 +95,7 @@ func New(cfg Config) (*Checker, error) {
 	return &Checker{
 		interval: cfg.Interval, ttl: cfg.DecisionTTL, timeout: Timeout,
 		transport: upstream.Transport(cfg.RootCAs), logger: logger,
-		answers: NewAnswers(cfg.DecisionTTL, cfg.Now, IsNo, metrics.IdentityUser, cfg.Metrics),
+		answers: newAnswers(cfg.DecisionTTL, cfg.Now, cfg.Metrics),
 	}, nil
 }
 
@@ -119,7 +119,7 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 	if cred.Token == "" {
 		return errors.New("no token to ask with") // never as the anonymous user
 	}
-	return c.answers.Ask(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
+	return c.answers.get(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
 		err := c.review(ctx, cluster.Server, cred.Token, q)
 		switch {
 		case err == nil || IsNo(err):
@@ -135,7 +135,8 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 }
 
 // errNotEvaluated is the API server's authorizer failing: "not allowed" with an evaluation
-// error, and no denial. The API server would answer the request itself with a 500.
+// error, also when it says denied, as a webhook does that is set to deny when it fails.
+// The API server would answer the request itself with a 500.
 var errNotEvaluated = errors.New("the API server could not evaluate the review")
 
 // review asks about each verb until one is allowed. A verb that could not be evaluated
@@ -169,7 +170,7 @@ func (c *Checker) review(ctx context.Context, server url.URL, token string, q Qu
 		if got.Status.Allowed && !got.Status.Denied {
 			return nil
 		}
-		if got.Status.EvaluationError != "" && !got.Status.Denied {
+		if got.Status.EvaluationError != "" {
 			no = errNotEvaluated
 		}
 	}

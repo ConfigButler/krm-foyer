@@ -2,14 +2,12 @@ package stream
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
@@ -26,7 +24,6 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
-	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
@@ -230,17 +227,22 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 		return nil, err
 	}
 	m := s.gate.Metrics()
-	upstream := &sharedUpstream{kube: kube.NewBackend(data), metrics: m}
+	observe := observer{m, metrics.IdentityShared}
 	return &shared{
-		backend: gateway.NewSharedBackend(upstream, gateway.SharedOptions{
-			Observer: observer{metrics: m},
-		}),
+		// The backend inside is observed, not the shared one: what is counted is the watches
+		// at the API server. krm-stream sends the browser a terminal INTERNAL when this
+		// identity itself is refused, without the text, which would name it.
+		backend: gateway.NewSharedBackend(gateway.ObserveBackend(kube.NewBackend(data), observe),
+			gateway.SharedOptions{Observer: observe}),
 		resources: resources,
 		confined:  confined,
-		authorize: &decisions{
-			check:   kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
-			answers: recheck.NewAnswers(s.recheck.DecisionTTL(), nil, isDenial, metrics.IdentityShared, m),
-		},
+		// A user's streams of one scope (a page opened in several tabs) and their rechecks
+		// would each send two SubjectAccessReviews. A decision is reused for the question it
+		// answered: the whole subject, and the scope but for its label selector.
+		authorize: kube.NewCachedAuthorizer(clientset, subjectOf, kube.CachedAuthorizerOptions{
+			TTL:        s.recheck.DecisionTTL(),
+			OnDecision: func(d kube.Decision) { countDecision(m, d) },
+		}),
 	}, nil
 }
 
@@ -378,124 +380,22 @@ func retryable(err error) bool {
 	return !errors.Is(err, kube.ErrRedirectRefused) // no answer at all: the connection failed
 }
 
-// decisions reuses access decisions. A user's streams of one scope (a page opened
-// in several tabs, nine streams of the rehearsal's) and their rechecks would each
-// send two SubjectAccessReviews; with this, one pair answers all of them for a while.
-//
-// A decision is kept for exactly the question asked: the whole subject (user, UID,
-// groups and extras, as the API server resolved them) and the whole scope.
-type decisions struct {
-	check   gateway.Authorizer
-	answers *recheck.Answers
-}
-
-func (d *decisions) Authorize(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-	subject, err := subjectOf(p)
-	if err != nil {
-		return gateway.Unauthenticated("not authenticated")
+// countDecision counts a decision about a shared stream's user. A review that failed is
+// counted once, not again for every check that waited for it.
+func countDecision(m *metrics.Metrics, d kube.Decision) {
+	source, result := metrics.SourceAPIServer, metrics.ResultError
+	switch d.Outcome {
+	case kube.DecisionAllowed:
+		result = metrics.ResultAllowed
+	case kube.DecisionDenied:
+		result = metrics.ResultDenied
+	case kube.DecisionFailed:
+		if d.Reused {
+			return
+		}
 	}
-	// The question is what the reviews ask, as krm-stream documents it
-	// (docs/auth.md, "What the SubjectAccessReview asks"): the subject, and the
-	// group, version, resource, namespace and name of the scope, for list and then
-	// watch. One decision answers both verbs, as Authorize asks both. Selectors and
-	// subresource are not sent, so streams that differ only in their selector share
-	// a decision; TestTheReviewsAskAboutNoSelector fails if that changes. The target is
-	// the API server asked, and there is one: shared watches serve no other.
-	question, err := json.Marshal(struct {
-		Subject                                           kube.Subject
-		Target, Group, Version, Resource, Namespace, Name string
-	}{subject, scope.Target, scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
-	if err != nil {
-		return err
+	if d.Reused {
+		source = metrics.SourceCache
 	}
-	err = d.answers.Ask(ctx, string(question), recheck.Timeout, func(ctx context.Context) error {
-		return d.check.Authorize(ctx, p, scope)
-	})
-	if errors.Is(err, context.DeadlineExceeded) {
-		return couldNotCheck(err)
-	}
-	return err
-}
-
-// isDenial reports whether err is the API server saying no, rather than failing to
-// answer.
-func isDenial(err error) bool {
-	var se *gateway.StreamError
-	return errors.As(err, &se) && se.Code == gateway.CodeForbidden
-}
-
-// sharedUpstream is the shared-watch identity's backend. Each user was authorized
-// before the shared watch is read for them, so the API server refusing the shared
-// identity itself is krm-foyer's configuration falling short, not the user's
-// permissions: it reaches the browser as a terminal INTERNAL, without the API
-// server's message, which would name that identity, and is logged by its kind. It
-// also counts the watches it holds open.
-type sharedUpstream struct {
-	kube    *kube.Backend
-	metrics *metrics.Metrics
-}
-
-// Watch opens the scope's watch. krm-stream opens it outside the lock its scopes
-// share, with a context its waiting streams share, so a slow opening holds up only
-// its own scope, and its last stream leaving cancels it (krm-stream 0.7.0, from
-// docs/investigations/krm-stream-shared-watches.md, ask 9).
-func (b *sharedUpstream) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watcher, error) {
-	open, err := b.kube.Watch(ctx, scope)
-	if err != nil {
-		return nil, ownRefusal(err)
-	}
-	return &sharedWatcher{Watcher: open, done: b.metrics.UpstreamWatch(metrics.IdentityShared)}, nil
-}
-
-// sharedWatcher counts its watch until it is stopped, and reports the shared
-// identity being refused as krm-foyer's own fault.
-type sharedWatcher struct {
-	gateway.Watcher
-	stop sync.Once
-	done func()
-}
-
-func (w *sharedWatcher) Next(ctx context.Context) (gateway.WatchEvent, error) {
-	ev, err := w.Watcher.Next(ctx)
-	if ev.Type == gateway.WatchError {
-		ev.Err = ownRefusal(ev.Err)
-	}
-	return ev, ownRefusal(err)
-}
-
-func (w *sharedWatcher) Stop() {
-	w.stop.Do(func() {
-		w.Watcher.Stop()
-		w.done()
-	})
-}
-
-// errSharedRefused is the cause of an INTERNAL sent for the shared identity being
-// refused.
-var errSharedRefused = errors.New("the API server refused the shared-watch identity")
-
-func ownRefusal(err error) error {
-	var se *gateway.StreamError
-	if !errors.As(err, &se) || (se.Code != gateway.CodeForbidden && se.Code != gateway.CodeUnauthenticated) {
-		return err
-	}
-	return &gateway.StreamError{Code: gateway.CodeInternal, Terminal: true,
-		Message: "krm-foyer may not watch this for you; its operator can tell why from its log",
-		Cause:   fmt.Errorf("%w: %w", errSharedRefused, err)}
-}
-
-// observer counts the shared watch's subscriptions and overflows.
-type observer struct {
-	metrics *metrics.Metrics
-}
-
-func (o observer) Observe(obs gateway.Observation) {
-	switch obs.Kind {
-	case gateway.ObservationSharedSubscriptionOpened:
-		o.metrics.SharedSubscriptionOpened()
-	case gateway.ObservationSharedSubscriptionClosed:
-		o.metrics.SharedSubscriptionClosed()
-	case gateway.ObservationSharedOverflow:
-		o.metrics.SharedOverflow()
-	}
+	m.AccessCheck(metrics.IdentityShared, source, result, d.Took.Seconds())
 }
