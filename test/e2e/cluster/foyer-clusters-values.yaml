@@ -25,3 +25,9 @@ sessionKeys:
   secretName: krm-foyer-clusters-session-keys
 service:
   nodePort: 30448
+# One claim more than the main krm-foyer shows: the name again. It makes the identity of the
+# user with a large token larger than nginx's default for an answer's headers
+# (foyer_envoy_test.go), as any deployment that maps more claims does.
+login:
+  sessionClaims:
+    connector: /name

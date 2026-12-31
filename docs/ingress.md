@@ -566,6 +566,9 @@ location = /_check {
     # Set here, so the browser's own copies count for nothing.
     proxy_set_header X-Forwarded-Method $request_method;
     proxy_set_header X-Original-URI $request_uri;
+    # The identity can be larger than the session cookie.
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
 }
 
 location /public/ {
@@ -662,6 +665,9 @@ location = /_check_cluster {
     # Set here, so the browser's own copies count for nothing.
     proxy_set_header X-Forwarded-Method $request_method;
     proxy_set_header X-Original-URI $request_uri;
+    # The identity can be larger than the session cookie.
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
 }
 ```
 

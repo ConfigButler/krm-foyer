@@ -149,4 +149,14 @@ var _ = Describe("A user with a large token", Label("foyer"), func() {
 		Entry("the Traefik recipe", func() *browser { return fx.frontDoorBrowser() }, "/public/whoami"),
 		Entry("the Gateway API recipe on Envoy Gateway", func() *browser { return fx.envoyBrowser() }, ""),
 	)
+
+	// The identity repeats claims that the token has once, so it can be larger than the
+	// cookie. krm-foyer-clusters shows one claim more than the main one, which is enough.
+	It("is known to a backend behind nginx, with an identity larger than nginx's default allows", func(ctx SpecContext) {
+		b := fx.browserVia(fx.clustersNginxTransport)
+		b.signedIn(ctx, longToken)
+		a := b.get(ctx, "/teams/e2e/whoami")
+		Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
+		Expect(len(a.Body)).To(BeNumerically(">", 4096), "too small an identity proves nothing")
+	})
 })
