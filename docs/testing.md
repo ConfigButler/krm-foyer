@@ -64,7 +64,7 @@ response, in any other response, or in a log line still fails the run.
 | --- | --- | --- |
 | Unit | `task test` (`go test -race ./...`) | Path checking, header handling, upstream response rules, session and cookie rules, page rendering. Fast and exhaustive |
 | e2e | `task test-e2e` | A real API server trusting a real Dex, and krm-foyer deployed in the cluster in front of it. The fixture's own specs validate the fixture; the `foyer` specs prove the claims above |
-| Browser | `task test-e2e` (label `browser`) | The [hello example](../examples/hello) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
+| Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
 
 All three run in `task verify` and in CI.
 
@@ -121,6 +121,14 @@ bugs are here, where they are cheap to find:
   redirects, and never forwards a browser's identity headers. End to end, Dex receives a
   link's approved options, and the attribution extras appear in `/auth/whoami`, the audit
   event and the admission request of an accepted write, whatever the browser claims.
+- **The access page** ([internal/access](../internal/access)): each question reaches the API
+  server exactly as the form has it, with the user's token alone. Only its yes is a yes: a
+  denial wins, an authorizer that failed is no answer, and a refusal, a failure or a redirect
+  is never an empty list. A value that is no name, or given twice, asks nothing, and nothing
+  from the query or the API server becomes markup. End to end, what the page says is what ten
+  requests get, for a user with grants and one without, before and after a RoleBinding goes.
+  With two clusters, the one that is named is asked, and a grant on the other is worth nothing. An
+  answer stands when the list of rules beside it is refused or fails.
 - **Open responses end with their session** ([internal/proxy](../internal/proxy)), over
   every pair of HTTP/1.1 and HTTP/2 towards the browser and towards the API server: when
   the session ends, the browser's response is aborted, never ended cleanly, and the
@@ -352,6 +360,16 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   typed, the page ignoring the end of its stream, the helper leaving out the CSRF header,
   and the helper not reading a new CSRF token after the user signed in again in another
   tab.
+- **The environments example** (labels `foyer` and `browser`) is the claim that a second
+  domain needs nothing from krm-foyer. Through krm-foyer, a request in another's name is
+  refused, whatever headers go along; a requester can neither send a status nor write one; the
+  environment is its requester's alone; and an operator stopped between its decision and the
+  work finishes after a restart, while a second request for the same name gets no part of the
+  first one's environment. In Chromium, the page shows each stage as the operator reports it. A
+  create whose answer is lost on the way back is found and not repeated; one that never
+  arrived says so and keeps the form; and a form typed before the session ended is there for
+  the same user after signing in again, and gone for another. The operator has unit tests that
+  stop it after each of its writes.
 
 ## The e2e fixture
 
@@ -448,8 +466,11 @@ Traefik is disabled, so k3s stays minimal, and
 and [traefik-values.yaml](../test/e2e/cluster/traefik-values.yaml) (`task e2e-up` runs
 it). The Gateway API CRDs are the ones k3s brings.
 
+[environments.sh](../test/e2e/cluster/environments.sh) applies the environments example's
+[resources](../examples/environments/manifests.yaml) and deploys its operator, an image that
+`task environments-image` builds and nothing publishes.
 [front-door.sh](../test/e2e/cluster/front-door.sh) applies the hello example's
-[resources](../examples/hello/manifests.yaml), deploys a file server for its pages
+[resources](../examples/hello/manifests.yaml), deploys a file server for the pages of both
 ([hello-web.yaml](../test/e2e/cluster/hello-web.yaml): nginx, files only, over TLS), and
 applies [gateway.yaml](../test/e2e/cluster/gateway.yaml): a Gateway for `foyer.localhost`,
 an `HTTPRoute` sending `/` to the file server without the `Cookie` header, one sending

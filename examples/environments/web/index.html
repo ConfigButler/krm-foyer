@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Environments</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="environments.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Environments</h1>
+    <p class="who" id="signed-in-as" hidden>
+      Signed in as <strong id="who"></strong>
+      <button type="button" id="logout">Sign out</button>
+    </p>
+  </header>
+
+  <main>
+    <p id="status" role="status" data-outcome=""></p>
+
+    <section id="signed-out" hidden>
+      <p>
+        Ask for an environment of your own: a namespace in Kubernetes. What you asked for,
+        and what became of it, is a Kubernetes resource.
+      </p>
+      <button type="button" id="sign-in">Sign in</button>
+    </section>
+
+    <section id="signed-in" hidden>
+      <form id="new-request">
+        <h2>Ask for an environment</h2>
+        <label>Name <input id="name" required maxlength="50" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="shop" autocomplete="off"></label>
+        <label>Size
+          <select id="size">
+            <option value="small">Small</option>
+            <option value="large">Large</option>
+          </select>
+        </label>
+        <label>What it is for <textarea id="purpose" maxlength="280" rows="2"></textarea></label>
+        <button type="submit" id="ask">Ask</button>
+      </form>
+
+      <h2>Your requests <span class="live" id="live" data-state=""></span></h2>
+      <ul id="requests"></ul>
+    </section>
+  </main>
+</body>
+</html>

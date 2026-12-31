@@ -55,7 +55,7 @@ connectResourceStream(resourceStreamURL('/stream/v1',
 // A save is the user's edit alone, on the version they last saw.
 const { uid, resourceVersion, patch } = store.captureSave(id);
 const saved = await k8s(path, { method: 'PATCH', contentType: 'application/merge-patch+json',
-  body: { ...patch, metadata: { uid, resourceVersion } } });
+  body: { ...patch, metadata: { ...patch.metadata, uid, resourceVersion } } });
 if (saved.outcome === 'conflict') { /* 409: keep the text, catch up, let the user save again */ }
 if (saved.outcome === 'refused') { /* 403: saved.message says why */ }
 ```

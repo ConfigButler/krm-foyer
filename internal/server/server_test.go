@@ -254,6 +254,33 @@ func TestWhoAmIRoute(t *testing.T) {
 	}
 }
 
+// GET /_foyer/access reaches the page, and nothing else does: not the files beside it, and
+// no other method.
+func TestAccessRoute(t *testing.T) {
+	reached := 0
+	h := New(Config{Version: "test", Access: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ })})
+	for _, tc := range []struct {
+		method, target string
+		code, reached  int
+	}{
+		{http.MethodGet, "/_foyer/access?namespace=shop", http.StatusOK, 1},
+		{http.MethodPost, "/_foyer/access", http.StatusMethodNotAllowed, 0},
+		{http.MethodGet, "/_foyer/access/", http.StatusNotFound, 0},
+		{http.MethodGet, "/_foyer/access.html", http.StatusNotFound, 0},
+		{http.MethodGet, "/_foyer/style.css", http.StatusOK, 0},
+	} {
+		reached = 0
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil))
+		if rec.Code != tc.code || reached != tc.reached {
+			t.Errorf("%s %s = %d, and reached the page %d times", tc.method, tc.target, rec.Code, reached)
+		}
+	}
+	if rec := get(t, "/_foyer/access"); rec.Code != http.StatusNotFound {
+		t.Errorf("without login, the page is a %d", rec.Code)
+	}
+}
+
 // GET /auth/check, with its query, reaches the check; any other method goes to Auth,
 // which has no such route.
 func TestCheckRoute(t *testing.T) {

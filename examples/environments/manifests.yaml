@@ -1,0 +1,152 @@
+# What the environments example needs in the cluster, apart from its operator
+# (operator/operator.yaml): the EnvironmentRequest resource, who may make one, and the rule
+# that a request is made in one's own name. krm-foyer has no part in any of it: these
+# definitions, the grants and the operator are the whole of the domain.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: environmentrequests.environments.krm-foyer.example
+spec:
+  group: environments.krm-foyer.example
+  names:
+    kind: EnvironmentRequest
+    listKind: EnvironmentRequestList
+    plural: environmentrequests
+    singular: environmentrequest
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      # The answer is written through a subresource of its own, which nobody but the operator
+      # is granted. What a request says about its own status when it is made is dropped.
+      subresources:
+        status: {}
+      # What a list or a watch can be narrowed to at the API server, as the page does with the
+      # requester. It is a filter and not a rule: whoever may list requests may list them all.
+      selectableFields:
+        - jsonPath: .spec.requester
+      additionalPrinterColumns:
+        - {name: Requester, type: string, jsonPath: .spec.requester}
+        - {name: Size, type: string, jsonPath: .spec.size}
+        - {name: Accepted, type: string, jsonPath: '.status.conditions[?(@.type=="Accepted")].reason'}
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].reason'}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            # The environment is the namespace env-<name>, so the name must fit in one.
+            - rule: self.metadata.name.size() <= 50 && !self.metadata.name.contains('.')
+              message: a name has at most 50 characters and no dot
+          properties:
+            spec:
+              type: object
+              required: [requester, size]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: a request does not change once it is made; make another
+              properties:
+                requester:
+                  description: Who asks, as Kubernetes knows them. It must be whoever makes the request.
+                  type: string
+                  maxLength: 256
+                size:
+                  type: string
+                  enum: [small, large]
+                purpose:
+                  type: string
+                  maxLength: 280
+            status:
+              type: object
+              properties:
+                namespace:
+                  description: The environment, once it is ready.
+                  type: string
+                conditions:
+                  description: >-
+                    Accepted is the decision: absent while there is none. Ready is the outcome of
+                    the work on an accepted request: absent while it is under way.
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, reason, message, lastTransitionTime]
+                    properties:
+                      type: {type: string}
+                      status: {type: string, enum: ["True", "False", Unknown]}
+                      reason: {type: string}
+                      message: {type: string}
+                      lastTransitionTime: {type: string, format: date-time}
+                      observedGeneration: {type: integer, format: int64}
+---
+# Ownership is bound to the authenticated user before anything is stored: the API server
+# refuses a request in another's name, whatever the page, kubectl or a script sends.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: environment-requests-in-ones-own-name
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [environments.krm-foyer.example]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [environmentrequests]
+  matchConditions:
+    # An update cannot change the spec (see the resource), so whose request it is stays.
+    - name: creates
+      expression: request.operation == 'CREATE'
+  validations:
+    - expression: object.spec.requester == request.userInfo.username
+      messageExpression: "'spec.requester must be you, ' + request.userInfo.username"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: environment-requests-in-ones-own-name
+spec:
+  policyName: environment-requests-in-ones-own-name
+  validationActions: [Deny]
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: environments
+---
+# A requester may ask, and see how it goes. Not update or delete, and nothing about status.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: environment-requester
+  namespace: environments
+rules:
+  - apiGroups: [environments.krm-foyer.example]
+    resources: [environmentrequests]
+    verbs: [get, list, watch, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: team-requests-environments
+  namespace: environments
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: environment-requester
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: User, name: "oidc:alice@example.com"}
+  - {apiGroup: rbac.authorization.k8s.io, kind: User, name: "oidc:bob@example.com"}
+---
+# What a requester gets in their environment. The operator binds it there, to them alone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: environment-owner
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]

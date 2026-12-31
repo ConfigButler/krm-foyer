@@ -199,7 +199,7 @@ func project(_ context.Context, _ gateway.Principal, _ gateway.Scope, requested 
 func (s *Streams) diagnose(a *gate.Admission, cluster kubeapi.Cluster, d gateway.Diagnostic) {
 	switch d.Code {
 	case gateway.CodeResyncRequired:
-		s.logger.Debug("stream resynchronised", "cause", class(d.Err))
+		s.logger.Debug("stream resynchronised", "cause", upstreamerr.Class(d.Err))
 		return
 	case gateway.CodeForbidden, gateway.CodeUnauthenticated, gateway.CodeScopeInvalid:
 		// FORBIDDEN and UNAUTHENTICATED are Kubernetes' answers: a 403 or 401, or a
@@ -215,16 +215,7 @@ func (s *Streams) diagnose(a *gate.Admission, cluster kubeapi.Cluster, d gateway
 		return
 	}
 	s.logger.Warn("API server could not serve a stream", cluster.Log("code", string(d.Code), "terminal", d.Terminal,
-		"cause", class(d.Err))...)
-}
-
-// class is upstreamerr.Class, which also names the redirect krm-stream's client
-// refuses as a redirect.
-func class(err error) string {
-	if errors.Is(err, kube.ErrRedirectRefused) {
-		return "redirect"
-	}
-	return upstreamerr.Class(err)
+		"cause", upstreamerr.Class(d.Err))...)
 }
 
 // upstream reaches the API server for one stream, as its user.
