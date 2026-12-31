@@ -1,9 +1,10 @@
 # Adopting krm-stream 0.12: what krm-foyer can drop
 
-**Plan, 2026-12-31. Nothing here is built yet.** krm-stream 0.12.0 ships four asks from our
-[wishlist](krm-stream-wishlist.md). krm-foyer is on 0.11.0.
+**Plan, 2026-12-31. Both steps are built, together, in
+[#64](https://github.com/ConfigButler/krm-foyer/pull/64).** krm-stream 0.12.0 ships four asks from
+our [wishlist](krm-stream-wishlist.md). When this was written, krm-foyer was on 0.11.0.
 
-**In short:** two small pull requests. The first fixes a bug of our own that krm-stream's answer
+**In short:** two small steps. The first fixes a bug of our own that krm-stream's answer
 brought to light. The second moves to 0.12 and deletes about 100 lines net of Go, tests aside. Most
 of them are security-sensitive: a decision cache, two backend wrappers and an internal flag. No
 route, command-line flag, chart value or metric changes.
@@ -75,7 +76,8 @@ A `fix(deps):`, like the moves to 0.10 and 0.11.
 **What changes for users and operators:**
 
 - A shared stream whose user could not be checked, because a webhook failed, comes back by itself
-  instead of ending for good.
+  instead of ending for good. The webhook's error text, which can name internal addresses, no longer
+  reaches the browser.
 - When the shared identity is refused, the browser gets krm-stream's text, "the server's own access
   to this resource was refused", instead of ours. The code stays a terminal `INTERNAL`.
 - For a shared stream, the log names a failed webhook `cause=other`, until
