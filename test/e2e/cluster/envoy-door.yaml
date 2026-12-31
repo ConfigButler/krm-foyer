@@ -1,0 +1,230 @@
+# What docs/ingress.md's Gateway API recipe leaves to the deployment, and what the specs
+# around it need (foyer_envoy_test.go). envoy-door.sh applies this with the recipe itself,
+# which it copies out of the document.
+#
+# The Gateway the recipe names as its parent, on Envoy Gateway.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: envoy-door
+  namespace: krm-foyer
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      # The suite reaches it on a NodePort (FOYER_ENVOY_ADDR in foyer-env).
+      envoyService:
+        type: NodePort
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 443
+                  nodePort: 30455
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: krm-foyer
+spec:
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: envoy-door
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: foyer.localhost
+      tls:
+        mode: Terminate
+        certificateRefs:
+          # The same certificate as krm-foyer: one public name.
+          - name: krm-foyer-tls
+---
+# The control for the recipe's timeouts: krm-foyer's API and streams once more, with nothing
+# said about timeouts, for requests that carry a header of the suite's own.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: without-timeouts
+  namespace: krm-foyer
+spec:
+  parentRefs:
+    - name: public
+  hostnames: [foyer.localhost]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /k8s}
+          headers: [{name: X-Fixture-Route, value: without-timeouts}]
+        - path: {type: PathPrefix, value: /stream}
+          headers: [{name: X-Fixture-Route, value: without-timeouts}]
+      backendRefs:
+        - name: krm-foyer
+          port: 443
+---
+# A page behind /auth/check, as somebody would try it with Envoy's external authorization.
+# It does not work, and the specs say how: docs/ingress.md, "Envoy".
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: gated
+  namespace: krm-foyer
+spec:
+  parentRefs:
+    - name: public
+  hostnames: [foyer.localhost]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /gated}
+      backendRefs:
+        - name: workspaces-api
+          port: 8080
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: gated
+  namespace: krm-foyer
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: gated
+  extAuth:
+    headersToExtAuth: [Cookie, Origin, X-CSRF-Token, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-Site]
+    http:
+      backendRefs:
+        - name: krm-foyer
+          port: 443
+      # Not path: Envoy appends the page's own path to that one, and /auth/check/<page> is
+      # not a route of krm-foyer.
+      pathOverride: /auth/check?redirect=true
+---
+# The recipe's two backends: an application's API, and its files over TLS. Each says who
+# it is, what it was asked, and whether it was sent a cookie.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workspaces
+  namespace: krm-foyer
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr warn;
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      access_log off;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      server_tokens off;
+      default_type text/plain;
+      map $http_cookie $cookie { "" no; default yes; }
+      server {
+        listen 8080;
+        location / { return 200 "workspaces-api request=$request_uri cookie=$cookie\n"; }
+      }
+      server {
+        listen 8443 ssl;
+        ssl_certificate /etc/workspaces/tls/tls.crt;
+        ssl_certificate_key /etc/workspaces/tls/tls.key;
+        ssl_protocols TLSv1.3;
+        location / { return 200 "workspaces-frontend request=$request_uri cookie=$cookie\n"; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workspaces
+  namespace: krm-foyer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workspaces
+  template:
+    metadata:
+      labels:
+        app: workspaces
+      annotations:
+        krm-foyer.test/config-hash: CONFIG_HASH
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: NGINX_IMAGE
+          command: [nginx, -c, /etc/workspaces/nginx.conf, -g, "daemon off;"]
+          ports:
+            - containerPort: 8080
+            - containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/workspaces/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: tls
+              mountPath: /etc/workspaces/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: workspaces
+        - name: tls
+          secret:
+            secretName: workspaces-frontend-tls
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspaces-api
+  namespace: krm-foyer
+spec:
+  selector:
+    app: workspaces
+  ports:
+    - port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspaces-frontend
+  namespace: krm-foyer
+spec:
+  selector:
+    app: workspaces
+  ports:
+    - port: 8443

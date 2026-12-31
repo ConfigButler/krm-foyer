@@ -70,6 +70,8 @@ spec:
         - path: {type: PathPrefix, value: /k8s}
         - path: {type: PathPrefix, value: /stream}
         - path: {type: PathPrefix, value: /_foyer}
+      # As the recipe has it, for gateways that would cut a stream (envoy-door.sh).
+      timeouts: {request: 0s}
       backendRefs:
         - name: krm-foyer
           port: 443
