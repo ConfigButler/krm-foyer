@@ -31,9 +31,9 @@ krm-foyer keeps rechecking on the timer and reusing decisions in its own authori
 
 - **Ask 11** is `gateway.Rechecks`. krm-foyer does not use it: nothing tells krm-foyer that
   access changed, so its rechecks stay on the timer.
-- **Ask 12** is `kube.CachedAuthorizer`, the second of the two forms suggested. krm-foyer keeps
-  its own cache for now, because it counts what is asked and what is reused
-  ([ask 18](krm-stream-wishlist.md#ask-18-observe-upstream-watches-and-access-decisions)).
+- **Ask 12** is `kube.CachedAuthorizer`, the second of the two forms suggested. krm-foyer kept its
+  own cache, because it counts what is asked and what is reused. krm-stream 0.12 reports that, and
+  [the plan](adopting-krm-stream-0.12.md) is to move to it.
 
 ## The asks at a glance
 

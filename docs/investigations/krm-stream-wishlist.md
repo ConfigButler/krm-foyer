@@ -1,60 +1,51 @@
 # krm-stream wishlist from krm-foyer
 
-Things krm-foyer does today that krm-stream could do better, one bug among them. They came up
-while krm-foyer moved to krm-stream 0.11, learned to check open answers again and to serve
-several clusters, and got a second example application.
+Things krm-foyer does today that krm-stream could do better. They came up while krm-foyer moved
+to krm-stream 0.11, learned to check open answers again and to serve several clusters, and got a
+second example application. The numbers go on from the [first](krm-stream-feedback.md) and
+[shared-watch](krm-stream-shared-watches.md) feedback, whose asks 1 to 13 are all answered.
 
-Checked on 2026-12-25 against krm-stream 0.11.0 (`b653c16`), by reading the source, and for asks
-14 and 15 by running it. The numbers go on from the
-[first](krm-stream-feedback.md) and [shared-watch](krm-stream-shared-watches.md) feedback, whose
-asks 1 to 13 are all answered. The API shapes below are suggestions, to make each ask concrete.
+**Status (2026-12-31): krm-stream 0.12 has four of the nine.** krm-stream accepted all nine in
+[proposal 0011](https://github.com/ConfigButler/krm-stream/blob/main/docs/proposals/0011-krm-foyer-wishlist.md),
+some in a better shape than we suggested. 0.12.0 ships asks 14, 16, 17 and 18, all in the Go
+gateway, and the documentation in ask 22; its browser library is the same as 0.11's. Checked by reading 0.12.0 (`5ca80b5`) and by building krm-foyer on it. What krm-foyer does with it
+is in [the plan](adopting-krm-stream-0.12.md).
 
-| # | Ask | Kind | Priority | What krm-foyer does meanwhile |
+| # | Ask | Status | Priority | What krm-foyer does meanwhile |
 | --- | --- | --- | --- | --- |
-| [14](#ask-14-a-review-that-failed-is-not-a-denial) | Do not take a review that could not be evaluated for a denial | Bug | High | Has the bug, on shared streams |
-| [15](#ask-15-let-a-draft-survive-a-page-load) | Let a draft survive a page load | Browser | High | Loses unsaved edits when a session ends |
-| [16](#ask-16-an-authorizer-for-per-user-streams) | An authorizer for per-user streams | Go | Medium | Has its own |
-| [17](#ask-17-let-an-authorizer-know-why-it-is-asked) | Let an authorizer know why it is asked | Go | Medium | Tracks whether a watch is open |
-| [18](#ask-18-observe-upstream-watches-and-access-decisions) | Observe upstream watches and access decisions | Go | Medium | Wraps `Backend` and `Watcher`, and keeps its own decision cache |
-| [19](#ask-19-targets-that-cannot-be-listed) | Allow targets by a rule instead of a list | Go | Medium | Parses the scope first, and builds a policy per request |
-| [20](#ask-20-say-who-refused) | Say who refused, in `Diagnostic` | Go | Low | Infers it from the code and the error's type |
-| [21](#ask-21-a-field-selector-in-the-native-url) | A field selector in `nativeCollectionURL` | Browser | Low | Builds that URL by hand |
-| [22](#ask-22-small-things) | Three small things: the name rule, a cancelled stream, the shared identity's request budget | Both | Low | Copies or works around each |
+| [15](#ask-15-let-a-draft-survive-a-page-load) | Let a draft survive a page load | **Open**, accepted | High | Loses unsaved edits when a session ends |
+| [19](#ask-19-targets-that-cannot-be-listed) | Allow targets by a rule instead of a list | **Open**, accepted | Medium | Parses the scope first, and builds a policy per request |
+| [20](#ask-20-say-who-refused) | Say who refused, in `Diagnostic` | **Open**, accepted | Low | Infers it from the code and the error's type |
+| [21](#ask-21-a-field-selector-in-the-native-url) | A field selector in `nativeCollectionURL` | **Open**, accepted | Low | Builds that URL by hand |
+| [22](#ask-22-small-things) | Export the name rule | **Open**, accepted; the documentation shipped | Low | Has a copy in each language |
+| [23](#ask-23-recognise-a-review-that-could-not-be-evaluated) | Recognise a review that could not be evaluated | **New** | Low | Will log its cause as `other`, once on 0.12 |
+| [14](#ask-14-a-review-that-failed-is-not-a-denial) | Do not take a review that could not be evaluated for a denial | Shipped in 0.12 | | |
+| [16](#ask-16-an-authorizer-for-per-user-streams) | An authorizer for per-user streams | Shipped in 0.12 | | Keeps its own, which `/k8s` needs too |
+| [17](#ask-17-let-an-authorizer-know-why-it-is-asked) | Let an authorizer know why it is asked | Shipped in 0.12, as `WhileOpen` | | |
+| [18](#ask-18-observe-upstream-watches-and-access-decisions) | Observe upstream watches and access decisions | Shipped in 0.12 | | |
 
-Asks 14 and 18 together would let krm-foyer drop its decision cache for shared streams and use
-`CachedAuthorizer`, and 16 and 17 most of its own authorizer for per-user streams.
+If only one of the open asks can be next, it is 15: the others tidy krm-foyer's code, and that one
+is unsaved work that users lose.
+
+**An answer to krm-stream's question.** Ending a per-user stream when `watch` is lost and `list`
+remains is fine for `SelfSubjectAccessReviewAuthorizer`: the browser could not open that stream
+again. krm-foyer keeps asking about `list` *or* `watch`, because it asks one question for streams and
+`/k8s` alike ([why](../live-access.md#one-rule-for-all-of-them)), so it is not affected.
 
 ## Ask 14: a review that failed is not a denial
 
-**The problem.** When the API server's authorizer fails, for example because an authorization
-webhook timed out, a SubjectAccessReview still comes back as a 201. Its status says
-`allowed: false`, not `denied`, and has an `evaluationError`. `review` in `gateway/kube/authz.go`
-uses the error as the reason, and returns "not allowed". With a clientset that answers
-`evaluationError: "webhook timed out"`, two checks by one `CachedAuthorizer` give:
+**Shipped in 0.12.** A SubjectAccessReview that an authorization webhook failed to answer was taken
+for a denial: it ended streams for good, was cached, and sent the webhook's error to the browser. It
+is now a retryable `UPSTREAM_UNAVAILABLE`, is never cached, and its text goes to `Diagnostics` only.
 
-```text
-FORBIDDEN, terminal: Kubernetes refused "list" on configmaps for alice: webhook timed out   (reviews sent: 1)
-FORBIDDEN, terminal: Kubernetes refused "list" on configmaps for alice: webhook timed out   (reviews sent: 1)
-```
+krm-stream went further than we asked, and was right to. We wanted an explicit `denied` to stay a
+denial even with an evaluation error beside it. A webhook with `failurePolicy: Deny` that times out
+answers exactly that, and the API server gives a real request a 500 then, not a 403. krm-foyer's own
+reviews still have that half of the bug; the plan fixes it.
 
-Three things are wrong with that:
-
-- **A short outage of a webhook ends every stream it is asked about, for good.** The error is
-  terminal, so the browser does not come back. The API server would answer the same request
-  with a 500, which krm-stream maps to a retryable `UPSTREAM_UNAVAILABLE`.
-- **`CachedAuthorizer` keeps it as a decision** and hands it to every other stream that asks the
-  same question within the TTL, though it promises that a failed review is never reused.
-- **The text of the evaluation error goes to the browser.** The authorizer wrote it, and it can
-  name internal addresses.
-
-**What we suggest.** Not allowed, not denied and with an evaluation error is a failure: return
-it as an error that becomes `UPSTREAM_UNAVAILABLE`, not terminal, with the text in `Cause`
-only. An explicit `denied` stays a denial whatever else is set, and `allowed` with an evaluation
-error stays an allow, as in the API server. It still fails closed: the stream ends either way.
-
-**Meanwhile.** krm-foyer does this for the reviews it sends itself
-([`internal/recheck`](https://github.com/ConfigButler/krm-foyer/blob/main/internal/recheck/recheck.go)).
-Its shared streams use `SubjectAccessReviewAuthorizer`, and have the problem.
+Two related fixes came along that we had not asked for: a check that runs out of time is retryable,
+and a refusal of the *shared* identity is no longer reported as the subscriber's. krm-foyer worked
+around both.
 
 ## Ask 15: let a draft survive a page load
 
@@ -67,78 +58,44 @@ sign-in is no longer a conflict: the restored text silently replaces it, with a
 `resourceVersion` that Kubernetes accepts. (Tried: an edit made on version 1, with version 2
 changed by someone else, is one conflict in the store that was kept, and none in a new one.)
 
-**What we suggest.** Two methods:
+**What we need**, in the shape
+[proposal 0011](https://github.com/ConfigButler/krm-stream/blob/main/docs/proposals/0011-krm-foyer-wishlist.md#ask-15-drafts-that-survive-a-page-load)
+gives it, which is better than the one we suggested:
 
-- `exportDrafts()` returns, for each dirty object, its uid, the server copy the draft was last
-  merged with, the draft, and the conflicts nobody has resolved yet, as plain JSON. The conflicts
-  have to go along: by the time one is shown, the server copy already holds the other
-  person's value, so a merge from that copy would find nothing wrong.
-- `restoreDrafts(saved)` is called after the first `synced`. It merges each draft three ways,
-  with the base it was exported with, against the object as it is now. Where both changed, the
-  usual conflict appears, and an exported conflict is still one. It reports the drafts it could not place, because the object is gone
-  or was made again.
+- `exportDrafts()` returns each object's identity with its edits (path, old value, new value) and its
+  unresolved conflicts, instead of two copies of the object. The conflicts have to go along: by the
+  time one is shown, the store's server copy already holds the other person's value, so a merge from
+  that copy would find nothing wrong.
+- `restoreDrafts(saved)`, called after the first `synced`, merges each edit three ways against the
+  object as it is now, and returns what it could not place.
+- Values of a `Secret` are never exported, and are reported as left out.
 
-Both should cover editable regions only, and leave out Secret values: what is exported will be
-put in `sessionStorage`. Whose draft it is remains the host's to check.
+Whose draft it is, and where it is kept, remains the host's to check.
 
 **Meanwhile.** krm-foyer's hello example loses unsaved edits when a session ends. A form for a
 *new* object has no base, and an application can keep that by itself.
 
 ## Ask 16: an authorizer for per-user streams
 
-**The problem.** With `ReauthorizationInterval`, a per-user stream can be checked again while it
-is open, and Kubernetes does not do that by itself: it authorizes a watch when it starts. The
-only authorizer krm-stream has sends SubjectAccessReviews, which need a service account that
-may ask about others. A host with only the user's own credential, as krm-foyer deliberately is
-for these streams, has to write one.
+**Shipped in 0.12** as `kube.SelfSubjectAccessReviewAuthorizer`, with everything on our list: the
+selectors are sent, a 401 is `UNAUTHENTICATED`, and a 403 for the review itself names
+`system:basic-user`.
 
-**What we suggest.** `kube.SelfSubjectAccessReviewAuthorizer`, which takes a function from
-`Principal` to a client for that user, and asks with SelfSubjectAccessReviews. Everyone signed
-in may send those (`system:basic-user`). What we learned from writing it:
-
-- Send the label selector and, for a scope with a name, the `metadata.name` field selector.
-  Kubernetes gives both to authorizers that use them, so a review without them can be refused
-  where the watch was allowed.
-- A 401 for the review means that the credential ended: `UNAUTHENTICATED`, not `FORBIDDEN`.
-- A 403 for the *review itself* means that the cluster took `system:basic-user` away. That is a
-  misconfiguration, and worth a diagnostic that says so.
-- Key any reuse of decisions on the credential, not the username. A new token can have
-  other groups.
+krm-foyer will not use it. It checks open `/k8s` answers the same way, so it needs its own checker
+regardless, and that one lets a user's streams and native watches share an answer. A host that only
+serves streams should use krm-stream's.
 
 ## Ask 17: let an authorizer know why it is asked
 
-**The problem.** `Authorize` runs when a stream opens, at every new snapshot, on every tick, and
-on `Rechecks.Request`. For a shared stream each of these matters. For a per-user stream the
-first two do not: the next thing the gateway does is open the watch as the user, and the API
-server decides then. Asking first doubles the requests exactly when many streams open at once,
-such as after a restart. The authorizer cannot tell these cases apart.
-
-**What we suggest.** Either say in `StreamConfig` that the upstream decides at opening, so that
-only timed and requested checks ask the authorizer; or pass the reason along, as a value in the
-context (`gateway.CheckReason(ctx)`: opening, snapshot, timed, requested). The first is harder
-to get wrong. Its documentation should say, as `AnyResource` does, that it is only for a backend
-built from the caller's own credential.
-
-**Meanwhile.** krm-foyer wraps the backend to know whether this stream's watch is open, and
-allows everything while it is not. That depends on the order in which the gateway calls things,
-which nothing promises.
+**Shipped in 0.12** as `StreamConfig.WhileOpen`, a second authorizer that only timed and requested
+checks ask. That is safer than the flag or the reason we suggested, since it can only add a check.
+krm-foyer can drop its tracking of whether a stream's watch is open.
 
 ## Ask 18: observe upstream watches and access decisions
 
-Two numbers tell an operator what streams cost the API server, and krm-stream reports neither.
-
-- **Upstream watches open.** `ObservationCycleStarted` comes before the watch is opened, and
-  nothing says that one opened or ended. krm-foyer wraps `Backend` and `Watcher` twice, for user
-  and shared watches, to count them. We suggest a pair of observations from
-  `kube.Backend`, or a `gateway.ObserveBackend(backend, observer)` that any backend can use.
-- **Access decisions.** `CachedAuthorizer` does not say whether it asked or reused an answer,
-  what the answer was, or how long it took. Those are what an interval and a TTL are chosen by.
-  We suggest an observer option with exactly that, and without the subject in it.
-
-[Proposal 0007](https://github.com/ConfigButler/krm-stream/blob/main/docs/proposals/0007-shared-stream-host-integration.md)
-left metric APIs out and pointed to host wrappers. The second is why krm-foyer still has a
-decision cache of its own although 0.11 ships one: a wrapper around `CachedAuthorizer` sees how
-often it is asked, and only wrapping its Kubernetes client too would show how often it asks.
+**Shipped in 0.12** as `gateway.ObserveBackend` and `CachedAuthorizerOptions.OnDecision`. Between them
+they report everything krm-foyer's metrics need, so it can drop its wrappers and its decision cache
+for shared streams.
 
 ## Ask 19: targets that cannot be listed
 
@@ -148,15 +105,16 @@ names: a new one works without a restart. So it parses the scope itself with `Sc
 decides about the target, and makes a new `Handler` for every request with a list of one. The
 gateway then parses the same query again, and the two have to agree.
 
-**What we suggest.** `ScopePolicy.AllowTarget func(target string) bool` as an alternative to
-`Targets`, refused when both are set, as `Resources` and `AnyResource` are. `Clients` and
-`Authorizer` already receive the target, so nothing else has to change for per-user streams.
+**What we suggest, and krm-stream accepted.** `ScopePolicy.AllowTarget func(target string) bool`
+as an alternative to `Targets`, refused when both are set, as `Resources` and `AnyResource` are.
+`Clients` and `Authorizer` already receive the target, so nothing else has to change for per-user
+streams.
 
 For shared streams, `CachedAuthorizer`'s documentation says that a host with several upstreams
 keeps one authorizer beside each `SharedBackend` and selects both together, because one server's
 answer must never open another server's objects. That pairing is security-critical and left to
-every host. A small type that holds both per target would make it hard to get wrong. krm-foyer
-does not need that part yet: it refuses shared watches with several clusters.
+every host. A small type that holds both per target would make it hard to get wrong. krm-stream
+deferred that part, which is fine: krm-foyer refuses shared watches with several clusters.
 
 ## Ask 20: say who refused
 
@@ -164,8 +122,8 @@ A log line about a refusal should say whether Kubernetes refused the user, or th
 refused the request: the first is about grants, the second about the page. `Diagnostic` has the
 code and the error, and krm-foyer infers the rest: `FORBIDDEN` and `UNAUTHENTICATED` are taken
 for Kubernetes' answers, and `SCOPE_INVALID` is Kubernetes' only if the error wraps an API status.
-That breaks silently when a code gets a new use. We suggest a field on `Diagnostic`, such as
-`By`, with the values upstream, authorizer and gateway.
+That breaks silently when a code gets a new use. krm-stream proposes `Diagnostic.Source`, set from
+the callback that returned the error. That is what we need.
 
 ## Ask 21: a field selector in the native URL
 
@@ -179,18 +137,22 @@ gateway's streams need not take one for this.
 
 ## Ask 22: small things
 
-- **Export the name rule.** What a target may look like is `isDNSName`, private in Go and not in
+- **Export the name rule. Open.** What a target may look like is `isDNSName`, private in Go and not in
   the browser library. A host that puts a target in a URL needs the same rule on both sides.
-  krm-foyer has a copy in each language, which can drift from the gateway's.
-  `gateway.ValidName` and its counterpart in the browser library would do.
-- **Say how a cancelled stream ends.** When the host cancels the request's context, `Handler`
-  returns, and the response ends as a complete one. krm-foyer cuts streams short at logout, and
-  panics with `http.ErrAbortHandler` afterwards, so that nothing takes the answer for finished.
-  A sentence in the operations guide would save the next host the search.
-- **Say that client-go does not limit watches.** Its rate limiter skips them, so `QPS` on the
-  shared identity's `rest.Config` bounds the reviews and the lists, and not the opening of
-  watches. krm-foyer limits in a transport instead, so that everything the identity sends
-  shares one budget. This also belongs in the operations guide.
+  krm-foyer has a copy in each language, which can drift from the gateway's. krm-stream proposes
+  `gateway.ValidTarget` and `validTarget`, tested against one shared fixture.
+- **Say how a cancelled stream ends, and that client-go does not limit watches. Shipped in 0.12**, in
+  the [operations guide](https://github.com/ConfigButler/krm-stream/blob/main/docs/operations.md).
+
+## Ask 23: recognise a review that could not be evaluated
+
+New with 0.12. When a review comes back with an evaluation error, the text is in the `Cause` of the
+`StreamError`, as a plain formatted error with no type. A host that must not log what an authorizer
+wrote, as krm-foyer does not, can only log that something failed: krm-foyer's log will say
+`cause=other`. For its own reviews it says `not_evaluated`, which sends an operator straight to their webhook.
+
+**What we suggest.** Wrap an exported error, such as `kube.ErrNotEvaluated`, in that cause, as
+`kube.ErrRedirectRefused` already is for a refused redirect. Both review authorizers can share it.
 
 ## What we do not ask for
 
