@@ -35,6 +35,9 @@ PATH_NODE_PORT=30446
 # for a check per cluster in front of it (front-door.sh). 30447 is the second API server's.
 CLUSTERS_NODE_PORT=30448
 CLUSTERS_NGINX_NODE_PORT=30449
+# docs/ingress.md's Gateway API recipe on Envoy Gateway, in front of the main krm-foyer
+# (envoy-door.sh). kcp.sh has the ports in between.
+ENVOY_NODE_PORT=30455
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -142,6 +145,7 @@ FOYER_NGINX_ADDR=$server_ip:$NGINX_NODE_PORT
 FOYER_PATH_ADDR=$server_ip:$PATH_NODE_PORT
 FOYER_CLUSTERS_ADDR=$server_ip:$CLUSTERS_NODE_PORT
 FOYER_CLUSTERS_NGINX_ADDR=$server_ip:$CLUSTERS_NGINX_NODE_PORT
+FOYER_ENVOY_ADDR=$server_ip:$ENVOY_NODE_PORT
 FOYER_NAMESPACE=krm-foyer
 FOYER_IMAGE=$tag
 FOYER_SERVICE_ACCOUNT=system:serviceaccount:krm-foyer:krm-foyer

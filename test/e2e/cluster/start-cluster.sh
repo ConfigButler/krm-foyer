@@ -83,6 +83,8 @@ server_cert test-issuer "$ISSUER_HOST"
 # The hello example's file server (front-door.sh): the Gateway verifies it by its
 # Service name.
 server_cert hello-web hello-web.fixture.svc
+# The files of the application behind Envoy Gateway (envoy-door.sh), by its Service name.
+server_cert workspaces-frontend workspaces-frontend.krm-foyer.svc
 # The API server at a path (api-path.sh), by its Service name.
 server_cert api-path api-path.fixture.svc
 # Kept across runs: a new key is a new JWKS, which the API server only picks up minutes
@@ -229,8 +231,13 @@ apply() { kubectl -n fixture "$@" --dry-run=client -o yaml | kubectl apply -f - 
 # (test/e2e/rehearsal_test.go) signs in, each with alice's password hash, "password".
 REHEARSAL_USERS=200
 password_hash="$(sed -n 's/^    hash: "\(.*\)"$/\1/p' "$here/dex.yaml" | head -1)"
+# And one whose token is about as large as a session cookie can hold (foyer_nginx_test.go), as
+# a user in many groups has: here it is the name that is long, 1,100 characters.
+long_name="$(printf 'long%.0s' $(seq 1 275))"
 {
   cat "$here/dex.yaml"
+  printf '  - email: long-token@example.com\n    hash: "%s"\n    username: %s\n    userID: long-token\n' \
+    "$password_hash" "$long_name"
   for i in $(seq -f '%03g' 1 "$REHEARSAL_USERS"); do
     printf '  - email: rehearsal-%s@example.com\n    hash: "%s"\n    username: rehearsal-%s\n    userID: rehearsal-%s\n' \
       "$i" "$password_hash" "$i" "$i"

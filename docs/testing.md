@@ -488,7 +488,17 @@ recipe of the check runs too, as the document has it: front-door.sh copies its b
 out of [ingress.md](ingress.md#recipes) into
 [nginx-door.conf](../test/e2e/cluster/nginx-door.conf), an nginx in front of krm-foyer
 on a NodePort of its own, under the same public name, whose two backends echo what they
-receive. Specs reach it with `fx.nginxBrowser()`. Then
+receive. Specs reach it with `fx.nginxBrowser()`. One user, `long-token@example.com`, has a
+token about as large as a session cookie can hold, for the limit every ingress has on headers.
+
+[envoy-door.sh](../test/e2e/cluster/envoy-door.sh) does the same for the Gateway API recipe, on
+Envoy Gateway: it copies the recipe out of ingress.md, and applies it with a Gateway and two
+backends of the fixture's ([envoy-door.yaml](../test/e2e/cluster/envoy-door.yaml)). Beside it are
+two routes that are not in the recipe: krm-foyer's without `timeouts`, which shows that Envoy
+does cut a stream there, and a page behind `/auth/check`, which shows what goes wrong. `task
+test-e2e` runs it and `task demo` does not. Specs reach it with `fx.envoyBrowser()`.
+
+At the end of front-door.sh,
 [port-forward.sh](../test/e2e/cluster/port-forward.sh) forwards Traefik to
 `127.0.0.1:8443` and Dex to `127.0.0.1:5556` in this container, detached, and checks both
 by their public names. Browsers resolve `foyer.localhost` and `dex.localhost` to loopback,

@@ -75,6 +75,9 @@ type fixture struct {
 	// nginxTransport reaches krm-foyer's name through docs/ingress.md's nginx recipe
 	// (nginx-door.conf), in front of the main krm-foyer.
 	nginxTransport http.RoundTripper
+	// envoyTransport reaches krm-foyer's name through docs/ingress.md's Gateway API recipe on
+	// Envoy Gateway (envoy-door.sh), in front of the main krm-foyer.
+	envoyTransport http.RoundTripper
 	// pathTransport reaches the krm-foyer whose API server is at a path
 	// (foyer-path-values.yaml), instead of the main one.
 	pathTransport http.RoundTripper
@@ -109,13 +112,15 @@ const (
 	foyerClient = "krm-foyer"
 	// The operator's command line: a client whose tokens the API server maps to
 	// kubectl:<email>, not oidc:<email> (authentication-config.yaml).
-	cliClient    = "kubectl"
-	cliSecret    = "kubectl-e2e-secret"
-	foyerSecret  = "krm-foyer-e2e-secret"
-	otherClient  = "other-app"
-	otherSecret  = "other-app-e2e-secret"
-	alice        = "alice@example.com"
-	bob          = "bob@example.com"
+	cliClient   = "kubectl"
+	cliSecret   = "kubectl-e2e-secret"
+	foyerSecret = "krm-foyer-e2e-secret"
+	otherClient = "other-app"
+	otherSecret = "other-app-e2e-secret"
+	alice       = "alice@example.com"
+	bob         = "bob@example.com"
+	// longToken's ID token is about as large as a session cookie can hold (start-cluster.sh).
+	longToken    = "long-token@example.com"
 	aliceK8sName = "oidc:alice@example.com"
 	bobK8sName   = "oidc:bob@example.com"
 	// Who the second API server says alice is.
@@ -188,6 +193,7 @@ func loadFixture() *fixture {
 	Expect(env["FOYER_PATH_ADDR"]).NotTo(BeEmpty(), "FOYER_PATH_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	Expect(env["FOYER_ENVOY_ADDR"]).NotTo(BeEmpty(), "FOYER_ENVOY_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	kcp := loadKcp(dir, env["SERVER_CONTAINER"])
 	if kcp != nil {
 		Expect(roots.AppendCertsFromPEM(kcp.ca)).To(BeTrue())
@@ -245,6 +251,7 @@ func loadFixture() *fixture {
 		// reaches it.
 		frontDoorTransport:     transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
 		nginxTransport:         transportTo(env["FOYER_NGINX_ADDR"]),
+		envoyTransport:         transportTo(env["FOYER_ENVOY_ADDR"]),
 		pathTransport:          transportTo(env["FOYER_PATH_ADDR"]),
 		clustersTransport:      transportTo(env["FOYER_CLUSTERS_ADDR"]),
 		clustersNginxTransport: transportTo(env["FOYER_CLUSTERS_NGINX_ADDR"]),

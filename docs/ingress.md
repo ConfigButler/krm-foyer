@@ -6,6 +6,37 @@ feature, such as nginx's `auth_request` or Traefik's ForwardAuth, either by answ
 those checks or by letting the ingress run the OIDC login? The [service design](design.md)
 records the result; this document records the reasons.
 
+## The short answer
+
+If you have no reason to do otherwise, do this:
+
+1. **Give the application a host name of its own,** and put only the application, krm-foyer
+   and its own backends on it. Everything on that name [acts as the signed-in
+   user](#what-a-shared-origin-costs).
+2. **Route with Gateway API,** using [the recipe below](#decision-2026-10-01-sharing-one-domain-with-other-services):
+   krm-foyer's four prefixes to krm-foyer, the rest to the application. It is portable, and
+   needs no external authorization.
+3. **Turn the gateway's timeout off on krm-foyer's route,** and its buffering. krm-foyer
+   [bounds](bounds.md) what stays open itself.
+4. **Let krm-foyer serve TLS, and the gateway verify it.** That hop carries sessions. For
+   now, restart krm-foyer when its certificate is renewed: it reads it only at start.
+5. **Put no authentication in front of krm-foyer's prefixes.** It is the login.
+6. **Send signed-out visitors to the login from the page,** with the helper's
+   [`requireSession()`](frontend.md#getting-started-quickly), not from the ingress. It works
+   everywhere, and a gate in the ingress [protects nothing more](#how-to-deploy-it).
+7. **Ask [`/auth/check`](#the-check) from the ingress only when a backend of your own must know
+   who the user is,** and use Traefik or nginx for that.
+
+| Ingress | Routing, streams and login | `/auth/check` |
+| --- | --- | --- |
+| Traefik | Yes | Yes |
+| nginx, configured by you | Yes | Yes, with njs for the login gate |
+| Envoy Gateway | Yes, with `timeouts` | [No](#recipes) |
+| Another gateway on Envoy (Istio, Cilium, Contour) | Not tested. Expect Envoy Gateway's answers | Not tested. Expect no |
+| ingress-nginx | Retired by Kubernetes: do not start with it | |
+
+A yes or a no without "not tested" has an e2e spec behind it.
+
 ## Decision (2026-10-01): both TLS models
 
 krm-foyer supports two ways of being deployed. They are **not** equally safe:
@@ -78,7 +109,8 @@ forwards traffic that is not its own.
 | `/api/` (for example) | The application's domain backend, if it has one |
 | `/` and everything else | The frontend's static file server or CDN |
 
-With Gateway API, that is one `HTTPRoute`:
+**With Gateway API,** that is one `HTTPRoute`, and a `BackendTLSPolicy` for each backend that
+serves TLS, all in krm-foyer's namespace:
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -94,7 +126,10 @@ spec:
         - path: { type: PathPrefix, value: /k8s }
         - path: { type: PathPrefix, value: /stream }
         - path: { type: PathPrefix, value: /_foyer }
-      backendRefs: [{ name: krm-foyer, port: 8443 }]
+      # Streams, watches and followed logs stay open, and krm-foyer bounds them itself.
+      # Without this, a gateway built on Envoy cuts each of them after 15 seconds.
+      timeouts: { request: 0s }
+      backendRefs: [{ name: krm-foyer, port: 443 }]
     - matches:
         - path: { type: PathPrefix, value: /api }
       backendRefs: [{ name: workspaces-api, port: 8080 }]
@@ -103,10 +138,37 @@ spec:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
+---
+# The gateway connects to krm-foyer over TLS, and checks its certificate: this hop
+# carries the session cookie.
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: krm-foyer
+spec:
+  targetRefs: [{ group: "", kind: Service, name: krm-foyer }]
+  validation:
+    hostname: krm-foyer.krm-foyer.svc
+    caCertificateRefs: [{ group: "", kind: ConfigMap, name: krm-foyer-ca }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: workspaces-frontend
+spec:
+  targetRefs: [{ group: "", kind: Service, name: workspaces-frontend }]
+  validation:
+    hostname: workspaces-frontend.krm-foyer.svc
+    caCertificateRefs: [{ group: "", kind: ConfigMap, name: krm-foyer-ca }]
 ```
 
+The e2e fixture runs this recipe as written here, but for the host name, with Envoy Gateway
+([envoy-door.sh](../test/e2e/cluster/envoy-door.sh) takes it from this page). Its specs sign
+in through it, hold a stream and a native watch open for longer than Envoy's 15 seconds, and
+show that the same requests are cut on a route without `timeouts`.
+
 During development, the frontend's dev server plays the ingress's role (see the
-[Vite recipe](#during-development-a-dev-server-proxy)). The e2e fixture runs this recipe for real:
+[Vite recipe](#during-development-a-dev-server-proxy)). The fixture's own front door routes the same way with Traefik:
 [gateway.yaml](../test/e2e/cluster/gateway.yaml) is a Gateway, an `HTTPRoute` per
 namespace and a `BackendTLSPolicy` per backend that makes the gateway verify its
 certificate, implemented by Traefik.
@@ -409,6 +471,14 @@ spec:
     tls: { caSecret: krm-foyer-ca }
     trustForwardHeader: false
 ---
+# How Traefik reaches krm-foyer on the plain route: by the same name, verified the same way.
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata: { name: krm-foyer }
+spec:
+  serverName: krm-foyer.krm-foyer.svc
+  rootCAs: [{ secret: krm-foyer-ca }]
+---
 # The backend and the file server have no use for the session cookie.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -452,6 +522,26 @@ and `X-Forwarded-Uri`, and passes a non-2xx answer to the browser as it is: the 
 `Status` to a script, the sign-in page or the `302` to a page load. Its `rule`s are
 matched by length unless `priority` says otherwise; give the gated routes a priority when
 they share an entry point with Gateway API routes, as the fixture does.
+
+**nginx, krm-foyer's own prefixes.** Whole segments, passed on as the browser sent them,
+unbuffered, and with room for a large header: the answer to a login sets a session cookie of
+up to 3,800 bytes, and with nginx's default of 4k for all of an answer's headers, a user whose
+token is large gets a 502 in place of their login.
+
+```nginx
+location ~ ^/(auth|k8s|stream|_foyer)/ {
+    proxy_pass https://krm-foyer.krm-foyer.svc;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/nginx/krm-foyer-ca.crt;
+    proxy_ssl_name krm-foyer.krm-foyer.svc;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    # Longer than krm-foyer keeps a response open (30 minutes).
+    proxy_read_timeout 1h;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+}
+```
 
 **nginx, `auth_request`.** nginx accepts only 2xx, 401 and 403 from the check, and turns
 the 401 into the login itself, so it does not use `redirect=true`. The page goes into
@@ -523,6 +613,21 @@ off-site. The e2e fixture runs this recipe as written here
 ([nginx-door.conf](../test/e2e/cluster/nginx-door.conf) takes it from this page), in
 front of krm-foyer, and walks a login from a gated page with several parameters, with
 percent-encoding and a literal `+`, and with parameters named like the login's own.
+
+**Envoy: route, but do not ask `/auth/check`.** Envoy's external authorization over HTTP, which
+Envoy Gateway's `SecurityPolicy` (`extAuth.http`) sets up, expects other answers than
+`/auth/check` gives:
+
+| Envoy | So |
+| --- | --- |
+| Takes only a `200` for a yes, and gives the browser any other answer | A signed-in browser gets the check's empty `204` in place of the page |
+| Asks with the method of the browser's request | Every write gets a 404: the check is a `GET` |
+| Does not say which page it asks about, unless in the path of the question | The login returns to `/`, not to the page |
+
+It fails closed: nobody gets past it who should not. Gateway API's experimental `ExternalAuth`
+filter asks for a `200` too. The specs in
+[foyer_envoy_test.go](../test/e2e/foyer_envoy_test.go) show each row on Envoy Gateway, and fail
+once `/auth/check` learns to answer Envoy.
 
 ### Recipes for several clusters
 

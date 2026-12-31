@@ -83,6 +83,12 @@ func render(t *testing.T, valueFiles []string, set ...string) rendered {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
+	return parseManifests(t, out)
+}
+
+// parseManifests reads the chart's output, and fails on a kind it does not know.
+func parseManifests(t *testing.T, out []byte) rendered {
+	t.Helper()
 	var r rendered
 	deployments := 0
 	for _, doc := range bytes.Split(out, []byte("\n---")) {

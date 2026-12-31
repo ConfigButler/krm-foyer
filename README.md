@@ -140,18 +140,21 @@ docker run --rm -p 8080:8080 ghcr.io/configbutler/krm-foyer:$(git describe --tag
 
 Or in a cluster, with the [Helm chart](charts/krm-foyer), which the e2e suite installs
 too. Each release publishes it beside the image (from a checkout, `charts/krm-foyer`
-works in its place). The client secret and the TLS certificate are Secrets you create
+works in its place). The client secret, the session keys and the TLS certificate are Secrets you create
 first:
 
 ```bash
 kubectl create namespace krm-foyer
 kubectl -n krm-foyer create secret generic krm-foyer-oidc --from-literal=client-secret=...
+kubectl -n krm-foyer create secret generic krm-foyer-session-keys \
+  --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)"
 kubectl -n krm-foyer create secret tls krm-foyer-tls --cert tls.crt --key tls.key
 helm install krm-foyer oci://ghcr.io/configbutler/charts/krm-foyer --version <release> \
   --namespace krm-foyer \
   --set publicURL=https://app.example.com \
   --set oidc.issuer=https://issuer.example.com,oidc.clientID=krm-foyer \
-  --set oidc.clientSecret.secretName=krm-foyer-oidc,tls.secretName=krm-foyer-tls
+  --set oidc.clientSecret.secretName=krm-foyer-oidc,tls.secretName=krm-foyer-tls \
+  --set sessionKeys.secretName=krm-foyer-session-keys
 ```
 
 <div class="artifacthub-widget" data-url="https://artifacthub.io/packages/helm/krm-foyer/krm-foyer" data-theme="light" data-header="true" data-stars="true" data-responsive="false"><blockquote><p lang="en" dir="ltr"><b>krm-foyer</b>: Browser login, Kubernetes API access and live resources on one origin, with every access decision left to the API server</p>&mdash; Open in <a href="https://artifacthub.io/packages/helm/krm-foyer/krm-foyer">Artifact Hub</a></blockquote></div><script async src="https://artifacthub.io/artifacthub-widget.js"></script>

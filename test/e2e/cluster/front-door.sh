@@ -18,6 +18,8 @@ E2E_DIR="${E2E_DIR:-$repo/.e2e}"
 [ -f "$E2E_DIR/foyer-env" ] || { echo "krm-foyer is not deployed; run task e2e-deploy first" >&2; exit 1; }
 # shellcheck source=/dev/null
 . "$E2E_DIR/foyer-env"
+# shellcheck source=recipe.sh
+. "$here/recipe.sh"
 export KUBECONFIG="$E2E_DIR/kubeconfig"
 
 echo "== the hello example's resources"
@@ -88,26 +90,15 @@ echo "== the nginx recipe, in front of krm-foyer on a NodePort"
 # script, copied out of the document, so a spec of the recipe is a spec of the text.
 stage="$E2E_DIR/nginx-door"
 mkdir -p "$stage"
-# recipe LANGUAGE HEADING: the first block in LANGUAGE after the paragraph that starts with
-# **HEADING**.
-recipe() {
-  awk -v fence='```'"$1" -v heading="**$2**" '
-    index($0, heading) == 1 { section = 1 }
-    section && $0 == fence { inside = 1; next }
-    inside && $0 == "```" { exit }
-    inside { print }
-  ' "$repo/docs/ingress.md"
-}
+for_clusters() { sed 's/krm-foyer\.krm-foyer\.svc/krm-foyer-clusters.krm-foyer.svc/'; }
+recipe nginx "nginx, krm-foyer's own prefixes." > "$stage/prefixes.conf"
 recipe nginx "nginx, \`auth_request\`." > "$stage/recipe.conf"
 recipe js "nginx, \`auth_request\`." > "$stage/foyer.js"
-recipe nginx 'nginx, several clusters.' \
-  | sed 's/krm-foyer\.krm-foyer\.svc/krm-foyer-clusters.krm-foyer.svc/' > "$stage/recipe-clusters.conf"
-for file in recipe.conf foyer.js recipe-clusters.conf; do
-  [ -s "$stage/$file" ] || { echo "no nginx recipe for $file found in docs/ingress.md" >&2; exit 1; }
-done
+for_clusters < "$stage/prefixes.conf" > "$stage/prefixes-clusters.conf"
+recipe nginx "nginx, several clusters." | for_clusters > "$stage/recipe-clusters.conf"
 apply create configmap nginx-door \
   --from-file=nginx.conf="$here/nginx-door.conf" \
-  --from-file=foyer-upstream.conf="$here/nginx-door-upstream.conf" \
+  --from-file=prefixes.conf="$stage/prefixes.conf" --from-file=prefixes-clusters.conf="$stage/prefixes-clusters.conf" \
   --from-file=recipe.conf="$stage/recipe.conf" --from-file=recipe-clusters.conf="$stage/recipe-clusters.conf" \
   --from-file=foyer.js="$stage/foyer.js" \
   --from-file=ca.crt="$E2E_DIR/ca.crt"

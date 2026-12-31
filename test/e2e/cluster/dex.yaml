@@ -50,7 +50,7 @@ staticClients:
     secret: other-app-e2e-secret
     redirectURIs:
       - https://other.krm-foyer.test/callback
-# start-cluster.sh appends the rehearsal's
+# start-cluster.sh appends long-token@example.com and the rehearsal's
 # users to this list (rehearsal-001@example.com and on), so it stays last.
 staticPasswords:
   - email: alice@example.com
