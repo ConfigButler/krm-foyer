@@ -135,7 +135,8 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 }
 
 // errNotEvaluated is the API server's authorizer failing: "not allowed" with an evaluation
-// error, and no denial. The API server would answer the request itself with a 500.
+// error, also when it says denied, as a webhook does that is set to deny when it fails.
+// The API server would answer the request itself with a 500.
 var errNotEvaluated = errors.New("the API server could not evaluate the review")
 
 // review asks about each verb until one is allowed. A verb that could not be evaluated
@@ -169,7 +170,7 @@ func (c *Checker) review(ctx context.Context, server url.URL, token string, q Qu
 		if got.Status.Allowed && !got.Status.Denied {
 			return nil
 		}
-		if got.Status.EvaluationError != "" && !got.Status.Denied {
+		if got.Status.EvaluationError != "" {
 			no = errNotEvaluated
 		}
 	}
