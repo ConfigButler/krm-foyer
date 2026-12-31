@@ -1,0 +1,61 @@
+# kcp's store. kcp-operator does not bring one. A single node whose data is as old as its pod
+# is enough: the suite makes everything it needs again.
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd
+  namespace: kcp
+spec:
+  selector:
+    app: etcd
+  ports:
+    - name: client
+      port: 2379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: etcd
+  namespace: kcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: etcd
+  template:
+    metadata:
+      labels:
+        app: etcd
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: etcd
+          image: ETCD_IMAGE
+          command: [/usr/local/bin/etcd]
+          args:
+            - --data-dir=/data
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --advertise-client-urls=http://etcd.kcp.svc.cluster.local:2379
+            # Nothing here outlives the pod, so do not wait for the disk either.
+            - --unsafe-no-fsync
+          ports:
+            - name: client
+              containerPort: 2379
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: client
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

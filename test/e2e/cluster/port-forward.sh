@@ -12,6 +12,8 @@
 #
 # Each forward is detached with setsid so it outlives this shell, and is always
 # restarted: kubectl port-forward follows one pod, and a rolled pod ends it.
+#
+# `port-forward.sh dex` leaves Traefik out, for a fixture without a front door.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -51,5 +53,6 @@ forward() {
 }
 
 forward fixture dex 5556:5556 dex.localhost /.well-known/openid-configuration
+[ "${1:-}" != dex ] || exit 0
 # Traefik's Service answers on 443; the browser's origin keeps port 8443.
 forward traefik-system traefik 8443:443 foyer.localhost /

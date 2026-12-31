@@ -1,0 +1,21 @@
+# krm-foyer for one kcp workspace, as a site for one customer would have it: a server URL with
+# the workspace's path in it. Installed by kcp.sh on top of foyer-values.yaml, as
+# foyer-path-values.yaml is.
+kubernetes:
+  server: https://frontproxy-front-proxy.kcp.svc.cluster.local:6443/clusters/root:acme
+  caConfigMap:
+    name: krm-foyer-kcp-ca
+recheck:
+  interval: 2s
+  decisionTTL: 1s
+sharedWatches:
+  resources: []
+  namespacedResources: null
+# The same bait as the main instance, which kcp knows too (kcp/workspaces.yaml).
+serviceAccount:
+  create: false
+  name: krm-foyer
+sessionKeys:
+  secretName: krm-foyer-kcp-site-session-keys
+service:
+  nodePort: 30451

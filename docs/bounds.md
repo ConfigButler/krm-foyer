@@ -298,7 +298,9 @@ up to the response duration. krm-foyer refuses to start with that setting and
 
 **The user must be allowed to ask.** Kubernetes grants every signed-in user `create` on
 `selfsubjectaccessreviews` through the `system:basic-user` ClusterRole. In a cluster that
-withdrew it, every open answer ends at its first check, and the log says so by name.
+withdrew it, every open answer ends at its first check, and the log says so by name. The
+log says the same of an API server that refuses a user everything, reviews included, as kcp
+does for a workspace they [may no longer enter](kcp.md#two-things-to-take-away).
 
 ### Response bytes
 

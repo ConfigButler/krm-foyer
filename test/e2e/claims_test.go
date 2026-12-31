@@ -62,19 +62,26 @@ func (u user) viaFoyer(ctx context.Context, method, path string, body []byte, he
 }
 
 // compare asks the API server directly with the user's own token, then krm-foyer with
-// the user's session, and expects the same answer: status, content type and body. If
-// krm-foyer made any decision of its own, or changed what it passed on, they would
-// differ. A JSON body is compared as JSON values (a watch is a stream of them), with
-// what the API server generates afresh for each request set aside; see generated.
+// the user's session, and expects the same answer.
 func (u user) compare(ctx context.Context, method, path string, body []byte, header http.Header) (direct, via answer) {
 	GinkgoHelper()
 	direct = fx.directWith(ctx, u.token, method, path, body, header)
 	via = u.viaFoyer(ctx, method, path, body, header)
+	expectSame(method, path, direct, via)
+	return direct, via
+}
+
+// expectSame expects one answer to a request from both the API server and krm-foyer: status,
+// content type and body. If krm-foyer made any decision of its own, or changed what it passed
+// on, they would differ. A JSON body is compared as JSON values (a watch is a stream of
+// them), with what the API server generates afresh for each request set aside; see generated.
+func expectSame(method, path string, direct, via answer) {
+	GinkgoHelper()
 	Expect(via.Code).To(Equal(direct.Code), "%s %s\ndirect: %s\nvia krm-foyer: %s", method, path, direct.Body, via.Body)
 	Expect(via.Header.Get("Content-Type")).To(Equal(direct.Header.Get("Content-Type")), "%s %s", method, path)
 	if direct.Header.Get("Content-Type") != "application/json" {
 		Expect(via.Body).To(Equal(direct.Body), "%s %s: krm-foyer's body differs from the API server's", method, path)
-		return direct, via
+		return
 	}
 	write := method != http.MethodGet && method != http.MethodHead
 	d, v := jsonValues(direct.Body), jsonValues(via.Body)
@@ -84,7 +91,6 @@ func (u user) compare(ctx context.Context, method, path string, body []byte, hea
 	}
 	Expect(v).To(Equal(d), "%s %s: krm-foyer's body differs from the API server's\ndirect: %s\nvia krm-foyer: %s",
 		method, path, direct.Body, via.Body)
-	return direct, via
 }
 
 // jsonValues decodes every JSON value in body, in order.
@@ -264,7 +270,11 @@ func (f *fixture) credentialLeaks() (leaks []string, responses int) {
 			}
 		}
 	}
-	for _, release := range []string{"krm-foyer", "krm-foyer-path"} {
+	releases := []string{"krm-foyer", "krm-foyer-path"}
+	if f.kcp != nil {
+		releases = append(releases, "krm-foyer-kcp-site", "krm-foyer-kcp")
+	}
+	for _, release := range releases {
 		check(release+"'s log", fx.kubectl("-n", f.foyerNamespace, "logs", "deployment/"+release, "--tail=-1"))
 	}
 	return leaks, len(seen)

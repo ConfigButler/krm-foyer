@@ -1,0 +1,100 @@
+# kcp as kcp-operator runs it, and as gitops-reverser tests with it: one shard, and the
+# front-proxy that every client talks to. kcp.sh fills in the image.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: kcp-pki
+  namespace: kcp
+spec:
+  selfSigned: {}
+---
+apiVersion: operator.kcp.io/v1alpha1
+kind: RootShard
+metadata:
+  name: root
+  namespace: kcp
+spec:
+  replicas: 1
+  image:
+    repository: KCP_REPOSITORY
+    tag: KCP_TAG
+  external:
+    hostname: frontproxy-front-proxy.kcp.svc.cluster.local
+    port: 6443
+  certificates:
+    issuerRef:
+      group: cert-manager.io
+      kind: Issuer
+      name: kcp-pki
+  cache:
+    embedded:
+      enabled: true
+  etcd:
+    endpoints: [http://etcd.kcp.svc.cluster.local:2379]
+  audit:
+    policy:
+      configMap:
+        name: kcp-audit-policy
+        key: policy.yaml
+  # To standard output: the pod's file system is read-only, and the operator has no setting
+  # for another volume. The suite reads it where the node keeps it (kcp_test.go).
+  # gitops-reverser gets the same events, sent to its webhook.
+  extraArgs:
+    - --audit-log-path=-
+  # The proxy the shard uses itself. The operator's default is two.
+  proxy:
+    replicas: 1
+---
+apiVersion: operator.kcp.io/v1alpha1
+kind: FrontProxy
+metadata:
+  name: frontproxy
+  namespace: kcp
+spec:
+  replicas: 1
+  image:
+    repository: KCP_REPOSITORY
+    tag: KCP_TAG
+  rootShard:
+    ref:
+      name: root
+  serviceTemplate:
+    spec:
+      type: ClusterIP
+  # A login per workspace (workspaces.yaml) is alpha in kcp, and off by default. kcp's
+  # documentation puts it on the front-proxy.
+  extraArgs:
+    - --feature-gates=WorkspaceAuthentication=true
+---
+# The suite's administrator, for its own setup: a client certificate, which krm-foyer never sees.
+apiVersion: operator.kcp.io/v1alpha1
+kind: Kubeconfig
+metadata:
+  name: admin
+  namespace: kcp
+spec:
+  username: kcp-admin
+  groups: ["system:kcp:admin"]
+  validity: 8766h
+  secretRef:
+    name: kcp-admin-kubeconfig
+  target:
+    frontProxyRef:
+      name: frontproxy
+---
+# The front-proxy on the node's address, for the suite, which asks kcp directly too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontproxy-e2e
+  namespace: kcp
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/component: front-proxy
+    app.kubernetes.io/instance: frontproxy
+  ports:
+    - name: https
+      port: 6443
+      targetPort: 6443
+      nodePort: 30450

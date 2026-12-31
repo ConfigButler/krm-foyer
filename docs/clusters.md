@@ -63,8 +63,8 @@ The browser asks for `/data/api/v1/...`, and `/k8s` no longer exists.
 
 ### Several clusters behind one host
 
-For API servers that share a host and differ by path, as with kcp or a front that serves
-many clusters:
+For API servers that share a host and differ by path, as with [kcp](kcp.md) or a front that
+serves many clusters:
 
 ```yaml
 publicURL: https://app.example.com
@@ -220,7 +220,7 @@ who may use them.
 **A cluster name** has lower-case letters, digits, `-` and `.`, starts and ends with a
 letter or digit, and has at most 253 characters. This is the rule krm-stream has for
 `target`, so one name works everywhere. It leaves out `..`, `*`, `/`, `:` and
-percent-encoding. With kcp, use a workspace's logical cluster name: its path, such as
+percent-encoding. With [kcp](kcp.md), use a workspace's logical cluster name: its path, such as
 `root:team-a`, has a `:`.
 
 **The configured path**, checked at start:
@@ -307,6 +307,7 @@ The path and the clusters are one mechanism:
 - e2e: a user with access to one of two clusters gets the other's own 403.
 - e2e: a user who loses one of two clusters has everything open there end, while a stream and
   a native watch on the other carry on, and both audit logs agree.
+- e2e with a real [kcp](kcp.md#the-scenarios): the same, and more, for its workspaces.
 
 ## Later: clusters at different hosts
 

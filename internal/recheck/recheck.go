@@ -124,8 +124,11 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 		switch {
 		case err == nil || IsNo(err):
 		case apierrors.IsForbidden(err):
-			c.logger.Warn("the user may not create selfsubjectaccessreviews, so what they have open cannot be checked and ends: "+
-				"Kubernetes grants it to everyone signed in through system:basic-user; restore that grant, or turn checks off with -recheck-interval=0",
+			// Two causes, which look the same from here. Neither is the review's "no", so the
+			// answer ends as one to try again, and the API server refuses the retry itself.
+			c.logger.Warn("the API server refused the user a selfsubjectaccessreview, so what they have open cannot be checked and ends: "+
+				"either it refuses them everything, as kcp does in a workspace they may not enter, "+
+				"or it withdrew what Kubernetes grants everyone signed in through system:basic-user",
 				cluster.Log("user", cred.User)...)
 		default:
 			c.logger.Warn("could not check whether a user may still read what they have open", cluster.Log("user", cred.User, "cause", class(err))...)

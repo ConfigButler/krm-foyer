@@ -1,0 +1,13 @@
+# kcp's audit log, for the same purpose as the API server's (../audit-policy.yaml): who kcp
+# believed made each request, and in which workspace (the annotation kcp.io/cluster). kcp's
+# own components and the suite's administrator are left out. krm-foyer's service account,
+# the bait, is not: a request made with it must show up here.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: None
+    userGroups: ["system:masters", "system:kcp:external-logical-cluster-admin"]
+  - level: None
+    users: [kcp-admin, system:apiserver, system:serviceaccount:default:rest]
+  - level: Metadata

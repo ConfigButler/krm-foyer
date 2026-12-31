@@ -29,6 +29,7 @@ tasks:
       - task: test
       - task: image-smoke
       - task: test-e2e
+      - task: test-e2e-kcp
 
   test:
     desc: "Go tests with the race detector, a short fuzz run, and the browser helper's tests."
@@ -69,8 +70,20 @@ tasks:
       - task: e2e-up
       - task: e2e-deploy
       # The suite is behind a build tag so `task test` stays fast. Pending specs are the
-      # krm-foyer claims not implemented yet; they are listed, not failed.
-      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ {{.CLI_ARGS}}
+      # krm-foyer claims not implemented yet; they are listed, not failed. The specs with kcp
+      # have a task of their own.
+      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ -ginkgo.label-filter='!kcp' {{.CLI_ARGS}}
+
+  test-e2e-kcp:
+    desc: "End-to-end suite of krm-foyer in front of a real kcp (docs/kcp.md). Brings the fixture up, and kcp in it, if needed."
+    deps: [image]
+    cmds:
+      # The fixture without its Gateway and examples, which these specs do not use.
+      - test/e2e/cluster/start-cluster.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
+      - test/e2e/cluster/kcp.sh
+      - test/e2e/cluster/port-forward.sh dex
+      - go test -tags e2e -count=1 -timeout 10m ./test/e2e/ -ginkgo.label-filter=kcp {{.CLI_ARGS}}
 
   e2e-up:
     desc: "Start (or reuse) the e2e fixture: k3d, Dex, an API server that trusts it, and Traefik as the Gateway."
@@ -135,6 +148,8 @@ tasks:
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-brief-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-path-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-clusters-values.yaml
+      - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-kcp-site-values.yaml
+      - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-values.yaml -f test/e2e/cluster/foyer-kcp-values.yaml
       - helm lint --strict charts/krm-foyer -f test/e2e/cluster/foyer-room-values.yaml
 
   fmt:
