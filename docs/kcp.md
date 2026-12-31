@@ -81,11 +81,14 @@ krm-foyer passes these on as they are. Measured with kcp v0.34.1:
 | A name that is no workspace, or one that was deleted | 403, not 404 | `FORBIDDEN` |
 | Allowed to enter, without a role for this | 403, for this | `FORBIDDEN` |
 
-- **A 403 does not say whether a workspace exists**, and a page should not guess. "You do not
-  have access, or it does not exist" is right for all three.
+- **A 403 is also what a workspace that does not exist gets.** A page can say "you do not have
+  access, or it does not exist". The text of kcp's message does tell the two apart: it has the
+  person's username only when the workspace exists and knows them. krm-foyer passes that on,
+  as anyone with the token would get it from kcp directly.
 - **A 401 from one workspace does not mean signed out.** The session is still good for the
-  others, and `/auth/session` says so. Do not send the person to the login page, which would
-  bring them back to the same 401.
+  others. The browser helper's `k8s()` cannot tell and says [`signed-out`](integration.md#what-a-request-can-answer)
+  all the same, so in an editor, look at `/auth/session` first. When that says the person is
+  signed in, do not send them to the login page: they would come back to the same 401.
 - **The audit log is one for all workspaces.** An event's URL leaves the workspace out: it is
   in the annotations `kcp.io/cluster` and `kcp.io/path`.
 
@@ -101,7 +104,7 @@ away, and an open page sees a difference:
 | Access to the workspace | `UPSTREAM_UNAVAILABLE`, may be retried | Cut short | 403, and `FORBIDDEN` for the stream |
 | The workspace itself | `RESYNC_REQUIRED` or `UPSTREAM_UNAVAILABLE`, may be retried | Ends | The same |
 
-Both end within a minute at the default settings. The second row is less direct because kcp
+An open answer ends within a minute at the default settings. The second row is less direct because kcp
 refuses the question itself, as it refuses everything in that workspace. krm-foyer takes that
 for no answer rather than for a no, ends the stream, and lets kcp refuse the retry.
 krm-stream's client retries by itself, so the page ends up at `FORBIDDEN` in every case.
