@@ -150,8 +150,10 @@ var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), 
 				a = b.do(ctx, http.MethodGet, to.String(), nil, page)
 			}
 			if a.Code == http.StatusOK {
-				// What it decoded is not behind the gate: the file server's own path.
+				// What it decoded is not behind the gate: the file server's own path. One that
+				// still is must not have got here signed out.
 				Expect(string(a.Body)).To(HavePrefix("workspaces-frontend request=/"), target)
+				Expect(string(a.Body)).NotTo(HavePrefix("workspaces-frontend request=/admin"), target)
 				continue
 			}
 			Expect(a.Code).To(Equal(http.StatusFound), "%s: %s", target, a.Body)

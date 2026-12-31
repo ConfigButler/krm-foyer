@@ -383,8 +383,9 @@ design rejected below: the ingress never sends anything to the API server.
 #### The page appended
 
 Some ingresses, Envoy among them, cannot say in a header which page they ask about: they put a
-prefix before the page's path, and ask with the browser's own method. For them the same check is at **`/auth/check/<options>`**, with the page right behind it.
-The options are those of the query, in one path segment:
+prefix before the page's path, and ask with the browser's own method. For them the same check
+is at **`/auth/check/<options>`**, with the page right behind it. The options are those of the
+query, in one path segment:
 
 | The ingress's prefix | The browser asks for | krm-foyer is asked |
 | --- | --- | --- |
@@ -673,8 +674,7 @@ and its `BackendTLSPolicy` for krm-foyer, under which Envoy asks the check over 
 the gated pages and the domain backend each have a route and a policy of their own:
 
 ```yaml
-# Pages behind the login gate. The policy goes before its route, so that the route is never
-# there without it.
+# Pages behind the login gate. The policy goes before its route, which is open without it.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -736,6 +736,13 @@ spec:
           requestHeaderModifier: { remove: [Cookie] }
       backendRefs: [{ name: workspaces-api, port: 8080 }]
 ```
+
+**Ask each route once without signing in, before anyone relies on it, and after every change:** a
+page load at `/admin/` must be a `302` to the login, and `/public/` a `401`. A policy protects only the
+route it names, and one that names none, for a typo in `targetRefs`, leaves the route open to anyone,
+with whatever `Krm-Foyer-Identity` they send. Its status does not tell: on Envoy Gateway 1.10.1 a
+policy changed that way still said `Accepted`. One that is invalid, such as for a Service that does
+not exist, closes its route with a `500`.
 
 Leave `failOpen` out. With it, every request passes unchecked while krm-foyer cannot be
 reached, and the domain backend is given whatever identity the browser made up. Without it,
