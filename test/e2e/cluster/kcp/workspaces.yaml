@@ -1,0 +1,131 @@
+# The customers' workspaces, applied to kcp's root workspace. Each has a type of its own,
+# because in kcp the type is what says whose logins a workspace trusts:
+#
+#   acme     Dex, krm-foyer's issuer. Alice is acme:alice@example.com there.
+#   globex   Dex too. The same Alice, with the same token, is globex:alice@example.com.
+#   initech  another issuer only: a customer with a login of its own. Dex's tokens are nobody.
+#
+# Being known is not being let in: kcp also wants the verb "access" on "/" of a workspace, and
+# after that RBAC decides as anywhere. The specs grant both, per user, and take them away.
+#
+# kcp.sh fills in the CAs.
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceAuthenticationConfiguration
+metadata:
+  name: acme
+spec:
+  jwt:
+    - issuer:
+        url: https://dex.localhost:5556
+        audiences: [krm-foyer]
+        certificateAuthority: |
+          FIXTURE_CA_PEM
+      claimMappings:
+        username: { claim: email, prefix: "acme:" }
+        groups: { claim: groups, prefix: "acme:" }
+        extra:
+          - key: configbutler.ai/claims/display-name
+            valueExpression: "claims.?name.orValue('')"
+          - key: configbutler.ai/claims/email
+            valueExpression: "claims.?email.orValue('')"
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceAuthenticationConfiguration
+metadata:
+  name: globex
+spec:
+  jwt:
+    - issuer:
+        url: https://dex.localhost:5556
+        audiences: [krm-foyer]
+        certificateAuthority: |
+          FIXTURE_CA_PEM
+      claimMappings:
+        username: { claim: email, prefix: "globex:" }
+        groups: { claim: groups, prefix: "globex:" }
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceAuthenticationConfiguration
+metadata:
+  name: initech
+spec:
+  jwt:
+    - issuer:
+        url: https://issuer.krm-foyer.test:8443
+        audiences: [krm-foyer]
+        certificateAuthority: |
+          FIXTURE_CA_PEM
+      claimMappings:
+        username: { claim: email, prefix: "initech:" }
+        groups: { claim: groups, prefix: "initech:" }
+---
+# The bait, as on the API server (../foyer-bait.yaml): krm-foyer's own service account, whose
+# token is in its pods, is a user in every workspace, and the suite makes that user an
+# administrator. A fallback to it would turn a refusal into a success.
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceAuthenticationConfiguration
+metadata:
+  name: bait
+spec:
+  jwt:
+    - issuer:
+        url: https://kubernetes.default.svc.cluster.local
+        audiences: [https://kubernetes.default.svc.cluster.local]
+        certificateAuthority: |
+          CLUSTER_CA_PEM
+      claimValidationRules:
+        - expression: "claims.sub == 'system:serviceaccount:krm-foyer:krm-foyer'"
+          message: "only krm-foyer's service account"
+      claimMappings:
+        username:
+          expression: "'bait:krm-foyer'"
+        groups:
+          expression: "[]"
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: acme
+spec:
+  extend:
+    with: [{ name: universal, path: root }]
+  authenticationConfigurations: [{ name: acme }, { name: bait }]
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: globex
+spec:
+  extend:
+    with: [{ name: universal, path: root }]
+  authenticationConfigurations: [{ name: globex }, { name: bait }]
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: initech
+spec:
+  extend:
+    with: [{ name: universal, path: root }]
+  authenticationConfigurations: [{ name: initech }, { name: bait }]
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: Workspace
+metadata:
+  name: acme
+spec:
+  type: { name: acme, path: root }
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: Workspace
+metadata:
+  name: globex
+spec:
+  type: { name: globex, path: root }
+---
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: Workspace
+metadata:
+  name: initech
+spec:
+  type: { name: initech, path: root }

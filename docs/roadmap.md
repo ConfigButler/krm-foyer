@@ -257,6 +257,9 @@ Security items need tests that try to get past the boundary.
 - [x] A [configurable API path](clusters.md), and several clusters named in it, with nothing
       learned on one used on another (unit and fuzz tests; e2e with two API servers that give
       one token different usernames, and both audit logs as witness)
+- [x] The same in front of a real [kcp](kcp.md): nothing from a workspace the person may not
+      enter, and open answers end when access to it does (e2e, with kcp's own answers and its
+      audit log as witness)
 - [x] Upstream bodies reach the browser decoded: the browser's `Accept-Encoding` is
       dropped, and a gzip answer from the API server arrives uncompressed without
       `Content-Encoding`

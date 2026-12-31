@@ -42,6 +42,8 @@ type fixture struct {
 	// other is a second API server, which gives the same tokens other usernames
 	// (other-api.sh). krm-foyer-clusters serves both.
 	other *cluster
+	// kcp is kcp and its workspaces (kcp_test.go), or nil when kcp.sh has not run.
+	kcp *kcpFixture
 
 	dir             string
 	dexIssuer       string
@@ -130,6 +132,9 @@ type cluster struct {
 	apiServer string
 	// readAuditLog prints its audit log.
 	readAuditLog []string
+	// workspace is the kcp workspace this is, whose events alone are its own: kcp writes
+	// one log for all of them. Empty for a cluster with a log to itself.
+	workspace string
 }
 
 func loadFixture() *fixture {
@@ -183,6 +188,10 @@ func loadFixture() *fixture {
 	Expect(env["FOYER_PATH_ADDR"]).NotTo(BeEmpty(), "FOYER_PATH_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	kcp := loadKcp(dir)
+	if kcp != nil {
+		Expect(roots.AppendCertsFromPEM(kcp.ca)).To(BeTrue())
+	}
 	foyer, err := url.Parse(env["FOYER_URL"])
 
 	Expect(err).NotTo(HaveOccurred())
@@ -196,6 +205,9 @@ func loadFixture() *fixture {
 			issuer.Host: net.JoinHostPort("127.0.0.1", issuer.Port()),
 			foyer.Host:  foyerAddr,
 		}
+		if kcp != nil {
+			addrs[kcp.host] = kcp.addr
+		}
 		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		return &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
@@ -208,10 +220,14 @@ func loadFixture() *fixture {
 		}
 	}
 	transport := transportTo(env["FOYER_ADDR"])
+	if kcp != nil {
+		kcp.siteTransport, kcp.editorTransport = transportTo(kcp.siteAddr), transportTo(kcp.editorAddr)
+	}
 
 	return &fixture{
 		cluster:         e2e,
 		other:           other,
+		kcp:             kcp,
 		dir:             dir,
 		dexIssuer:       env["DEX_ISSUER"],
 		serverContainer: env["SERVER_CONTAINER"],
@@ -434,6 +450,7 @@ type auditEvent struct {
 	ResponseStatus struct {
 		Code int `json:"code"`
 	} `json:"responseStatus"`
+	Annotations map[string]string `json:"annotations"`
 }
 
 // audited returns the completed audit events for requests that carried marker as
@@ -450,8 +467,15 @@ func (c *cluster) audited(marker string) []auditEvent {
 		if !bytes.Contains(sc.Bytes(), []byte(marker)) {
 			continue
 		}
+		// kcp's lines start with what the node wrote in front of them. A line that is no whole
+		// event fails here, rather than being missed.
+		line := sc.Bytes()
+		line = line[max(0, bytes.IndexByte(line, '{')):]
 		var e auditEvent
-		Expect(json.Unmarshal(sc.Bytes(), &e)).To(Succeed())
+		Expect(json.Unmarshal(line, &e)).To(Succeed(), "%s", line)
+		if c.workspace != "" && e.Annotations["kcp.io/cluster"] != c.workspace {
+			continue
+		}
 		if e.Stage == "ResponseComplete" {
 			events = append(events, e)
 		}

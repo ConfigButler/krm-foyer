@@ -1,0 +1,23 @@
+# krm-foyer for every kcp workspace, as an editor for all customers would have it: the browser
+# names the workspace. Installed by kcp.sh on top of foyer-values.yaml.
+#
+# No clusterNamePattern, on purpose. A workspace's name in a URL is one kcp makes up, so a
+# real deployment cannot list them, and without it only kcp stands between a user and another
+# customer's workspace. That is what the specs are about.
+kubernetes:
+  server: https://frontproxy-front-proxy.kcp.svc.cluster.local:6443/clusters/{cluster}
+  caConfigMap:
+    name: krm-foyer-kcp-ca
+recheck:
+  interval: 2s
+  decisionTTL: 1s
+sharedWatches:
+  resources: []
+  namespacedResources: null
+serviceAccount:
+  create: false
+  name: krm-foyer
+sessionKeys:
+  secretName: krm-foyer-kcp-session-keys
+service:
+  nodePort: 30452
