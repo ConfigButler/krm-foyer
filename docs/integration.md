@@ -156,8 +156,8 @@ everything the page held in memory. So:
 - A browser can refuse storage, and what is in it can be broken. Catch both: that costs the
   draft, and must not stop the page.
 - Restoring an **edit** needs the `resourceVersion` it was made on too, so that a save after
-  the break is as conditional as one before it. krm-stream's store cannot take a draft back
-  yet, so the hello example loses unsaved edits here.
+  the break is as conditional as one before it. krm-stream's store
+  [cannot take a draft back yet](investigations/krm-stream-wishlist.md#15-let-a-draft-survive-a-page-load), so the hello example loses unsaved edits here.
 - Never store what should not be read from the page: anything in `sessionStorage` is
   readable by every script on the origin.
 

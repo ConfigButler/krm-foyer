@@ -118,9 +118,8 @@ These numbers identify earlier investigation notes, not the priority of future w
 | 5: streams | krm-stream, live notes, conflict/draft recovery and a 200-identity rehearsal |
 | 5b: shared watches | Opt-in shared resources, API-server subject/access reviews, decision reuse, bounded rechecks and watch/access metrics |
 
-The [krm-stream investigations](investigations/krm-stream-feedback.md) retain the
-version-specific findings behind milestones 5 and 5b. Their superseded workarounds
-are historical, not instructions for the current integration.
+What krm-foyer still wants from krm-stream is in the
+[wishlist](investigations/krm-stream-wishlist.md).
 
 ## Versions
 

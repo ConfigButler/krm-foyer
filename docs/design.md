@@ -727,7 +727,7 @@ What went wrong inside never reaches the browser, and is logged by its kind
 answered instead, writes that text, and it could hold anything, the token among it.
 `/k8s` logs the same way. krm-stream maps the API server's answers, and since 0.6.0
 refuses the redirect and stops reopening a watch that ends before it was of use;
-krm-foyer logs through krm-stream's diagnostics hook ([feedback](investigations/krm-stream-feedback.md)). Every built-in projection may be
+krm-foyer logs through krm-stream's diagnostics hook. Every built-in projection may be
 requested: none hides anything from a user who can read the whole object through `/k8s`
 (see below).
 
