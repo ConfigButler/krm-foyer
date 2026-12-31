@@ -188,7 +188,7 @@ func loadFixture() *fixture {
 	Expect(env["FOYER_PATH_ADDR"]).NotTo(BeEmpty(), "FOYER_PATH_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
-	kcp := loadKcp(dir)
+	kcp := loadKcp(dir, env["SERVER_CONTAINER"])
 	if kcp != nil {
 		Expect(roots.AppendCertsFromPEM(kcp.ca)).To(BeTrue())
 	}

@@ -33,11 +33,13 @@ type kcpFixture struct {
 
 	server, host, addr   string
 	siteAddr, editorAddr string
-	dir                  string
+	dir, node            string
 	ca                   []byte
 }
 
-func loadKcp(e2eDir string) *kcpFixture {
+// loadKcp reads what kcp.sh wrote under e2eDir, or returns nil without it. node is the
+// container of the cluster kcp runs in.
+func loadKcp(e2eDir, node string) *kcpFixture {
 	dir := filepath.Join(e2eDir, "kcp")
 	if _, err := os.Stat(filepath.Join(dir, "env")); err != nil {
 		return nil
@@ -49,7 +51,7 @@ func loadKcp(e2eDir string) *kcpFixture {
 	Expect(err).NotTo(HaveOccurred())
 	k := &kcpFixture{
 		server: env["KCP_SERVER"], host: server.Host, addr: env["KCP_ADDR"],
-		siteAddr: env["FOYER_KCP_SITE_ADDR"], editorAddr: env["FOYER_KCP_ADDR"], dir: dir, ca: ca,
+		siteAddr: env["FOYER_KCP_SITE_ADDR"], editorAddr: env["FOYER_KCP_ADDR"], dir: dir, ca: ca, node: node,
 	}
 	k.shard = k.cluster("", "")
 	k.root = k.cluster("root", "root")
@@ -66,7 +68,7 @@ func (k *kcpFixture) cluster(file, id string) *cluster {
 		apiServer: k.server + "/clusters/" + id,
 		// kcp writes its audit events to standard output (kcp/instance.yaml). Read from the
 		// node, and not with kubectl logs, which has nothing from before the last rotation.
-		readAuditLog: []string{"docker", "exec", "k3d-krm-foyer-e2e-server-0", "sh", "-c",
+		readAuditLog: []string{"docker", "exec", k.node, "sh", "-c",
 			"cat /var/log/pods/kcp_root-kcp-*/kcp/*.log /var/log/pods/kcp_root-kcp-*/kcp/*.log.*[0-9] 2>/dev/null | grep ' stdout '"},
 	}
 }

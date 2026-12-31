@@ -24,7 +24,8 @@ type stream struct {
 	read   bytes.Buffer
 	target string
 	// Marker is the request's User-Agent, which finds its audit events.
-	Marker string
+	Marker   string
+	recorded bool
 }
 
 // watch opens a GET of path through /k8s with the user's session and returns once
@@ -36,7 +37,8 @@ func (u user) watch(ctx context.Context, path string) *stream {
 
 // open sends a GET for target with the user's session and returns once its head has
 // arrived. The browser's recorder reads every body to the end, so a stream goes
-// around it, and records what it read when it ends, for the token scan.
+// around it. What arrived is recorded once, for the token scan: when the stream ends, or
+// when its spec does and left it open.
 func (u user) open(ctx context.Context, target string) *stream {
 	GinkgoHelper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -48,8 +50,26 @@ func (u user) open(ctx context.Context, target string) *stream {
 	}
 	resp, err := u.b.transport.RoundTrip(req) //nolint:bodyclose // closed by DeferCleanup below, after the spec
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() { _ = resp.Body.Close() })
-	return &stream{resp: resp, body: bufio.NewReader(resp.Body), target: target, Marker: marker}
+	s := &stream{resp: resp, body: bufio.NewReader(resp.Body), target: target, Marker: marker}
+	DeferCleanup(func() {
+		_ = resp.Body.Close()
+		s.record()
+	})
+	return s
+}
+
+// record adds to the token scan what the stream has sent: what the spec read of it, and what
+// had arrived without being read.
+func (s *stream) record() {
+	if s.recorded {
+		return
+	}
+	s.recorded = true
+	unread, _ := s.body.Peek(s.body.Buffered())
+	s.read.Write(unread)
+	fx.seenMu.Lock()
+	defer fx.seenMu.Unlock()
+	fx.seen = append(fx.seen, seenResponse{target: s.target, header: s.resp.Header.Clone(), body: s.read.Bytes()})
 }
 
 // event reads the next event, one line of a JSON watch.
@@ -126,8 +146,6 @@ func (s *stream) end(within time.Duration) (time.Time, error) {
 		e = <-ended
 		Fail("the stream was still open after " + within.String())
 	}
-	fx.seenMu.Lock()
-	fx.seen = append(fx.seen, seenResponse{target: s.target, header: s.resp.Header.Clone(), body: s.read.Bytes()})
-	fx.seenMu.Unlock()
+	s.record()
 	return e.at, e.err
 }

@@ -122,9 +122,10 @@ things in the setup make a mistake show:
 - **krm-foyer's own service account is an administrator of every workspace** (the
   [bait](testing.md#four-techniques)). If krm-foyer ever used it, a 403 would become a 200.
 
-For each refusal the suite asks kcp the same question directly, with alice's token, and
-expects the same answer. Then it finds the request in kcp's audit log, under alice's name, in
-the right workspace and no other.
+When kcp refuses a request, the suite asks kcp the same question directly, with alice's token,
+and expects the same answer. In a workspace that knows her but does not let her do something,
+it also finds the refused request in kcp's audit log: under her name there, in that workspace
+and no other.
 
 ### A customer's site: one krm-foyer, one workspace
 
@@ -145,8 +146,9 @@ the right workspace and no other.
 
 ### Access that ends while a page is open
 
-Each spec has a stream and a native watch open in both workspaces, and waits until they have
-outlived several checks before it takes something away.
+The first two have a stream and a native watch open in both workspaces, and wait until these
+have outlived several checks before they take something away. The third has them open in a
+workspace of its own, and deletes it.
 
 | Spec | What happens |
 | --- | --- |
@@ -164,18 +166,19 @@ outlived several checks before it takes something away.
 ### Nothing from a workspace that is not yours
 
 Alice works in acme. Globex has a ConfigMap and a Secret with the canary in them. She is not
-let into globex, and two grants there look as if they might help her but must not: a role that
-allows everything she tries, without the `access` it needs, and full rights for
-`acme:alice@example.com`, the name another workspace knows her by.
+let into globex, and two grants there look as if they might help her but must not: a role with
+every right on ConfigMaps and Secrets in that namespace, without the `access` it needs, and
+that same role with `access` for `acme:alice@example.com`, the name another workspace knows
+her by.
 
-1. She tries everything: list, get and watch (in both spellings) of the ConfigMap and the
-   Secret, all Secrets, the namespaces, the workspace's own description, its version and its
-   API list, and a create and a delete.
+1. She lists and gets the ConfigMap and the Secret, watches ConfigMaps in both spellings, asks
+   for all Secrets, the namespaces, the workspace's own description, its version and its API
+   list, and tries to create a ConfigMap and to delete one.
 2. Each is a 403, the same as kcp gives her directly, without the canary in it, and in
    globex's audit log as refused to `globex:alice@example.com`.
 3. A stream is refused, and `/auth/whoami` and `/auth/check` do not say who she is there.
-4. **Bob, who is let in, makes the same requests and gets the canary.** Without this step, the
-   refusals could have come from a mistake in the setup.
+4. **Bob, who is let in, reads the same ConfigMap and Secret and gets the canary.** Without
+   this step, the refusals could have come from a mistake in the setup.
 5. The ConfigMap is still there, nothing was created, and alice's acme still works in the same
    session.
 

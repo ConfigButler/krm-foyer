@@ -371,6 +371,7 @@ var _ = Describe("krm-foyer in front of kcp", Label("kcp"), Ordered, ContinueOnF
 				"/apis/rbac.authorization.k8s.io/v1/clusterrolebindings": http.StatusForbidden,
 			} {
 				via := sameAnswer(ctx, alice, globex, http.MethodGet, inWorkspace(globex, ""), path, nil, code)
+				expectAudited(ctx, globex, via.Marker, aliceGlobex, code)
 				if code != http.StatusOK {
 					Expect(string(via.Body)).NotTo(ContainSubstring(canary), path)
 				}
