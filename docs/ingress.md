@@ -393,8 +393,9 @@ The options are those of the query, in one path segment:
 - **A yes is a `200`** with no body, instead of a `204`. Every other answer is the same.
 - **Everything from the slash after the options is the page,** its query included. A page's
   own `identity=true`, `redirect=true`, `cluster=` or `return_to=` is never an option of the check.
-- **Without a page it is a `400`,** and so is a prefix without options, `/auth/check`, as the
-  page's first segment is then no option. Such a mistake lets nobody through.
+- **The prefix must have its options.** With `/auth/check` alone, the page's first segment is
+  read in their place, and is a `400` unless it happens to be one. A check without a page is a
+  `400` too, so either mistake shows on the first request.
 
 #### What the check trusts
 
@@ -402,19 +403,18 @@ The check is of **the request the ingress forwards**, not of the check's own req
 krm-foyer reads three things from it, all of which the browser could equally send to
 krm-foyer itself, so none is trusted for more than that:
 
-- **The method,** from `X-Forwarded-Method`, or the check's own when the page is appended. A method other than `GET` or `HEAD` is a
-  write, and needs what a write to `/k8s` needs: the session's CSRF token in
-  `X-CSRF-Token`, and `Origin` (or `Sec-Fetch-Site: same-origin`) naming krm-foyer's
-  origin. Methods are case-sensitive, so `get` is a write.
+- **The method,** from `X-Forwarded-Method`, or the check's own when the page is appended. A
+  method other than `GET` or `HEAD` is a write, and needs what a write to `/k8s` needs: the
+  session's CSRF token in `X-CSRF-Token`, and `Origin` (or `Sec-Fetch-Site: same-origin`)
+  naming krm-foyer's origin. Methods are case-sensitive, so `get` is a write.
   - At `GET /auth/check` without the header, the check is of a `GET`. **The ingress must set
     this header itself** (Traefik always does; the nginx recipe below sets it), or a browser's
     own copy decides how a write is checked.
   - With the page appended, the header is not needed, and a browser's own copy can only turn a
     read into a write: a check asked with `POST` is of a write, whatever the header says.
 - **The page,** from `X-Forwarded-Uri` (Traefik) or `X-Original-URI` (nginx), or from the path
-  when it is appended, and then from nowhere else. It is
-  validated as a local path exactly like `return_to`, and anything else becomes `/`. It
-  only decides where the login returns to.
+  when it is appended, and then from nowhere else. It is validated as a local path exactly
+  like `return_to`, and anything else becomes `/`. It only decides where the login returns to.
 - **The browser's own headers:** `Cookie`, `Origin`, `X-CSRF-Token`, and the
   `Sec-Fetch-*` headers that decide between a page and a `Status`, and between a
   redirect and a `401`. Only a page load (no `Sec-Fetch-Mode`, or `navigate`, on a `GET`)
@@ -733,8 +733,9 @@ spec:
       backendRefs: [{ name: workspaces-api, port: 8080 }]
 ```
 
-Leave `failOpen` out: with it, a request passes unchecked whenever krm-foyer cannot be
-reached. Without it, nothing passes then. Envoy Gateway cleans a page's path before it asks
+Leave `failOpen` out. With it, every request passes unchecked while krm-foyer cannot be
+reached, and the domain backend is given whatever identity the browser made up. Without it,
+nothing passes then. Envoy Gateway cleans a page's path before it asks
 (`//` becomes `/`), and sends a browser that encoded a slash or a backslash in it to the decoded
 path first, so the login returns to that path.
 
