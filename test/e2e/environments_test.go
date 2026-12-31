@@ -175,7 +175,17 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 		GinkgoHelper()
 		return read(tab, chromedp.Value(chromedp.ID(id)))
 	}
-	ask := chromedp.Click(chromedp.ID("ask"))
+	// The button takes no click while a request is on its way, and the answer to an earlier
+	// request must not pass for the answer to this one.
+	ask := chromedp.Steps(
+		chromedp.WaitEnabled(chromedp.ID("ask")),
+		chromedp.Evaluate[chromedp.Void](`(() => {
+			const status = document.getElementById('status');
+			status.textContent = '';
+			status.dataset.outcome = '';
+		})()`),
+		chromedp.Click(chromedp.ID("ask")),
+	)
 	signInHere := func(who string) {
 		GinkgoHelper()
 		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")), chromedp.Click(chromedp.ID("sign-in")))
