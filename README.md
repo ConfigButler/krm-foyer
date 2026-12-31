@@ -127,8 +127,9 @@ may stay open, its size, and how often an open response checks its session. Run 
 replica: logins in progress and logout's reach are each process's own. Shared watches are opt-in; see their
 [configuration and identity requirements](docs/watches.md#setting-up-shared-watches).
 The OIDC redirect URI to register is `<public-url>/auth/callback`. The public URL,
-issuer and Kubernetes server must use HTTPS. Mounted TLS certificates, CA bundles,
-the session keys and the OIDC client secret are read at startup; restart after changing them. The explicitly
+issuer and Kubernetes server must use HTTPS. A [renewed TLS certificate](docs/ingress.md#a-renewed-certificate)
+is served without a restart. CA bundles, the session keys and the OIDC client secret are read
+at startup; restart after changing them. The explicitly
 configured shared-watch token file is reread by client-go for rotation.
 
 Or as a container:

@@ -304,8 +304,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   is held to and with parameters named like the check's own options. A write reaches the backend
   with the session's CSRF proof, and is refused without it, from another origin, and when the
   browser claims in a header that it is a `GET`. A domain backend is given exactly whom
-  `/auth/whoami` names, once, whatever identities the browser forges, and the pages' backend is
-  given none. With krm-foyer stopped, nothing gets through. A unit test compares the form with the
+  `/auth/whoami` names, once, whatever identities the browser forges, and a page's backend, or a
+  route that asks no check, is given none. With krm-foyer stopped, nothing gets through. A unit test compares the form with the
   page appended with the query form, over hostile pages, methods and options: every answer is
   the same but for the `200`.
 - **Streams** (in the `foyer` label), of ConfigMaps, which are not shared: bob streams

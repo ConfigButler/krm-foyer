@@ -147,13 +147,17 @@ spec:
       # Without this, a gateway built on Envoy cuts each of them after 15 seconds.
       timeouts: { request: 0s }
       backendRefs: [{ name: krm-foyer, port: 443 }]
+    # Krm-Foyer-Identity is krm-foyer's to say, on a route that asks it. Here it is made up.
     - matches:
         - path: { type: PathPrefix, value: /api }
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Krm-Foyer-Identity] }
       backendRefs: [{ name: workspaces-api, port: 8080 }]
     # Static files need no cookie, so the session's never reaches them.
     - filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [Cookie] }
+          requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
 ---
 # The gateway connects to krm-foyer over TLS, and checks its certificate: this hop
@@ -478,7 +482,8 @@ What the deployment must get right, because krm-foyer cannot check it:
   own header trust the same way.
 - **The backend's route asks with `identity=true`.** A page-gate route (no identity)
   does not remove the header by itself, so a backend behind it would believe whatever the
-  browser sent. The Envoy Gateway recipe removes it there.
+  browser sent, and so would one that is also reached by a route without a check. The Envoy
+  Gateway recipe, and the `HTTPRoute` it goes beside, remove it on both.
 
 ### Recipes
 

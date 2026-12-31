@@ -235,6 +235,13 @@ var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), 
 			a = alice.b.do(ctx, http.MethodGet, "/admin/?identity=true", nil, with(spoofedIdentity, forged))
 			Expect(a.Code).To(Equal(http.StatusOK), "%s: %s", name, a.Body)
 			Expect(string(a.Body)).To(Equal("workspaces-frontend request=/admin/?identity=true method=GET identity= cookie=no\n"))
+
+			By("nor by a route that asks no check, to the same backend or another: " + name)
+			for path, service := range map[string]string{"/api/whoami": "workspaces-api", "/app.js": "workspaces-frontend"} {
+				a = alice.b.do(ctx, http.MethodGet, path, nil, with(spoofedIdentity, forged))
+				Expect(a.Code).To(Equal(http.StatusOK), "%s: %s", name, a.Body)
+				Expect(string(a.Body)).To(HavePrefix(service+" request="+path+" method=GET identity= "), name)
+			}
 		}
 
 		By("refusing the session once it is signed out")
