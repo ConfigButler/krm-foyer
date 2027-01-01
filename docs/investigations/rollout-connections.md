@@ -4,7 +4,7 @@
 harness. A rollout that swallows no connection is parked:** live rollouts are not part of
 the demo, and it is operator work the project does not need yet. This page records what
 was measured, so the work can start from here rather than from scratch.
-The roadmap keeps the item ("A rollout that swallows no connection").
+It comes back with [several replicas](../several-replicas.md#a-rollout-that-drops-nobody).
 
 ## What failed
 
