@@ -93,6 +93,11 @@ hop is one of two things:
   `networkPolicy.from` names the ingress's pods. Whether the cluster's network plugin
   enforces it is still the operator's to check.
 
+With [several replicas](several-replicas.md), krm-foyer's pods tell each other of a logout on port
+9091. That port is not for the ingress: it is on no Service an ingress routes to, and the chart's
+NetworkPolicy admits krm-foyer's own pods alone. An ingress may send each request to any pod. Sticky
+sessions are allowed, and never needed.
+
 What both models do share is that **krm-foyer never works out its own public address
 from the request.** It is configured with its public URL. That URL is the
 OIDC redirect URI, the origin that CSRF and same-origin checks compare against, and the

@@ -1,7 +1,8 @@
 # krm-foyer chart
 
-Installs [krm-foyer](../../README.md): one Deployment with one replica, a Service for the origin, a Service for metrics, the pod's service account, and
-a NetworkPolicy that admits traffic to krm-foyer's ports alone.
+Installs [krm-foyer](../../README.md): a Deployment, a Service for the origin, a Service for
+metrics, the pod's service account, and a NetworkPolicy that admits traffic to krm-foyer's
+ports alone. It runs one pod unless [`replicaCount`](#several-replicas) says more.
 With `sharedWatches.resources` or `sharedWatches.namespacedResources` set, it also
 creates the [shared-watch identity](../../docs/watches.md) and its grants: a ClusterRole
 for the first, a Role in each named namespace for the second.
@@ -111,6 +112,38 @@ networkPolicy:
         matchLabels: { app.kubernetes.io/name: traefik }
 ```
 
+## Several replicas
+
+`replicaCount` is 1 by default. With two or more, any pod can serve any user, and no sticky
+sessions are needed ([how that works](../../docs/several-replicas.md)). It needs Kubernetes 1.30 or
+later, and adds:
+
+- **A rolling update.** The new pod is ready before an old one stops, and the old one serves on for
+  10 seconds while the cluster stops sending it connections. Its streams then end, and open again at
+  the other pods.
+- **A way for the pods to tell each other of a logout:** port 9091, and the headless Service
+  `<fullname>-pods`. The NetworkPolicy admits this release's own pods to it and no one else, and no
+  setting changes that. With `networkPolicy.enabled: false` only the seal on each notice is left: a
+  pod without the session keys can connect, and end nothing.
+- **A disruption budget,** so that a node drain takes one pod at a time
+  (`podDisruptionBudget.enabled`).
+- **A preference for different nodes** (`topologySpreadConstraints`). It does not insist. Your own
+  list replaces it, and a constraint without a `labelSelector` counts this release's pods.
+
+With one replica there is none of this, and an update stops the pod before it starts the next.
+Nobody is signed out, but for some seconds nothing answers. Two pods side by side would need the
+port above: without it, a logout at one pod leaves the streams at the other open.
+
+Before you raise it:
+
+- **Size for one pod less.** When a pod stops, all its streams open again on the others. Two pods
+  with a `maxStreams` of 2000 are good for 2000 streams in all.
+- **Every limit in `bounds` is per pod,** so a session gets at most that many times as much.
+- **Scrape every pod.** The metrics Service answers from one of them. A ServiceMonitor scrapes its
+  endpoints, which is each pod.
+
+## Values
+
 [values.yaml](values.yaml) documents every value, and
 [values.schema.json](values.schema.json) checks them: a misspelt key or a missing
 required value fails the install.
@@ -125,10 +158,8 @@ What the chart will not do:
   pointed at the projected token; the chart refuses, so the pod's account stays bound
   to nothing.
 - **Create the session keys.** They must outlive every upgrade.
-- **Run more than one replica.** Sessions and logins would survive it, but the
-  per-session bounds and logout's reach are still each pod's own
-  ([roadmap](../../docs/roadmap.md#order-of-work)).
+- **Put the port between the pods anywhere else.** It is on no Service but the headless one.
 
 The tests are in [cmd/krm-foyer/chart_test.go](../../cmd/krm-foyer/chart_test.go): the
-rendered arguments parsed by the binary's own flag parsing, the schema's refusals, and
-the grants. `task lint-helm` lints it.
+rendered arguments parsed by the binary's own flag parsing, the schema's refusals, who
+may reach each port, and the grants. `task lint-helm` lints it.

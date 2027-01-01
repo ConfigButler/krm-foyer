@@ -80,12 +80,19 @@ the release before it.** A change of format takes two releases, or says that it 
 
 ### A rollout that drops nobody
 
-- **The new pod is ready before an old one stops:** `RollingUpdate`, with `maxUnavailable: 0` and
+With two or more replicas, the chart has:
+
+- **The new pod ready before an old one stops:** `RollingUpdate`, with `maxUnavailable: 0` and
   `maxSurge: 1`.
-- **An old pod keeps serving for 10 seconds** while the cluster stops sending it connections. Kubernetes
-  can do that itself (`preStop.sleep`), so krm-foyer needs no flag. The grace period goes from 30 to 45
-  seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
-- **Its streams then end, and reconnect** to the other pods.
+- **An old pod that keeps serving for 10 seconds** while the cluster stops sending it connections.
+  Kubernetes does that itself (`preStop.sleep`, on by default from 1.30), so krm-foyer needs no flag.
+  The grace period is 45 seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
+- **Streams that then end, and reconnect** to the other pods.
+
+**With one replica, the pod is stopped before the next one starts** (`Recreate`), and for some seconds
+nothing answers. A rolling update would have two pods side by side, and a single replica has no
+listener to be told of a logout on: signing out at the old pod would leave a stream at the new one
+open for up to `-max-response-duration`.
 
 An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
 connections unanswered in about half of the rollouts, and the cause was not found. So this is to be
@@ -96,11 +103,13 @@ measured, through a gateway as well as the NodePort, not assumed.
 | Value | Default | What for |
 | --- | --- | --- |
 | `replicaCount` | `1`, then `2` once step 4 below has passed | How many pods |
-| `podDisruptionBudget.enabled` | on with two or more | A node drain takes one pod at a time |
-| `topologySpreadConstraints` | prefer different nodes | One lost node is not an outage |
+| `podDisruptionBudget.enabled` | on with two or more, never with one, where it would stop every drain | A node drain takes one pod at a time |
+| `topologySpreadConstraints` | prefer different nodes, counting pods of the same version | One lost node is not an outage |
 
-The headless Service, the listener and its NetworkPolicy rule come with two or more replicas and have
-no settings.
+The rolling update, the headless Service (`<fullname>-pods`), the listener on port 9091 and its
+NetworkPolicy rule come with two or more replicas and have no settings. The rule admits the release's
+own pods, in its own namespace. More than one replica needs Kubernetes 1.30, and the chart says so on
+an older one.
 
 ## What it costs
 

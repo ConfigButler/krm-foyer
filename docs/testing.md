@@ -315,7 +315,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   finishes on another than it started on. A build whose login key was the process's own
   failed it.
 - **Bounds and the session lifecycle** (in the `foyer` label) read krm-foyer's metrics
-  through the API server's service proxy, as admin. A native watch through `/k8s` is
+  from every pod, through the API server's pod proxy, as admin, and add them up. A native watch through `/k8s` is
   aborted when its session logs out and when it expires, and the audit log shows the API
   server completed it within a minute although it asked for `timeoutSeconds=600`: the
   cancellation reached the API server. The same is shown for a watch open longer than
@@ -327,8 +327,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   that decodes to 200 KiB, never passes the brief instance's 128 KiB bound as a complete
   answer, which a build without the byte bound failed.
 - **The certificate** (in the `foyer` label) is renewed as a certificate manager does it: a
-  new pair from the fixture's CA replaces the Secret, and a new connection is given it by the
-  same process, pod and restart count unchanged, while a stream and a native watch opened
+  new pair from the fixture's CA replaces the Secret, and a new connection is given it by every
+  pod, the same pods with the same restart counts, while a stream and a native watch opened
   before go on to deliver a change. The metric names the new certificate's end. A build that
   read the files only at start failed it. The fixture's own pair is put back afterwards. Unit
   tests hold what must not be served (missing, cut off, swapped and mismatched pairs) against
@@ -388,7 +388,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   several checks.
 - **Shared watches** (in the `foyer` label; notes are shared in the fixture, with an
   identity of their own beside the cluster-admin bait): three streams each for alice
-  and bob are one watch at the API server, six subscriptions, every user resolved once a
+  and bob at a pod are one watch at the API server, six subscriptions, every user resolved once a
   stream and asked about less often, and one change reaches all six; the audit log shows
   every request on the namespace's notes made by the shared identity, never the bait or
   a user, and exactly one watch. Bob, without a grant, gets `FORBIDDEN` and none of the
@@ -404,8 +404,17 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   every disguise, never reach an API server. nginx and Traefik, as
   [auth-check.md](auth-check.md#recipes-for-several-clusters) has them, tell a backend who she is on
   the cluster its route names.
+- **Several replicas** (in the `foyer` label), on the two pods of the main krm-foyer, each reached
+  through a Service of its own. A login started at one pod is finished at the other. Alice has
+  streams and native watches of one session open at both; signing out at either, or signing in
+  again in the same browser, ends them all within 10 seconds, and the audit log shows the API server
+  completed each watch, while bob's go on. Port 9091 is not reachable through the origin, nor from
+  another pod, in krm-foyer's namespace or outside it, while a pod with krm-foyer's labels gets
+  through: the refusal is the policy's. Neither pod's log or metrics hold a token, a cookie or a
+  session ID. The session keys are rotated in their three steps, a rollout each, and a signed-in
+  user's requests get no 401 throughout.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
-  identities on one replica, twice: streams of ConfigMaps, each a watch of its user's
+  identities on one pod, twice: streams of ConfigMaps, each a watch of its user's
   own, and streams of shared notes, one watch for all of them. It fails unless one
   change reaches all of them, every stream is aborted within the session-check interval
   of its logout, and streams, watches at the API server and goroutines all return to
@@ -515,6 +524,12 @@ address on the Docker network: the `foyer` specs test krm-foyer, not the front d
 service account is cluster-admin ([foyer-bait.yaml](../test/e2e/cluster/foyer-bait.yaml),
 kept out of the chart) and its token is mounted, as bait; the suite checks both before it
 starts. `task demo` deploys this one release alone, and without the bait.
+
+This release runs two pods, and the NodePort sends each connection to either, with no sticky
+sessions: every claim the suite makes holds wherever a request lands. A spec that is about one pod
+makes a Service for that pod (`fixture.doorTo`). The other releases run one pod, which is the chart's
+default. What they add is a setting, not a pod, and the brief one's specs count exactly to limits
+that each pod keeps for itself.
 
 Beside it runs a second, brief krm-foyer, a second release of the chart with
 [foyer-brief-values.yaml](../test/e2e/cluster/foyer-brief-values.yaml) on top: the same image, certificate, public URL and Dex client, but sessions that end 45
@@ -630,7 +645,7 @@ task test-e2e-rehearsal # the load rehearsal, on the same fixture
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```
 
-After the suite replaces krm-foyer's pod, it removes the node's connection tracking that
+After the suite replaces krm-foyer's pods, it removes the node's connection tracking that
 still leads to the gone pod (`fixture.forgetGonePods`). Otherwise the suite, one client
 making thousands of connections a minute, reuses client ports whose stale entries send
 its SYNs to an address nobody answers, and the rehearsal's 1,800 connections at once
