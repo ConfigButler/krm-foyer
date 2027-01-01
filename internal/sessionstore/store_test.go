@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -338,6 +343,8 @@ type lossy struct {
 	addr string
 	// lose says whether this answer gets lost. It is called when the server has answered.
 	lose atomic.Pointer[func() bool]
+	// answered is how many bytes the server has sent.
+	answered atomic.Int64
 }
 
 func newLossy(t *testing.T, server string) *lossy {
@@ -389,6 +396,7 @@ func (l *lossy) pass(client net.Conn, server string) {
 		if err != nil {
 			return
 		}
+		l.answered.Add(int64(n))
 		// Only the answer to an EXEC is a list.
 		if lose := l.lose.Load(); exec.Load() && lose != nil && bytes.Contains(out[:n], []byte("*")) && (*lose)() {
 			return
@@ -523,6 +531,124 @@ func TestWritingToTheStoreMakesNoSession(t *testing.T) {
 	wantEnded(t, s, mine)
 }
 
+// Somebody put something else where a person's index was. None of their sessions is open then
+// (above). Ending them succeeds all the same, and so does signing in.
+func TestAnIndexOfAnotherType(t *testing.T) {
+	f := newFixture(t)
+	s, other := f.store(), f.store()
+	rec := f.record(time.Hour)
+	before, after := sessionstore.ID{Person: jane, Handle: "before"}, sessionstore.ID{Person: jane, Handle: "after"}
+	index := prefix + ":{" + string(jane) + "}:sessions"
+	for name, plant := range map[string]func(){
+		"a string": func() { _ = f.server.Set(index, "x") },
+		"a hash":   func() { f.server.HSet(index, "before", "1") },
+		"a list":   func() { _, _ = f.server.RPush(index, "before") },
+		"a set":    func() { _, _ = f.server.SAdd(index, "before") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			broken := func() {
+				f.server.FlushAll()
+				f.mustRecord(other, before, rec)
+				f.server.Del(index)
+				plant()
+			}
+			broken()
+			if err := s.End(t.Context(), before); err != nil {
+				t.Errorf("End: %v", err)
+			}
+			if got := f.server.Keys(); !slices.Equal(got, []string{index}) {
+				t.Errorf("after End the store holds %q, want no record", got)
+			}
+			if err := s.Record(t.Context(), after, rec); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			wantOpen(t, other, after, rec)
+			wantEnded(t, other, before)
+			broken()
+			if _, err := s.EndAll(t.Context(), jane); err != nil {
+				t.Errorf("EndAll: %v", err)
+			}
+			wantEnded(t, other, before)
+			f.mustRecord(s, after, rec)
+			wantEnded(t, other, before)
+			wantOpen(t, other, after, rec)
+		})
+	}
+}
+
+// Whoever writes a huge value does not have krm-foyer read it.
+func TestAHugeRecordIsNotRead(t *testing.T) {
+	f := newFixture(t)
+	between := newLossy(t, f.server.Addr())
+	s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
+	id := sessionstore.ID{Person: jane, Handle: "laptop"}
+	f.mustRecord(s, id, f.record(time.Hour))
+	wantOpen(t, s, id, f.record(time.Hour))
+	record := prefix + ":{" + string(jane) + "}:session:laptop"
+	sealed, err := f.server.Get(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It starts with a genuine one, and there is more.
+	if err := f.server.Set(record, sealed+strings.Repeat("x", 8<<20)); err != nil {
+		t.Fatal(err)
+	}
+	before := between.answered.Load()
+	wantEnded(t, s, id)
+	if got := handles(t, s, jane); len(got) != 0 {
+		t.Errorf("List = %q", got)
+	}
+	if n := between.answered.Load() - before; n > 8<<10 {
+		t.Errorf("it read %d bytes", n)
+	}
+	rec := f.record(time.Hour)
+	rec.Device = strings.Repeat("x", 2000)
+	if err := s.Record(t.Context(), id, rec); err == nil {
+		t.Error("it wrote a record that it would not read")
+	}
+}
+
+// As many questions as can be under way at once each have a connection, however many people
+// sign in and out meanwhile.
+func TestQuestionsHaveConnectionsOfTheirOwn(t *testing.T) {
+	f := newFixture(t)
+	s := f.store()
+	id := sessionstore.ID{Person: jane, Handle: "laptop"}
+	rec := f.record(time.Hour)
+	f.mustRecord(s, id, rec)
+	stop := make(chan struct{})
+	var asking atomic.Int32
+	f.server.Server().SetPreHook(func(_ *server.Peer, command string, _ ...string) bool {
+		switch command {
+		case "MULTI":
+			<-stop
+		case "GETRANGE":
+			asking.Add(1)
+			<-stop
+		}
+		return false
+	})
+	done := make(chan error)
+	for range 100 {
+		go func() { done <- s.End(t.Context(), sessionstore.ID{Person: joe, Handle: "x"}) }()
+	}
+	for range sessionstore.Questions {
+		go func() { _, err := s.Ask(t.Context(), id); done <- err }()
+	}
+	for deadline := time.Now().Add(5 * time.Second); asking.Load() < sessionstore.Questions; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Errorf("%d questions are under way, want %d", asking.Load(), sessionstore.Questions)
+			break
+		}
+	}
+	close(stop)
+	for range 100 + sessionstore.Questions {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // The store holds no name and no label that anybody can read.
 func TestWhatTheStoreHolds(t *testing.T) {
 	f := newFixture(t)
@@ -588,6 +714,11 @@ func TestAStoreThatCannotBeAsked(t *testing.T) {
 	t.Run("it is gone", func(t *testing.T) {
 		f.server.Close()
 		fails(t)
+		// Nobody waits to hear that, and the error says why.
+		start := time.Now()
+		if _, err := s.Ask(t.Context(), id); !errors.Is(err, syscall.ECONNREFUSED) || time.Since(start) > 300*time.Millisecond {
+			t.Errorf("Ask = %v after %v", err, time.Since(start))
+		}
 	})
 	t.Run("it is back", func(t *testing.T) {
 		if err := f.server.Restart(); err != nil {
@@ -605,10 +736,32 @@ func TestAStoreThatCannotBeAsked(t *testing.T) {
 	})
 }
 
-// A restart breaks every open connection. The next question finds a new one.
+// A restart breaks every open connection. The next question finds a new one. Over TLS, no
+// connection shows that it is broken before it is used.
 func TestARestartBreaksNoQuestion(t *testing.T) {
+	t.Run("without TLS", func(t *testing.T) { restartBreaksNothing(t, nil, nil) })
+	t.Run("with TLS", func(t *testing.T) {
+		// For its certificate.
+		web := httptest.NewTLSServer(http.NotFoundHandler())
+		defer web.Close()
+		roots := x509.NewCertPool()
+		roots.AddCert(web.Certificate())
+		restartBreaksNothing(t, &tls.Config{Certificates: web.TLS.Certificates, MinVersion: tls.VersionTLS12},
+			&tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12})
+	})
+}
+
+func restartBreaksNothing(t *testing.T, server, client *tls.Config) {
 	f := newFixture(t)
-	s := f.store()
+	start := f.server.Restart
+	if server != nil {
+		start = func() error { return f.server.StartTLS(server) }
+		f.server.Close()
+		if err := start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := f.store(func(c *sessionstore.Config) { c.TLS = client })
 	id := sessionstore.ID{Person: jane, Handle: "laptop"}
 	rec := f.record(time.Hour)
 	f.mustRecord(s, id, rec)
@@ -622,8 +775,19 @@ func TestARestartBreaksNoQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// And as many that write.
+	for i := range atOnce {
+		go func() {
+			errs <- s.Record(t.Context(), sessionstore.ID{Person: joe, Handle: fmt.Sprint(i)}, rec)
+		}()
+	}
+	for range atOnce {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.server.Close()
-	if err := f.server.Restart(); err != nil {
+	if err := start(); err != nil {
 		t.Fatal(err)
 	}
 	wantOpen(t, s, id, rec)

@@ -26,7 +26,7 @@ const (
 	// process just before.
 	storeGrace = 10 * time.Minute
 	// askTimeout bounds one question, and with it what a store that hangs costs a
-	// request. writeTimeout bounds a login's or a logout's own attempt to write.
+	// request. writeTimeout bounds one attempt to write, a login's or a logout's.
 	askTimeout   = time.Second
 	writeTimeout = 2 * time.Second
 	// shareFor is how old an answer may be that one open response takes from another of
@@ -38,7 +38,7 @@ const (
 	// a logout still waits to be written. lookEvery is how often it is tried otherwise,
 	// so that the metric is true while nobody asks.
 	tryEvery  = time.Second
-	lookEvery = 10 * time.Second
+	lookEvery = 5 * time.Second
 	// firstContactMax is the longest wait between two tries to reach it for the first time.
 	firstContactMax = 5 * time.Second
 	// maxListed is how many sessions of a person Sessions returns.
@@ -54,30 +54,33 @@ type records struct {
 	metrics *metrics.Metrics
 	// reached is set at the first contact, and never turns back.
 	reached atomic.Bool
-	// wake tells run that the store failed, or that something waits to be written.
+	// wake tells run that a question or a write failed.
 	wake chan struct{}
+	// asking holds one for every question under way: the store has a connection for each. So
+	// whoever waits for others to finish waits here, and is not taken for a store that hangs.
+	asking chan struct{}
 
 	mu       sync.Mutex
 	sessions map[string]*known
 	swept    time.Time
-	// questions numbers the questions, in the order they were asked.
-	questions uint64
-	// down is that the store could not be reached. Requests then do not ask, so they do
-	// not wait for it either: run finds out when it is back.
-	down    bool
-	waiting map[sessionstore.ID]removal
+	// down is that the store did not answer a question. Requests then do not ask, so they do
+	// not wait for it either: run finds out when it is back. A write that fails never sets it:
+	// a store that takes no writes can still say who is signed in.
+	down bool
+	// unwritable is that the store did not take a write, and has not taken all since.
+	unwritable bool
+	waiting    map[sessionstore.ID]removal
 }
 
 // known is what is known about one session.
 type known struct {
 	// expires is when nobody has to know anything about it any more.
 	expires time.Time
-	// ended is that it was ended in this process. It stays, whatever the store says.
+	// ended is that it was ended in this process, or that the store once said so. It stays,
+	// whatever the store says later, or said before and this process hears only now.
 	ended bool
-	// seen is when the latest question was asked that the store answered with "open", and
-	// zero once it said otherwise. answered is the number of that latest question.
-	seen     time.Time
-	answered uint64
+	// seen is when the latest question was asked that the store answered with "open".
+	seen time.Time
 	// used is when this process last wrote that it was used.
 	used time.Time
 	// shared is the latest question an open response asked.
@@ -104,7 +107,8 @@ func newRecords(cfg Config, now func() time.Time) *records {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &records{store: cfg.Store, now: now, logger: logger, metrics: cfg.Metrics,
-		wake: make(chan struct{}, 1), sessions: map[string]*known{}, waiting: map[sessionstore.ID]removal{}}
+		wake: make(chan struct{}, 1), asking: make(chan struct{}, sessionstore.Questions),
+		sessions: map[string]*known{}, waiting: map[sessionstore.ID]removal{}}
 }
 
 func recordID(s Session) sessionstore.ID {
@@ -132,11 +136,11 @@ func (rs *records) stream(ctx context.Context, s Session) error {
 		return err
 	}
 	// The caller cuts the response if ctx ends without an answer. A store that hangs must
-	// not do that to a session that may go on without it.
+	// not do that to a session that may go on without it: a question waits, and then asks.
 	timeout, fresh := askTimeout, shareFor
 	if deadline, ok := ctx.Deadline(); ok {
-		half := time.Until(deadline) / 2
-		timeout, fresh = min(timeout, half), min(fresh, half)
+		left := time.Until(deadline)
+		timeout, fresh = min(timeout, left/3), min(fresh, left/3)
 	}
 	rs.mu.Lock()
 	k := rs.known(s.Handle(), s.Expires)
@@ -189,15 +193,40 @@ func (rs *records) withoutStore(k *known) error {
 	return ErrUnavailable
 }
 
+// turn waits until one more question can be under way, for longer than a question lasts: who
+// waits for a store that hangs then hears that it is down. done is nil if nobody made room.
+func (rs *records) turn(ctx context.Context, timeout time.Duration) (done func()) {
+	room := time.NewTimer(timeout + timeout/2)
+	defer room.Stop()
+	select {
+	case rs.asking <- struct{}{}:
+		return func() { <-rs.asking }
+	case <-room.C:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
 // ask asks the store about s, and decides. The record is nil if it decided without one.
 func (rs *records) ask(ctx context.Context, s Session, timeout time.Duration) (*sessionstore.Record, error) {
-	rs.mu.Lock()
-	rs.questions++
-	number, asked := rs.questions, rs.now()
-	rs.mu.Unlock()
+	ctx = context.WithoutCancel(ctx) // a browser that leaves must not look like a store that fails
+	done := rs.turn(ctx, timeout)
+	if done != nil {
+		defer done()
+	}
+	// Somebody else may have found out meanwhile.
+	if decided, err := rs.withoutAsking(s); decided {
+		return nil, err
+	}
+	if done == nil {
+		// The store is well, and too many want to know at once. Not even a session that was open
+		// a moment ago goes on: a crowd would otherwise keep one open that ended elsewhere.
+		rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
+		return nil, ErrUnavailable
+	}
+	asked := rs.now()
 
-	// Not the caller's context: a browser that leaves must not look like a store that fails.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
 	rec, err := rs.store.Ask(ctx, recordID(s))
@@ -208,19 +237,17 @@ func (rs *records) ask(ctx context.Context, s Session, timeout time.Duration) (*
 	defer rs.mu.Unlock()
 	k := rs.known(s.Handle(), s.Expires)
 	switch {
-	case k.ended: // here, perhaps while the store was asked
+	case k.ended: // perhaps while the store was asked
 		return nil, ErrNoSession
 	case ended:
-		// Whatever was asked first: a session that ended never comes back.
-		k.seen, k.answered = time.Time{}, max(number, k.answered)
+		k.ended = true
 		return nil, ErrNoSession
 	case err != nil:
 		rs.unreachable(err)
 		return nil, rs.withoutStore(k)
 	}
-	// An answer to an earlier question than the last one answered is no news.
-	if number > k.answered {
-		k.seen, k.answered = asked, number
+	if asked.After(k.seen) {
+		k.seen = asked
 	}
 	return &rec, nil
 }
@@ -236,8 +263,8 @@ func questionResult(err error, ended bool) string {
 	}
 }
 
-// used writes that s was used now, if its record is far enough behind. It does not matter
-// if that fails: the session is open, and a later request writes it.
+// used writes that s was used now, if its record is far enough behind. It does not matter to
+// the session if that fails: it is open, and a later request writes it.
 func (rs *records) used(ctx context.Context, s Session, rec sessionstore.Record) {
 	now := rs.now()
 	if now.Sub(rec.Used) < usedEvery {
@@ -256,7 +283,11 @@ func (rs *records) used(ctx context.Context, s Session, rec sessionstore.Record)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
 	defer cancel()
 	rec.Used = now
-	_ = rs.store.Used(ctx, recordID(s), rec)
+	if err := rs.store.Used(ctx, recordID(s), rec); err != nil && !errors.Is(err, sessionstore.ErrEnded) {
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		rs.unwritten(err)
+	}
 }
 
 // began records s, which begins now, on device.
@@ -268,7 +299,7 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if err != nil {
-		rs.unreachable(err)
+		rs.unwritten(err)
 		// It may have been written all the same. Nobody gets a cookie for it, and the list
 		// of sessions should not show it.
 		rs.wait(id, removal{expires: s.Expires})
@@ -307,7 +338,7 @@ func (rs *records) endAll(ctx context.Context, s Session) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if err != nil {
-		rs.unreachable(err)
+		rs.unwritten(err)
 		return ErrUnavailable
 	}
 	// Here too, so that they stay ended if the store goes down now.
@@ -327,17 +358,18 @@ func (rs *records) list(ctx context.Context, s Session) (open []sessionstore.Ope
 	id := recordID(s)
 	all, total, err := rs.store.List(ctx, id.Person, maxListed)
 	if err == nil && total > len(all) && !slices.ContainsFunc(all, func(o sessionstore.Open) bool { return o.Handle == id.Handle }) {
-		var own sessionstore.Record
-		if own, err = rs.store.Ask(ctx, id); err == nil {
-			all = append(all[:min(len(all), maxListed-1)], sessionstore.Open{Handle: id.Handle, Record: own})
-		} else if errors.Is(err, sessionstore.ErrEnded) {
-			err = nil
+		own, decided := rs.ask(ctx, s, askTimeout)
+		switch {
+		case own != nil:
+			all = append(all[:min(len(all), maxListed-1)], sessionstore.Open{Handle: id.Handle, Record: *own})
+		case !errors.Is(decided, ErrNoSession):
+			err = ErrUnavailable
 		}
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if err != nil {
-		rs.unreachable(err)
+		rs.look()
 		return nil, 0, ErrUnavailable
 	}
 	for _, o := range all {
@@ -366,13 +398,29 @@ func (rs *records) known(handle string, expires time.Time) *known {
 	return k
 }
 
-// unreachable notes that the store failed to answer. rs.mu is held.
+// unreachable notes that the store failed to answer a question. rs.mu is held.
 func (rs *records) unreachable(err error) {
 	rs.metrics.StoreReachable(false)
 	if !rs.down {
 		rs.down = true
 		rs.logger.Warn("the session store cannot be reached", "err", err)
 	}
+	rs.look()
+}
+
+// unwritten notes that the store did not take a write. Nothing follows from it for a
+// question, which the store may answer all the same. rs.mu is held.
+func (rs *records) unwritten(err error) {
+	rs.metrics.StoreWritable(false)
+	if !rs.unwritable {
+		rs.unwritable = true
+		rs.logger.Warn("the session store did not take a write: until it does, nobody signs in, and logouts wait", "err", err)
+	}
+	rs.look()
+}
+
+// look has run find out at once how the store is.
+func (rs *records) look() {
 	select {
 	case rs.wake <- struct{}{}:
 	default: // told already
@@ -403,7 +451,7 @@ func (rs *records) remove(ctx context.Context, id sessionstore.ID) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if err != nil {
-		rs.unreachable(err)
+		rs.unwritten(err)
 		return err
 	}
 	delete(rs.waiting, id)
@@ -430,6 +478,36 @@ func (rs *records) removeWaiting(ctx context.Context) bool {
 	return true
 }
 
+// settled reports whether the store answers, as far as is known, and has every logout of
+// this process.
+func (rs *records) settled() bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return !rs.down && rs.countWaiting() == 0
+}
+
+// writable finds out whether the store takes writes again, if it did not take one. It tries
+// all there are: a store that is full removes records, and adds none.
+func (rs *records) writable(ctx context.Context) bool {
+	rs.mu.Lock()
+	refused := rs.unwritable
+	rs.mu.Unlock()
+	if !refused {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if rs.store.Check(ctx) != nil {
+		return false
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.unwritable = false
+	rs.metrics.StoreWritable(true)
+	rs.logger.Info("the session store takes writes again")
+	return true
+}
+
 // run reaches the store for the first time, and then keeps track of whether it can be
 // reached and writes what waits, until ctx ends.
 func (rs *records) run(ctx context.Context) {
@@ -449,6 +527,7 @@ func (rs *records) run(ctx context.Context) {
 			return
 		}
 	}
+	rs.metrics.StoreWritable(true)
 	rs.reached.Store(true)
 	rs.logger.Info("the session store is usable")
 
@@ -457,7 +536,7 @@ func (rs *records) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if up && rs.removeWaiting(ctx) {
+		if up && rs.removeWaiting(ctx) && rs.writable(ctx) {
 			// Sooner if a request finds that it fails.
 			select {
 			case <-ctx.Done():
@@ -480,6 +559,13 @@ func (rs *records) probe(ctx context.Context) bool {
 	case <-rs.wake:
 	default:
 	}
+	done := rs.turn(ctx, askTimeout)
+	if done == nil {
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		return !rs.down // those who kept it waiting find out themselves
+	}
+	defer done()
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	// Nobody has this session: that it is not there is an answer.

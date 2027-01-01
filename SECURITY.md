@@ -56,8 +56,9 @@ we treat the following as security bugs:
   one that replaces an answer from Kubernetes.
 - **A session outliving its end** beyond the bounds in the
   [design](docs/design.md#session-lifecycle). With [Valkey](docs/session-store.md) that includes a
-  copied cookie that any pod accepts after a logout was answered with 204, and a 204 for a logout
-  that Valkey was not told of.
+  copied cookie that a pod accepts after a logout with that session was answered with 204, and a 204
+  for a session that Valkey was not told of. A pod that cannot reach Valkey may go on with what it
+  last saw open, for [10 minutes](docs/design.md#sessions-in-valkey) and no longer.
 - **Valkey trusted too far, or told too much.** A record that somebody made, changed, or copied to
   another name and that lets a cookie in; a connection to a server whose certificate or name does
   not fit; or a token, cookie, session ID, email address or subject in what krm-foyer stores there.

@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,6 +258,10 @@ func (m *Manager) fromCookie(r *http.Request) (Session, error) {
 		// Counted here alone, where a request asks who it is from: so once a request.
 		m.metrics.UnknownKeyCookie(metrics.CookieSession)
 	}
+	// A lower timeout than the one the cookie was sealed under applies to it too.
+	if end := s.Issued.Add(m.absolute); end.Before(s.Expires) {
+		s.Expires = end
+	}
 	if err != nil || !m.now().Before(s.Expires) {
 		return Session{}, ErrNoSession
 	}
@@ -298,11 +303,15 @@ func (m *Manager) CheckEnd(r *http.Request) error {
 }
 
 // End ends r's session: it clears the browser's cookie, ends the responses the session has
-// open in this process (Config.Ended hears of it), and removes its record. confirmed is
-// that it has ended everywhere, for every copy of the cookie. Without a store it never is
-// that: a copy stays a session until it expires. With one, it is false only when the store
-// could not be reached: this process then refuses the session, and Run and Finish go on
-// trying to remove the record.
+// open in this process (Config.Ended hears of it), and removes its record. If the store does
+// not take that, this process refuses the session all the same, and Run and Finish go on
+// trying.
+//
+// confirmed is that r's session has ended everywhere, for every copy of its cookie: its
+// record was removed, or it had expired. It is false for a cookie that does not open, as
+// another process may have the key. Without a cookie there is nothing to end, and it is true
+// unless the store is down, or a logout waits here: that may be the one of this browser.
+// Without a store it is never true: a copy stays a session until it expires.
 func (m *Manager) End(w http.ResponseWriter, r *http.Request) (confirmed bool) {
 	confirmed = m.endHeld(r)
 	http.SetCookie(w, cookie("", -1))
@@ -358,30 +367,44 @@ func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Conte
 	}
 }
 
-// maxTold is how many sessions of one request Ended hears of. A browser holds one cookie of
-// this name; a request with hundreds is made by hand, and must not become hundreds of notices
-// to every pod.
-const maxTold = 4
+// maxEnded is how many sessions of one request are ended in the store, and told to Ended. A
+// browser holds one cookie of this name; a request with hundreds is made by hand, and must not
+// become hundreds of writes, nor hundreds of notices to every pod.
+const maxEnded = 4
 
-// endHeld ends every session r's cookies hold, and their open responses, and tells Ended of
-// those that are live, up to maxTold. An expired one has nothing open, here or anywhere. It
-// reports whether the store has it, and is false without one.
+// endHeld ends the open responses of every session r's cookies hold, and the sessions
+// themselves, up to maxEnded. An expired one has nothing open, here or anywhere. Its answer is
+// End's.
 func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
+	cookies := r.CookiesNamed(CookieName)
+	all := true
 	var live []Session
-	for _, c := range r.CookiesNamed(CookieName) {
-		if s, err := m.unseal(c.Value); err == nil {
-			m.open.end(s.Handle())
-			if m.now().Before(s.Expires) {
-				live = append(live, s)
-			}
+	for _, c := range cookies {
+		s, err := m.unseal(c.Value)
+		if err != nil {
+			all = false
+			continue
 		}
-	}
-	if m.ended != nil {
-		for _, s := range live[:min(len(live), maxTold)] {
+		m.open.end(s.Handle())
+		if !m.now().Before(s.Expires) || slices.ContainsFunc(live, func(l Session) bool { return l.ID == s.ID }) {
+			continue
+		}
+		if len(live) == maxEnded {
+			all = false
+			continue
+		}
+		live = append(live, s)
+		if m.ended != nil {
 			m.ended(s.Handle())
 		}
 	}
-	return m.records != nil && m.records.end(r.Context(), live)
+	switch {
+	case m.records == nil:
+		return false
+	case len(cookies) == 0:
+		return m.records.settled()
+	}
+	return m.records.end(r.Context(), live) && all
 }
 
 // EndResponses ends the responses open in this process of the session handle names,
@@ -423,7 +446,7 @@ func (m *Manager) seal(s Session) (string, error) {
 
 // unseal returns the session a cookie value holds, if a configured key sealed it, in
 // this version, for this cookie; or else ErrUnknownKey or ErrNotSealed. It does not check
-// expiry.
+// expiry, and Expires is as it was sealed: another process can have a higher timeout.
 func (m *Manager) unseal(value string) (Session, error) {
 	if len(value) > MaxCookieValue {
 		return Session{}, ErrNotSealed
@@ -443,15 +466,10 @@ func (m *Manager) unseal(value string) (Session, error) {
 		len(p.ID) != idLength || len(p.CSRFToken) != idLength || p.IDToken == "" || p.Expires <= p.Issued {
 		return Session{}, ErrNotSealed
 	}
-	s := Session{
+	return Session{
 		Issuer: p.Issuer, Subject: p.Subject, Email: p.Email, IDToken: p.IDToken,
 		ID: p.ID, CSRFToken: p.CSRFToken, Issued: time.Unix(p.Issued, 0), Expires: time.Unix(p.Expires, 0),
-	}
-	// A lower timeout than the one the cookie was sealed under applies to it too.
-	if end := s.Issued.Add(m.absolute); end.Before(s.Expires) {
-		s.Expires = end
-	}
-	return s, nil
+	}, nil
 }
 
 func cookie(value string, maxAge int) *http.Cookie {

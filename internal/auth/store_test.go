@@ -114,6 +114,10 @@ func TestTheStoreCannotBeReached(t *testing.T) {
 	if resp.code != http.StatusAccepted || strings.TrimSpace(resp.body) != `{"confirmed":false}` || signedIn.cookie(session.CookieName) != "" {
 		t.Errorf("a logout: %d %s, cookie %q", resp.code, resp.body, signedIn.cookie(session.CookieName))
 	}
+	// Another tab, or a second click: there is no cookie any more, and nothing has changed.
+	if again := signedIn.logout(s.CSRFToken); again.code != http.StatusAccepted || strings.TrimSpace(again.body) != `{"confirmed":false}` {
+		t.Errorf("a second logout: %d %s", again.code, again.body)
+	}
 	signedIn.setSession(cookie)
 	if code, _ := signedIn.session(); code != http.StatusUnauthorized {
 		t.Errorf("after the logout, the cookie answers %d here", code)

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -412,7 +413,7 @@ func (v valkeyFlags) config(readFile func(string) ([]byte, error)) (*sessionstor
 		return nil, nil
 	}
 	host, port, err := net.SplitHostPort(v.address)
-	if err != nil || host == "" || port == "" {
+	if n, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || n == 0 {
 		return nil, fmt.Errorf("-valkey-address must be a host and a port, such as valkey.valkey.svc:6379, got %q", v.address)
 	}
 	// A Valkey without a password would let every pod that reaches it end sessions.

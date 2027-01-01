@@ -108,18 +108,28 @@ type Config struct {
 // Store is the sessions recorded in one Valkey. Its methods wait no longer than their
 // context does, and can be called at the same time.
 type Store struct {
-	client *redis.Client
-	prefix string
-	sealer Sealer
-	now    func() time.Time
+	// asking is for Ask alone: a crowd that signs in or out does not keep it waiting.
+	asking, client *redis.Client
+	prefix         string
+	sealer         Sealer
+	now            func() time.Time
 }
 
 // keyPrefix is what a key prefix may be. Braces would move the part of a name that
 // decides its slot.
 var keyPrefix = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
-// idleConnections is how many connections stay open while nothing is asked.
-const idleConnections = 8
+const (
+	// Questions is how many calls of Ask can be under way at once: each has a connection. One
+	// more waits for a connection, out of the time that its context gives it.
+	Questions = 32
+	// idleConnections is how many connections stay open while nothing is asked: for Ask, and
+	// for everything else.
+	idleConnections = 8
+	// maxRecord is how long a sealed record can be: several times what one is now, for what a
+	// later version adds. Nothing longer is read from the store, whoever wrote it there.
+	maxRecord = 1024
+)
 
 // New returns the Store for cfg. It does not connect yet: Check does.
 func New(cfg Config) (*Store, error) {
@@ -138,28 +148,31 @@ func New(cfg Config) (*Store, error) {
 	}
 	// The library writes its own lines to stderr. Whoever calls the Store reports its errors.
 	logging.Disable()
-	return &Store{
-		client: redis.NewClient(&redis.Options{
+	connect := func(connections int) *redis.Client {
+		return redis.NewClient(&redis.Options{
 			Addr: cfg.Address, Username: cfg.Username, Password: cfg.Password, TLSConfig: cfg.TLS,
 			// A context bounds every call, the wait for a connection included.
 			ContextTimeoutEnabled: true,
-			DialerRetries:         1,
-			// A restart of Valkey breaks every connection that was idle, and each is found
-			// out when it is used. So there are more attempts than idle connections.
-			PoolSize: 2 * idleConnections, MaxIdleConns: idleConnections, PipelinePoolSize: -1,
+			// A connection that is refused is an answer: with the library's five tries, whoever
+			// finds out that Valkey is gone waits 0.4 seconds for it.
+			DialerRetries: 1,
+			// A restart of Valkey breaks every connection that was idle. Over TLS, each is found
+			// out only when it is used. So there are more attempts than idle connections.
+			PoolSize: connections, MaxIdleConns: idleConnections, PipelinePoolSize: -1,
 			MaxRetries: idleConnections + 1, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: 50 * time.Millisecond,
 			ReadBufferSize: 4096, WriteBufferSize: 4096,
 			// Two things the library does on a new connection that krm-foyer has no use for,
 			// and that its user would need more commands for.
 			DisableIdentity:          true,
 			MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
-		}),
-		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
-	}, nil
+		})
+	}
+	return &Store{asking: connect(Questions), client: connect(2 * idleConnections),
+		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now}, nil
 }
 
 // Close closes the connections.
-func (s *Store) Close() error { return s.client.Close() }
+func (s *Store) Close() error { return errors.Join(s.asking.Close(), s.client.Close()) }
 
 // recordKey and indexKey are the only names krm-foyer uses. Another kind of record about a
 // person would stand beside them: <prefix>:{<person>}:<kind>.
@@ -190,23 +203,35 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	}
 	// Whole seconds, rounded up: a record never goes before its session.
 	expire := (left + time.Second - 1).Truncate(time.Second)
-	index := s.indexKey(id.Person)
-	return s.step(ctx, func(tx redis.Pipeliner) {
-		tx.Set(ctx, s.recordKey(id), s.seal(id, rec), expire)
+	index, sealed := s.indexKey(id.Person), s.seal(id, rec)
+	if len(sealed) > maxRecord {
+		return fmt.Errorf("the record is %d bytes, at most %d", len(sealed), maxRecord)
+	}
+	record := func(tx redis.Pipeliner) {
+		tx.Set(ctx, s.recordKey(id), sealed, expire)
 		tx.ZAdd(ctx, index, redis.Z{Score: float64(rec.Ends.Unix()), Member: id.Handle})
 		tx.ZRemRangeByScore(ctx, index, "-inf", "("+strconv.FormatInt(now.Unix(), 10))
 		// The first sets an expiry on an index without one, the second moves it only later.
 		tx.ExpireNX(ctx, index, expire)
 		tx.ExpireGT(ctx, index, expire)
-	})
+	}
+	err := s.step(ctx, record)
+	if wrongType(err) {
+		// Somebody else wrote something there. No session of this person is open while it is
+		// there, so a new index takes nothing away, and without one they could not sign in until
+		// it expires, if it does. Of two logins that find it at the same moment, one can end the
+		// other's session.
+		err = s.step(ctx, func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) })
+	}
+	return err
 }
 
 // Ask returns the record of a session that is open, and ErrEnded for one that is not. A
 // session is open only if both its record and its place in the index are there, so
 // whichever of them gets lost, the session ends.
 func (s *Store) Ask(ctx context.Context, id ID) (Record, error) {
-	pipe := s.client.Pipeline()
-	get := pipe.Get(ctx, s.recordKey(id))
+	pipe := s.asking.Pipeline()
+	get := s.read(ctx, pipe, id)
 	place := pipe.ZScore(ctx, s.indexKey(id.Person), id.Handle)
 	_, _ = pipe.Exec(ctx) // each answer has its own error
 	sealed, err := get.Bytes()
@@ -219,14 +244,23 @@ func (s *Store) Ask(ctx context.Context, id ID) (Record, error) {
 	return s.open(id, sealed)
 }
 
+// read asks for a record, and for no more than one can be. What is longer is cut off, and
+// then does not open. One that is not there is empty, and does not open either.
+func (s *Store) read(ctx context.Context, pipe redis.Pipeliner, id ID) *redis.StringCmd {
+	return pipe.GetRange(ctx, s.recordKey(id), 0, maxRecord-1)
+}
+
 // answer tells an answer that means "not there" from a question that failed. A value of
 // another type is not a record of ours, so it is not there either.
 func answer(err error) error {
-	if errors.Is(err, redis.Nil) || redis.HasErrorPrefix(err, "WRONGTYPE") {
+	if errors.Is(err, redis.Nil) || wrongType(err) {
 		return ErrEnded
 	}
 	return err
 }
+
+// wrongType is that there is something under this name that krm-foyer did not write.
+func wrongType(err error) bool { return redis.HasErrorPrefix(err, "WRONGTYPE") }
 
 // Used replaces the record of a session that is still open, to say when it was last used.
 // It never brings one back that has ended, and never makes one last longer.
@@ -237,10 +271,17 @@ func (s *Store) Used(ctx context.Context, id ID, rec Record) error {
 
 // End ends one session. Ending one that is not open is no error.
 func (s *Store) End(ctx context.Context, id ID) error {
-	return s.step(ctx, func(tx redis.Pipeliner) {
-		tx.Del(ctx, s.recordKey(id))
+	var record *redis.IntCmd
+	err := s.step(ctx, func(tx redis.Pipeliner) {
+		record = tx.Del(ctx, s.recordKey(id))
 		tx.ZRem(ctx, s.indexKey(id.Person), id.Handle)
 	})
+	if wrongType(err) {
+		// What is there is no index, so the session has no place in one. Its record is gone: a
+		// command that fails takes nothing back of the others in its step.
+		return record.Err()
+	}
+	return err
 }
 
 // step does everything fill asks for, or nothing. A connection that broke while it was idle
@@ -272,17 +313,22 @@ const batch = 500
 
 // EndAll ends every session of a person in one step, however many there are, and returns
 // their handles. A login that is recorded after that step is a new session, and stays. The
-// handles are missing if the step ran twice.
+// handles are missing if the step ran twice, or if what was there is no index.
 //
 // An error means that it is not known whether it happened: only the answer may be lost.
 // Ending them again is always right, and then succeeds.
 func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 	index := s.indexKey(p)
 	var members *redis.StringSliceCmd
-	if err := s.step(ctx, func(tx redis.Pipeliner) {
+	var removed *redis.IntCmd
+	err := s.step(ctx, func(tx redis.Pipeliner) {
 		members = tx.ZRange(ctx, index, 0, -1)
-		tx.Del(ctx, index)
-	}); err != nil {
+		removed = tx.Del(ctx, index)
+	})
+	if wrongType(err) {
+		err = removed.Err() // it was no index, and it is gone
+	}
+	if err != nil {
 		return nil, err
 	}
 	handles := members.Val()
@@ -325,7 +371,7 @@ func (s *Store) List(ctx context.Context, p Person, limit int) (open []Open, tot
 	pipe = s.client.Pipeline()
 	gets := make([]*redis.StringCmd, len(handles))
 	for i, h := range handles {
-		gets[i] = pipe.Get(ctx, s.recordKey(ID{Person: p, Handle: h}))
+		gets[i] = s.read(ctx, pipe, ID{Person: p, Handle: h})
 	}
 	_, _ = pipe.Exec(ctx) // each answer has its own error
 	total = int(count.Val())

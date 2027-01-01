@@ -352,7 +352,7 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		signOut(ctx, leaving)
 		during(func() {
 			before := restarts()
-			_, _ = fx.valkeyExec("admin", fx.valkeyPassword("admin"), "SHUTDOWN", "NOSAVE", "NOW") // which ends the command too
+			_, _, _ = fx.valkeyExec("admin", fx.valkeyPassword("admin"), "SHUTDOWN", "NOSAVE", "NOW") // which ends the command too
 			eventually(ctx, restarts).WithTimeout(time.Minute).ShouldNot(Equal(before))
 			fx.valkeyReady(ctx)
 		})
@@ -400,34 +400,31 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		opened := who.handles()
 		Expect(opened).NotTo(BeEmpty())
 		alicesHandle := opened[len(opened)-1] // the one that ends last
-		leaving := signInWith(ctx, doors[0].browser(), alice)
-		ended := who.newHandle(opened)
-		ends := fx.valkey("ZSCORE", who.index(), ended)
-		// The pod that ended the session refuses it whatever Valkey says. The other has only
-		// Valkey to go by.
-		stolen := copiesOf(leaving.b, doors)
-		signOut(ctx, leaving)
-		for _, c := range stolen {
-			refused(ctx, c)
-		}
 
 		bobs := signInWith(ctx, doors[0].browser(), bob)
 		whoBob := personOf(ctx, bobs.b)
 		bobHandles := whoBob.handles()
 		Expect(bobHandles).NotTo(BeEmpty())
 
-		record := who.record(ended)
-		DeferCleanup(func() { fx.valkey("DEL", record); fx.valkey("ZREM", who.index(), ended) })
-		for how, write := range map[string]func(){
-			"alice's record of a session that is open": func() { fx.valkey("COPY", who.record(alicesHandle), record, "REPLACE") },
-			"bob's record":                      func() { fx.valkey("COPY", whoBob.record(bobHandles[0]), record, "REPLACE") },
-			"a made-up one":                     func() { fx.valkey("SET", record, `{"iat":1,"exp":99999999999,"used":1}`) },
-			"an empty one":                      func() { fx.valkey("SET", record, "") },
-			"something that is no record":       func() { fx.valkey("DEL", record); fx.valkey("RPUSH", record, "x") },
-			"none, only its place in the index": func() { fx.valkey("DEL", record) },
+		for how, write := range map[string]func(record string){
+			"alice's record of a session that is open": func(r string) { fx.valkey("COPY", who.record(alicesHandle), r) },
+			"bob's record":                      func(r string) { fx.valkey("COPY", whoBob.record(bobHandles[0]), r) },
+			"a made-up one":                     func(r string) { fx.valkey("SET", r, `{"iat":1,"exp":99999999999,"used":1}`) },
+			"an empty one":                      func(r string) { fx.valkey("SET", r, "") },
+			"something that is no record":       func(r string) { fx.valkey("RPUSH", r, "x") },
+			"none, only its place in the index": func(string) {},
 		} {
 			By(how)
-			write()
+			// A session of its own for each: a pod that has once heard that a session ended asks
+			// no more. So nobody asks the second pod about it before the attack.
+			before := who.handles()
+			leaving := signInWith(ctx, doors[0].browser(), alice)
+			ended := who.newHandle(before)
+			ends := fx.valkey("ZSCORE", who.index(), ended)
+			stolen := copiesOf(leaving.b, doors)
+			signOut(ctx, leaving)
+			DeferCleanup(func() { fx.valkey("DEL", who.record(ended)); fx.valkey("ZREM", who.index(), ended) })
+			write(who.record(ended))
 			fx.valkey("ZADD", who.index(), ends, ended)
 			for _, c := range stolen {
 				refused(ctx, c)
@@ -440,27 +437,80 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		}
 	}, SpecTimeout(4*time.Minute))
 
-	It("Known limit: somebody who can write to Valkey, kept a session's record, and has its cookie, brings it back at a pod that did not end it", func(ctx SpecContext) {
+	It("Known limit: somebody who can write to Valkey, kept a session's record, and has its cookie, brings it back at a pod that has not heard that it ended", func(ctx SpecContext) {
 		doors := each(ctx)
 		who := personOf(ctx, signInWith(ctx, doors[0].browser(), alice).b)
 		before := who.handles()
 		leaving := signInWith(ctx, doors[0].browser(), alice)
 		handle := who.newHandle(before)
-		ends := fx.valkey("ZSCORE", who.index(), handle)
 		kept := "kept-" + randomID()
 		DeferCleanup(func() { fx.valkey("DEL", kept, who.record(handle)); fx.valkey("ZREM", who.index(), handle) })
 		fx.valkey("COPY", who.record(handle), kept)
 		copies := copiesOf(leaving.b, doors)
 		signOut(ctx, leaving)
+
+		fx.valkey("COPY", kept, who.record(handle))
+		fx.valkey("ZADD", who.index(), "99999999999", handle) // any number will do
+		refused(ctx, copies[0])
+		works(ctx, copies[1])
+		By("once it has heard so, it no longer listens")
+		fx.valkey("DEL", who.record(handle))
+		refused(ctx, copies[1])
+		fx.valkey("COPY", kept, who.record(handle))
+		refused(ctx, copies[1])
+	})
+
+	It("Valkey that takes no writes: who is signed in goes on, at a pod that never saw them too; nobody signs in, a sign-out waits, and all of it recovers by itself", func(ctx SpecContext) {
+		doors := each(ctx)
+		leaving := signInWith(ctx, doors[0].browser(), bob)
+		copies := copiesOf(leaving.b, doors)
+		pending := doors[0].browser()
+		authorize := pending.startLogin(ctx, "/")
+		unseen := []user{signInWith(ctx, doors[1].browser(), alice), signInWith(ctx, doors[1].browser(), alice)}
+
+		// What a primary does that has lost its replicas (docs/session-store.md).
+		DeferCleanup(func() { fx.valkey("CONFIG", "SET", "min-replicas-to-write", "0") })
+		fx.valkey("CONFIG", "SET", "min-replicas-to-write", "1")
+		callback := pending.atDex(ctx, authorize, alice)
+		assertLoginRefused(pending.get(ctx, callback), http.StatusServiceUnavailable, "session-store-unavailable")
+		works(ctx, unseen[0].b.by(doors[0].transport))
+		for range 2 { // the second from another tab: the browser has no cookie any more
+			out := leaving.b.do(ctx, http.MethodPost, "/auth/logout", nil, leaving.proof())
+			Expect(out.Code).To(Equal(http.StatusAccepted), "%s", out.Body)
+		}
+		refused(ctx, copies[0])
+		works(ctx, copies[1]) // the limit that the answer speaks of
+		// The pod tries again every second, and that takes nothing from anybody.
+		time.Sleep(3 * time.Second)
+		works(ctx, unseen[1].b.by(doors[0].transport))
+		Expect(fx.metricOn(doors[0].pod, storeReachable)).To(Equal(1.0))
+		Expect(fx.metricOn(doors[0].pod, storeWritable)).To(BeZero())
+		Expect(fx.metricOn(doors[0].pod, logoutsWaiting)).To(Equal(1.0))
+		Expect(fx.metricOn(doors[1].pod, storeWritable)).To(Equal(1.0))
+
+		fx.valkey("CONFIG", "SET", "min-replicas-to-write", "0")
+		eventually(ctx, func() float64 { return fx.metricOn(doors[0].pod, logoutsWaiting) }).Should(BeZero())
+		eventually(ctx, func() float64 { return fx.metricOn(doors[0].pod, storeWritable) }).Should(Equal(1.0))
+		refused(ctx, copies[1])
+		works(ctx, signInWith(ctx, doors[0].browser(), alice).b)
+	}, SpecTimeout(2*time.Minute))
+
+	It("Attack: an index that somebody made something else keeps nobody from signing out or in", func(ctx SpecContext) {
+		doors := each(ctx)
+		leaving := signInWith(ctx, doors[0].browser(), alice)
+		copies := copiesOf(leaving.b, doors)
+		index := personOf(ctx, leaving.b).index()
+		DeferCleanup(func() { fx.valkey("DEL", index) })
+		fx.valkey("SET", index, "x")
+		signOut(ctx, leaving)
 		for _, c := range copies {
 			refused(ctx, c)
 		}
-
-		fx.valkey("COPY", kept, who.record(handle))
-		refused(ctx, copies[1]) // the record alone is not enough
-		fx.valkey("ZADD", who.index(), ends, handle)
-		refused(ctx, copies[0])
-		works(ctx, copies[1])
+		signInAgain(ctx, leaving)
+		for _, d := range doors {
+			works(ctx, leaving.b.by(d.transport))
+			Expect(fx.metricOn(d.pod, storeWritable)).To(Equal(1.0))
+		}
 	})
 
 	It("Attack: nothing but krm-foyer's pods reaches Valkey", func(ctx SpecContext) {
@@ -492,11 +542,12 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		}
 		own := valkeyPrefix + ":trial-" + randomID()
 		Expect(as("SET", own, "x", "EX", "60")).To(Equal("OK"))
-		Expect(as("GET", own)).To(Equal("x"))
+		Expect(as("GETRANGE", own, "0", "9")).To(Equal("x"))
 		other := "other-" + randomID()
 		fx.valkey("SET", other, "kept", "EX", "60")
 		for _, command := range [][]string{
-			{"GET", other}, {"SET", other, "x"}, {"DEL", other}, {"EXPIRE", other, "1"}, {"GET", valkeyPrefix},
+			{"GETRANGE", other, "0", "9"}, {"SET", other, "x"}, {"DEL", other}, {"EXPIRE", other, "1"},
+			{"GETRANGE", valkeyPrefix, "0", "9"}, {"GET", own}, {"GET", other},
 			{"ZADD", other, "1", "x"}, {"ZRANGE", "other", "0", "-1"}, {"DEL", own, other},
 			{"KEYS", "*"}, {"SCAN", "0"}, {"RANDOMKEY"}, {"DBSIZE"}, {"TYPE", own}, {"DUMP", own},
 			{"COPY", own, valkeyPrefix + ":x"}, {"RENAME", own, valkeyPrefix + ":x"}, {"PERSIST", own},
@@ -511,9 +562,16 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		Expect(fx.valkey("ACL", "DRYRUN", "krm-foyer", "DEBUG", "SLEEP", "0")).To(ContainSubstring("no permissions to run the 'debug"))
 		Expect(fx.valkey("GET", other)).To(Equal("kept"))
 
-		By("who does not say who they are, with or without the probes' password")
-		Expect(fx.valkeyAs("default", "", "GET", own)).To(HavePrefix("NOAUTH"))
-		Expect(fx.valkeyAs("default", fx.valkeyPassword("default"), "GET", own)).To(HavePrefix("NOPERM"))
+		By("who has no password, or a wrong one, gets nothing")
+		for _, user := range []string{"default", "krm-foyer", "admin", "nobody"} {
+			for _, wrong := range []string{"", "wrong-" + randomID()} {
+				answer, login, _ := fx.valkeyExec(user, wrong, "GETRANGE", own, "0", "9")
+				Expect(login).To(ContainSubstring("WRONGPASS"), "%s", user)
+				Expect(answer).To(HavePrefix("NOAUTH"), "%s", user)
+			}
+		}
+		By("and who has the password of Valkey's own probes")
+		Expect(fx.valkeyAs("default", fx.valkeyPassword("default"), "GETRANGE", own, "0", "9")).To(HavePrefix("NOPERM"))
 	})
 
 	It("Attack: krm-foyer refuses a Valkey that it cannot be sure of, or that refuses it, and falls back to nothing", func(ctx SpecContext) {

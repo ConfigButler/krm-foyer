@@ -3,7 +3,7 @@
 Without a store, a logout clears the browser's cookie, and a copy of that cookie works until the
 session ends: up to 8 hours by default. With [Valkey](https://valkey.io), krm-foyer records which
 sessions are open. A logout removes the record, and from that moment **no pod accepts the cookie, or any
-copy of it**.
+copy of it**. Only a pod that cannot reach Valkey does not hear of it, and that lasts 10 minutes at most.
 
 This page is for whoever runs it. [The design](design.md#sessions-in-valkey) is the contract: what is
 stored, when krm-foyer asks, and what each answer means. krm-foyer uses standard commands only, and is
@@ -83,7 +83,12 @@ Secret, restart krm-foyer, and then remove the first.
 - **If the data is lost,** everyone signs in again. A backup that is older than a logout brings that session
   back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
 
-[Alert](bounds.md#reading-them) on `krm_foyer_session_store_reachable` and `krm_foyer_logouts_waiting`.
+**When it answers and takes no writes,** everybody who is signed in goes on, nobody can sign in, and logouts
+wait as above. krm-foyer's log has Valkey's reason: `MISCONF` or `OOM` for a disk or a memory that is full,
+`NOREPLICAS` for a primary that has lost its replicas, `READONLY` for an address that leads to a replica.
+
+[Alert](bounds.md#reading-them) on `krm_foyer_session_store_reachable`, `krm_foyer_session_store_writable`
+and `krm_foyer_logouts_waiting`.
 
 ## Running it for production
 
@@ -109,7 +114,8 @@ haproxy: {enabled: true}
   krm-foyer's pods alone; otherwise every pod can reach Valkey through it.
 - **Replication does not wait.** A primary answers before its replicas have the write. So a logout in the
   last moment before a failover can be lost, and then a copy of that cookie works again.
-  `minReplicasToWrite: 1` stops a primary that has lost all its replicas; it does not close that gap.
+  `minReplicasToWrite: 1` stops a primary that has lost all its replicas from taking logins and logouts;
+  it does not close that gap.
 
 **krm-foyer has not been tested with any of this.** Its tests run with one Valkey pod: stopped, restarted,
 replaced and emptied. How long a failover is noticed, and what it loses, is for you to try before you rely

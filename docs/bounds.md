@@ -615,9 +615,10 @@ Names as scraped:
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
-| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, or `failed` when there was no answer |
+| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` when it was not asked, because 32 others were under way for too long |
 | `krm_foyer_session_store_question_duration_seconds` | histogram | | How long such a question took. Every request with a session waits for one |
 | `krm_foyer_session_store_reachable` | gauge | | 1 when Valkey answered last, 0 when it did not. Absent without Valkey |
+| `krm_foyer_session_store_writable` | gauge | | 1 when Valkey takes writes, 0 from a write that it did not take until it takes them again. Absent without Valkey |
 | `krm_foyer_logouts_waiting` | gauge | | Logouts that Valkey could not be told of yet: until then, other pods accept a copy of those cookies. Absent without Valkey |
 | `krm_foyer_logouts_lost_total` | counter | | Logouts that still waited when krm-foyer stopped. It rises in a pod's last moment, so a scrape can miss it; the log has the number too |
 | `krm_foyer_logout_notices_total` | counter | `result` | Attempts to [tell another pod](design.md#telling-the-other-pods) that a session's responses end: `delivered` or `failed`, one for each pod and attempt. A DNS lookup that fails is one failure, as is a notice left out because there are too many |
@@ -719,7 +720,8 @@ Rules of thumb for tuning:
   open-response counts rather than expecting one cut per logout. Checks that time out
   are another cause.
 - **With Valkey, alert on `krm_foyer_session_store_reachable == 0`** for a minute: nobody can sign
-  in, and after 10 minutes everybody is refused. Alert on `krm_foyer_logouts_waiting > 0` too, and do
+  in, and after 10 minutes everybody is refused. Alert on `krm_foyer_session_store_writable == 0`: nobody
+  can sign in, though everybody else goes on. Alert on `krm_foyer_logouts_waiting > 0` too, and do
   not replace the pods while it is: what waits in a pod that stops is lost. None of them names a
   session or a person.
 - **With several pods, `krm_foyer_logout_notices_total{result="failed"}` should rise only in a

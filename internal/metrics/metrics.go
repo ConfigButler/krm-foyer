@@ -40,6 +40,7 @@ type Metrics struct {
 	storeAsked    *prometheus.CounterVec
 	storeSeconds  prometheus.Histogram
 	storeUp       *prometheus.GaugeVec
+	storeWrites   *prometheus.GaugeVec
 	logoutsWait   *prometheus.GaugeVec
 	logoutsLost   *prometheus.CounterVec
 }
@@ -123,6 +124,7 @@ const (
 	StoreOpen   = "open"
 	StoreEnded  = "ended"
 	StoreFailed = "failed"
+	StoreBusy   = "busy"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -211,7 +213,7 @@ func New() *Metrics {
 		storeAsked: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_session_store_questions_total",
 			Help: "Times krm-foyer asked the session store whether a session is still open, by result: open, ended, " +
-				"or failed when there was no answer.",
+				"failed when there was no answer, or busy when it was not asked because too many others were being.",
 		}, []string{"result"}),
 		storeSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "krm_foyer_session_store_question_duration_seconds",
@@ -222,6 +224,11 @@ func New() *Metrics {
 		storeUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "krm_foyer_session_store_reachable",
 			Help: "1 when the session store answered last, 0 when it did not. Absent without a session store.",
+		}, nil),
+		storeWrites: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_session_store_writable",
+			Help: "1 when the session store takes writes, 0 since it did not take one: then nobody can sign in, and logouts wait. " +
+				"Absent without a session store.",
 		}, nil),
 		logoutsWait: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "krm_foyer_logouts_waiting",
@@ -257,6 +264,7 @@ func New() *Metrics {
 		m.storeAsked,
 		m.storeSeconds,
 		m.storeUp,
+		m.storeWrites,
 		m.logoutsWait,
 		m.logoutsLost,
 	)
@@ -289,7 +297,7 @@ func New() *Metrics {
 	for _, cookie := range []string{CookieSession, CookieLogin} {
 		m.unknownKeys.WithLabelValues(cookie)
 	}
-	for _, result := range []string{StoreOpen, StoreEnded, StoreFailed} {
+	for _, result := range []string{StoreOpen, StoreEnded, StoreFailed, StoreBusy} {
 		m.storeAsked.WithLabelValues(result)
 	}
 	return m
@@ -458,12 +466,15 @@ func (m *Metrics) UnknownKeyCookie(cookie string) {
 }
 
 // StoreQuestion counts one question to the session store, by result, and how long it took.
+// One that was never asked (StoreBusy) took no time.
 func (m *Metrics) StoreQuestion(result string, seconds float64) {
 	if m == nil {
 		return
 	}
 	m.storeAsked.WithLabelValues(result).Inc()
-	m.storeSeconds.Observe(seconds)
+	if result != StoreBusy {
+		m.storeSeconds.Observe(seconds)
+	}
 }
 
 // StoreReachable records whether the session store answered last.
@@ -471,11 +482,22 @@ func (m *Metrics) StoreReachable(yes bool) {
 	if m == nil {
 		return
 	}
-	up := 0.0
-	if yes {
-		up = 1
+	m.storeUp.WithLabelValues().Set(oneIf(yes))
+}
+
+// StoreWritable records whether the session store takes writes.
+func (m *Metrics) StoreWritable(yes bool) {
+	if m == nil {
+		return
 	}
-	m.storeUp.WithLabelValues().Set(up)
+	m.storeWrites.WithLabelValues().Set(oneIf(yes))
+}
+
+func oneIf(yes bool) float64 {
+	if yes {
+		return 1
+	}
+	return 0
 }
 
 // LogoutsWaiting records how many logouts the session store does not have yet.

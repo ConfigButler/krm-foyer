@@ -142,7 +142,7 @@ auth:
     default: # the chart's own probes, and nobody else
       permissions: "resetchannels -@all +ping"
     krm-foyer:
-      permissions: "~krm-foyer:* resetchannels -@all +hello +multi +exec +get +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
+      permissions: "~krm-foyer:* resetchannels -@all +hello +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
 ```
 
 `~krm-foyer:*` is `valkey.keyPrefix`. Two krm-foyers that share a Valkey each need a prefix and a user of

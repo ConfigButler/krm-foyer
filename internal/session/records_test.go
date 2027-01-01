@@ -340,7 +340,7 @@ func TestARequestAsksItsOwnQuestion(t *testing.T) {
 		f := newRecorded(t)
 		one, two := f.pod(), f.pod()
 		cookie := one.start(t, one.user())
-		asked := f.asked("GET")
+		asked := f.asked("GETRANGE")
 		ask := func() (answer chan error, release func()) {
 			answer = make(chan error, 1)
 			two.way.hold()
@@ -375,7 +375,7 @@ func TestARequestAsksItsOwnQuestion(t *testing.T) {
 		// The earlier answer is no news, in whatever order the two came in. So the session does
 		// not go on here when the store goes down.
 		two.way.breakIt()
-		wantSession(t, "once the store is down", two, cookie, ErrUnavailable)
+		wantSession(t, "once the store is down", two, cookie, ErrNoSession)
 	}
 }
 
@@ -401,7 +401,7 @@ func TestOpenResponsesShareAQuestion(t *testing.T) {
 	f := newRecorded(t)
 	p := f.pod()
 	s, bobs := p.mustLookup(t, p.start(t, p.user())), p.mustLookup(t, p.start(t, p.bob()))
-	asked := f.asked("GET")
+	asked := f.asked("GETRANGE")
 	ask := func(s Session, n int) chan bool {
 		answers := make(chan bool, n)
 		for range n {
@@ -585,8 +585,7 @@ func TestEndedElsewhereAndThenDown(t *testing.T) {
 	one.end(cookie)
 	wantSession(t, "after the logout", two, cookie, ErrNoSession)
 	two.way.breakIt()
-	wantSession(t, "once the store is down", two, cookie, ErrUnavailable)
-	// The process that handled the logout never forgets it.
+	wantSession(t, "once the store is down", two, cookie, ErrNoSession)
 	one.way.breakIt()
 	wantSession(t, "where the logout was", one, cookie, ErrNoSession)
 }
@@ -660,9 +659,11 @@ func TestTheStoreLosesItsData(t *testing.T) {
 	wantSession(t, "an open session", p, open, ErrNoSession)
 	wantSession(t, "an ended session", p, ended, ErrNoSession)
 	fresh := p.start(t, p.user(), open)
-	wantSession(t, "after signing in again", p, fresh, nil)
-	wantSession(t, "an open session", p, open, ErrNoSession)
-	wantSession(t, "an ended session", p, ended, ErrNoSession)
+	for _, p := range []pod{p, f.pod()} { // one that remembers, and one that has to ask
+		wantSession(t, "after signing in again", p, fresh, nil)
+		wantSession(t, "an open session", p, open, ErrNoSession)
+		wantSession(t, "an ended session", p, ended, ErrNoSession)
+	}
 }
 
 // A cookie from before there was a store has no record, so it is no session.

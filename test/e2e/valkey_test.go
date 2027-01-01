@@ -27,6 +27,7 @@ const (
 	valkeyAddress   = "valkey.valkey.svc:6379"
 	valkeyPrefix    = "krm-foyer"
 	storeReachable  = "krm_foyer_session_store_reachable"
+	storeWritable   = "krm_foyer_session_store_writable"
 	logoutsWaiting  = "krm_foyer_logouts_waiting"
 )
 
@@ -40,15 +41,20 @@ func (f *fixture) valkeyPassword(user string) string {
 	return string(raw)
 }
 
-// valkeyAs runs one command as user, and returns what Valkey answers, errors included.
+// valkeyAs runs one command as user, whose password is right, and returns what Valkey
+// answers, errors included.
 func (f *fixture) valkeyAs(user, password string, command ...string) string {
 	GinkgoHelper()
-	out, err := f.valkeyExec(user, password, command...)
-	Expect(err).NotTo(HaveOccurred(), "%s: %s", command, out)
+	out, login, err := f.valkeyExec(user, password, command...)
+	Expect(err).NotTo(HaveOccurred(), "%s: %s %s", command, out, login)
+	Expect(login).To(BeEmpty(), "%s", command)
 	return out
 }
 
-func (f *fixture) valkeyExec(user, password string, command ...string) (string, error) {
+// valkeyExec is valkeyAs for a command that may fail. login is what valkey-cli says of a
+// password that is refused; it then sends the command all the same. They are two streams, and
+// come in any order.
+func (f *fixture) valkeyExec(user, password string, command ...string) (answer, login string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	// The password on stdin, as the API server writes a command's arguments in its audit log.
@@ -56,8 +62,10 @@ func (f *fixture) valkeyExec(user, password string, command ...string) (string, 
 		"-n", valkeyNamespace, "exec", "-i", "deployment/valkey", "-c", "valkey", "--", "sh", "-c",
 		`read -r VALKEYCLI_AUTH; export VALKEYCLI_AUTH; exec valkey-cli --tls --cacert /tls/ca.crt --user "$0" "$@"`, user}, command...)...)
 	cmd.Stdin = strings.NewReader(password + "\n")
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	var out, says strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &says
+	err = cmd.Run()
+	return strings.TrimSpace(out.String()), strings.TrimSpace(says.String()), err
 }
 
 // valkey runs one command as Valkey's administrator, who can do all that somebody who took

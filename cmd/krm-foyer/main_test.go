@@ -322,6 +322,7 @@ func TestParseConfigRefuses(t *testing.T) {
 		"Valkey's password missing":   {valkeyArgs, secret, "reading the Valkey password"},
 		"Valkey's password empty":     {valkeyArgs, map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "\n"}, "password file is empty"},
 		"Valkey without a port":       {append(loginArgs, "-valkey-address", "valkey.test", "-valkey-password-file", "/password"), secret, "a host and a port"},
+		"Valkey at no such port":      {append(loginArgs, "-valkey-address", "valkey.test:99999", "-valkey-password-file", "/password"), secret, "a host and a port"},
 		"Valkey without a host":       {append(loginArgs, "-valkey-address", ":6379", "-valkey-password-file", "/password"), secret, "a host and a port"},
 		"a password without Valkey":   {append(loginArgs, "-valkey-password-file", "/password"), secret, "need -valkey-address"},
 		"a user without Valkey":       {append(loginArgs, "-valkey-username", "foyer"), secret, "need -valkey-address"},
