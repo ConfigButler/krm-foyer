@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -297,6 +298,51 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 		)
 		expectStatus(tab, "signed-out", "signed out")
 		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")))
+	})
+
+	// A page is for one person (docs/frontend.md). Bob may do all that alice may, so only krm-foyer's
+	// helper and the page itself keep apart what they see and do.
+	It("does nothing as bob, and shows nothing of his, when he signs in under alice's open page", func() {
+		ns := fx.namespace()
+		for _, who := range []string{aliceK8sName, bobK8sName} {
+			fx.grant(ns, who, "notes.hello.krm-foyer.example", "get", "list", "watch", "create", "patch")
+		}
+		tabs := make([]context.Context, 2)
+		for i := range tabs {
+			var closeTab context.CancelFunc
+			tabs[i], closeTab = chromedp.NewContext(tab)
+			DeferCleanup(closeTab)
+			Expect(chromedp.Do(tabs[i])).To(Succeed()) // opens the tab: see startBrowser
+		}
+		environments, bobs := tabs[0], tabs[1]
+		run(tab, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to="+url.QueryEscape("/?namespace="+ns)))
+		signInAtDex(tab, alice)
+		run(tab, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		expectLive(tab, "live")
+		run(tab, chromedp.SetValue(chromedp.ID("new-name"), "alices"), chromedp.SetValue(chromedp.ID("new-text"), "hers"), chromedp.Click(chromedp.ID("create")))
+		expectEditor(tab, "alices", "hers")
+		run(environments, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("signed-in")))
+		expectLive(environments, "live")
+
+		run(bobs, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to="+url.QueryEscape("/?namespace="+ns)))
+		signInAtDex(bobs, bob)
+		run(bobs, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		Expect(read(bobs, chromedp.Text(chromedp.ID("who")))).To(Equal(bob))
+
+		const says = "Somebody else has signed in in this browser since. Reload the page."
+		for _, page := range []context.Context{tab, environments} {
+			expectStatus(page, "refused", says)
+			expectLive(page, "terminal")
+		}
+		run(bobs, chromedp.SetValue(chromedp.ID("new-name"), "bobs"), chromedp.SetValue(chromedp.ID("new-text"), "his"), chromedp.Click(chromedp.ID("create")))
+		expectEditor(bobs, "bobs", "his")
+		shown := chromedp.Evaluate[[]string](`[...document.querySelectorAll('#notes li')].map((li) => li.dataset.name)`)
+		Expect(read(tab, shown)).To(Equal([]string{"alices"}), "alice's page shows what bob made")
+
+		run(tab, typeInto(`li[data-name="alices"] textarea`, "hers, changed"), chromedp.Click(chromedp.CSS(`li[data-name="alices"] .save`)))
+		expectStatus(tab, "refused", "Saving alices failed with 403. "+says)
+		Expect(fx.kubectl("-n", ns, "get", "notes.hello.krm-foyer.example", "alices", "-o", "jsonpath={.spec.text}")).To(Equal("hers"))
+		Expect(read(tab, chromedp.Value(chromedp.CSS(`li[data-name="alices"] textarea`)))).To(Equal("hers, changed"), "what alice typed is gone")
 	})
 })
 
