@@ -187,8 +187,9 @@ func (w *way) answers(client, up net.Conn) {
 		}
 		w.mu.Lock()
 		held := w.held
-		// The first is the greeting of a new connection, and not an answer.
-		if held != nil && !first {
+		// The first is the greeting of a new connection, and not an answer. The one to WATCH only
+		// says that the login may be sent now.
+		if held != nil && !first && string(buf[:n]) != "+OK\r\n" {
 			w.holding++
 			w.mu.Unlock()
 			<-held
