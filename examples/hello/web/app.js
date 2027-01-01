@@ -114,7 +114,14 @@ function showConnection(state) {
 // sign in between the two.
 async function asMe(url, init) {
   const res = await fetch(url, init);
-  if (isSomebodyElse(await session())) {
+  let forThem = false;
+  try {
+    forThem = isSomebodyElse(await session());
+  } catch (err) {
+    await res.body?.cancel(); // left open, it would count as one more live view
+    throw err; // it is not known who it is for: the client waits, and tries again
+  }
+  if (forThem) {
     await res.body?.cancel();
     return new Response(null, { status: 401 });
   }
@@ -137,6 +144,9 @@ function connect() {
       },
       {
         fetch: asMe,
+        // It asks two things, and both must be answered. So it does not give up after the usual 8 tries:
+        // an outage that a live view would have outlasted must not end it for good.
+        maxRetries: 1000,
         onError: (code, message, terminal) => {
           if (!terminal) {
             return; // the connection recovers on its own
