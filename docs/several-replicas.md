@@ -2,25 +2,24 @@
 
 How krm-foyer runs as more than one pod, so that losing one, or upgrading, is not an outage.
 
-**Status (2027-01-01): designed, not built.** The chart still installs one replica. This page is the
-plan; what it describes moves to [the design](design.md) as each part is built.
+**Status (2027-01-01): the first of [four steps](#the-order-of-work) is built,** logins that any pod can
+finish. The chart still installs one replica. This page is the plan; what it describes moves to
+[the design](design.md) as each part is built.
 
 ## In short
 
 krm-foyer needs no database for this. A session is [in its cookie](design.md#sessions), so any pod with
-the same keys can already serve it. Two things are still tied to one pod:
-
-1. **A login in progress** can only be finished by the pod that started it.
-2. **A logout** only ends the streams that are open on the pod that handles it.
-
-The first needs a key that the pods share, and they already share one. For the second, the pods tell
-each other. The rest is the chart, a rollout that drops nobody, and measurements.
+the same keys can already serve it, and finish a login that another pod started. One thing is still tied
+to one pod: **a logout** only ends the streams that are open on the pod that handles it. For that, the
+pods tell each other. The rest is the chart, a rollout that drops nobody, and measurements.
 
 ## What works on any pod already
 
 | What | Why |
 | --- | --- |
 | Requests of a signed-in user, with CSRF proof | The session, its CSRF token and its end are in the cookie, and every pod has the keys |
+| A login in progress | It is in a cookie too, sealed with [a key every pod derives](design.md#login) from the session keys |
+| Rotating the session keys | In [three steps](design.md#rotating-the-session-keys), every pod opens every cookie throughout |
 | A stream that reconnects | krm-stream has no resume: each connection starts with a fresh snapshot |
 | A native watch that reconnects | It resumes from a `resourceVersion`, which is the API server's |
 | Lost access | Each pod [asks the API server again](bounds.md#the-recheck) about the answers it has open |
@@ -33,9 +32,7 @@ With two pods and requests spread evenly:
 
 | What | What happens | After this plan |
 | --- | --- | --- |
-| Login | The callback fails about half the time, with `login-not-in-progress`. Its key is random and made by each process | Any pod can finish it |
 | Logout, or a new login in the same browser | A stream another tab has on the other pod goes on for up to `-max-response-duration`, 30 minutes | It ends within the [session check](bounds.md#the-session-check), as today |
-| Rotating the session keys | New cookies do not open on a pod that still has the old list, so users see 401s during the rollout | No session is lost |
 | Limits per session | A session gets up to twice as much | The same, on purpose |
 | Upgrades | The chart stops the old pod before it starts the new one | The new one is ready first |
 
@@ -43,17 +40,7 @@ With two pods and requests spread evenly:
 
 ### Logins: a key derived from the session keys
 
-The login cookie stays as it is, but it is sealed with a key derived (HKDF) from the
-[session keys](design.md#sessions), under a label of its own. Like the session cookie, it names the key
-that sealed it, so logins survive a rotation too.
-
-- **No new secret to manage.** Whoever has the session keys can already make sessions, so this gives
-  them nothing more.
-- **The two cookies cannot be swapped.** Each has its own derived key, and its name is sealed in.
-- **A copied login cookie** works on every pod for its ten minutes, instead of on one. Using it also
-  takes the issuer's code for that login, which the issuer accepts once.
-
-A login then also survives a restart, which it does not today.
+Built: see [the login cookie's key](design.md#login) in the design.
 
 ### Logout: the pods tell each other
 
@@ -87,14 +74,9 @@ below the limit.
 
 ### Rotating keys takes three steps
 
-Each step is a rollout, and every pod can open every cookie throughout:
-
-1. Add the new key **after** the old one. Every pod learns to open it; none uses it yet.
-2. Move it to the front. New cookies use it.
-3. Remove the old key, once the sessions it sealed have ended (`-session-absolute-timeout`).
-
-That needs no code. A cookie whose key a pod does not have gets a counter of its own in the metrics, so
-pods with different keys are noticed.
+Built: see [rotating the session keys](design.md#rotating-the-session-keys). The old key goes once what
+it sealed has ended: after the longer of `-session-absolute-timeout` and the ten minutes a login may take.
+Pods with different keys are noticed by [a counter](bounds.md#what-is-measured).
 
 The same goes for upgrades, where two versions run side by side: **a release must open the cookies of
 the release before it.** A change of format takes two releases, or says that it signs everyone out.
@@ -148,10 +130,7 @@ no settings.
 
 Each test is seen to fail first. Those marked *attack* try to get past a boundary.
 
-**Logins**
-- Started on one pod and finished on another, in a unit test and end to end.
-- *Attack:* a session cookie's value under a login cookie's name, and the other way round; a login
-  sealed with a key this deployment does not have; an expired login; a used callback sent to another pod.
+**Logins:** built, and [tested](testing.md#unit-tests) that way.
 
 **Logout**
 - Streams and native watches of one session are open on both pods. A logout on either ends them all
@@ -176,8 +155,8 @@ claim is tested on them. Specs that need a certain pod reach it through a Servic
 
 Each step is a pull request, and useful without the next:
 
-1. **Logins finish on any pod.** The derived key, the counter for unknown keys, and the three-step
-   rotation in the documents. With one replica, logins already stop breaking on a restart.
+1. **Logins finish on any pod.** Built: the derived key, the counter for unknown keys, and the three-step
+   rotation. With one replica, a login in progress survives a restart.
 2. **Logout reaches every pod.** The notice, its listener, and the tests against forged ones.
 3. **The chart runs several replicas.** `replicaCount`, the rolling update, the disruption budget and the
    headless Service, with the e2e suite on two. Its metrics helper has to add up the pods first.

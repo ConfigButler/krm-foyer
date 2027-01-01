@@ -572,7 +572,7 @@ What is left out on purpose:
   route, and under `/k8s` the path names namespaces and objects: unbounded label values,
   and a record of what each user looks at, kept outside the audit log. krm-foyer's
   metrics use fixed label sets: bound, cause, interruption reason, identity
-  class, access-check source and result. They never label a series with a user or scope. Details of a single request belong in its log line.
+  class, access-check source and result, and which cookie. They never label a series with a user or scope. Details of a single request belong in its log line.
 - **No tracing yet.** Tracing is where OpenTelemetry is the right choice, and it would
   come with its tracing SDK only, not its metrics. But the API server accepts a W3C
   `traceparent`, and forwarding the browser's would let a page write into the cluster's
@@ -601,6 +601,7 @@ Names as scraped:
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
+| `krm_foyer_unknown_key_cookies_total` | counter | `cookie` | Cookies that name a key this krm-foyer does not have: a `session`, or a `login` in progress |
 | `krm_foyer_tls_certificate_expiry_timestamp_seconds` | gauge | | When the certificate being served expires, in seconds since 1970; absent when krm-foyer serves plain HTTP. See [a renewed certificate](ingress.md#a-renewed-certificate) |
 
 The `bound` label, and when usage is measured:
@@ -626,6 +627,13 @@ The `cause` label of `krm_foyer_responses_cut_short_total` is `response_duration
 first two are also counted in `krm_foyer_bound_reached_total`; this counter puts them
 next to the causes that are not bounds. A stream that ends at a recheck is not cut short:
 it ends with an event, and is counted in `krm_foyer_access_checks_total` alone.
+
+`krm_foyer_unknown_key_cookies_total` is there to notice pods that have different [session
+keys](design.md#rotating-the-session-keys). Such a cookie does not open, so its user gets a
+401 or has to start the login again. It is counted once for each request that uses it.
+Anyone can send one, since nothing vouches for the key a cookie names, so a few mean nothing.
+A steady rate during a rollout does: pods do not have the same keys, or a key was removed
+before what it sealed had ended.
 
 The usage ratio is the point of these metrics. It shows how close real traffic comes to
 each bound, in one unit for all of them, and it stays meaningful when a limit changes.
@@ -666,6 +674,12 @@ Why krm-foyer cuts responses short:
 
 ```promql
 sum by (cause) (rate(krm_foyer_responses_cut_short_total[1h]))
+```
+
+Cookies of a key that a pod does not have, by pod (`instance` is Prometheus' own label):
+
+```promql
+sum by (instance, cookie) (rate(krm_foyer_unknown_key_cookies_total[5m]))
 ```
 
 Rules of thumb for tuning:
