@@ -64,6 +64,7 @@ response, in any other response, or in a log line still fails the run.
 | --- | --- | --- |
 | Unit | `task test` (`go test -race ./...`) | Path checking, header handling, upstream response rules, session and cookie rules, page rendering. Fast and exhaustive |
 | e2e | `task test-e2e` | A real API server trusting a real Dex, and krm-foyer deployed in the cluster in front of it. The fixture's own specs validate the fixture; the `foyer` specs prove the claims above |
+| Sessions | `task test-e2e-sessions` (label `sessions`) | krm-foyer on two pods with its [sessions in Valkey](session-store.md): a logout at one pod ends the session at every pod, for a copied cookie too, and a Valkey that is stopped, restarted, emptied, damaged or takes no writes |
 | kcp | `task test-e2e-kcp` (label `kcp`) | krm-foyer in front of a real kcp: many customers' workspaces at one address, and nothing from the ones a person may not enter. [Its scenarios](kcp.md#the-scenarios) |
 | Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people on one krm-foyer, and what they [measured](bounds.md#measured-the-rehearsal) |
 | Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
@@ -122,10 +123,15 @@ bugs are here, where they are cheap to find:
   takes an answer that was asked for before it, so it cannot miss a logout that is complete; the open
   responses of one session do share one. Every row of [the table for a Valkey that is
   down](design.md#sessions-in-valkey) is a test, and so are a Valkey that hangs, one whose answer is lost
-  after it did the work, one that lost its data, and a logout that waits while the process stops. Of
+  after it did the work, one that lost its data, a process that alone is cut off, and a logout that
+  waits while the process stops. One that answers and refuses writes, with Valkey's own errors,
+  takes nothing from anybody who is signed in, and nor do more requests than there are connections.
+  What a logout confirms is a table: a session, a copy, an expired one, a cookie sealed with
+  another key, none at all, hundreds. Of
   the records: one that was changed at any byte, sealed by another key, moved to another session,
-  person or prefix, or replaced by another type does not open, and a session needs both its record and
-  its place in the index. Nothing stored holds the token, the cookie, the session's ID, the CSRF token,
+  person or prefix, or replaced by another type or by megabytes does not open, and a session needs
+  both its record and its place in the index. An index of another type keeps nobody from signing out
+  or in. Nothing stored holds the token, the cookie, the session's ID, the CSRF token,
   the email address, the subject or the `User-Agent`. miniredis knows no users, no persistence, and
   not how Valkey treats a command it may not run; the e2e suite covers those on the real one.
 - **What pods tell each other** ([internal/peers](../internal/peers)): over real connections,
@@ -418,7 +424,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   every disguise, never reach an API server. nginx and Traefik, as
   [auth-check.md](auth-check.md#recipes-for-several-clusters) has them, tell a backend who she is on
   the cluster its route names.
-- **Sessions in Valkey** (in the `foyer` label;
+- **Sessions in Valkey** (label `sessions`, with a [task of their own](#the-layers);
   [foyer_sessions_test.go](../test/e2e/foyer_sessions_test.go) reads as a list of promises), on the two
   pods of the main krm-foyer and a real Valkey, by the official chart. Alice signs out at one pod, or
   signs in again in the same browser. The very next request with a copy of the old cookie is refused at
@@ -428,10 +434,13 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   signed in goes on with their streams, a login is refused with a page that says why, a logout holds at
   its pod and says that it is not confirmed, and a third pod does not become ready; with Valkey back,
   the logout holds everywhere and nobody had to do anything. Valkey is restarted twice under ten
-  requests a second, and every one is a 200. Valkey is emptied, and everyone signs in again.
+  requests a second, and every one is a 200. Valkey is emptied, and everyone signs in again. It is made
+  to refuse writes, as a primary without its replicas does, and everyone who is signed in goes on, at a
+  pod that never saw them too.
   The attacks: as Valkey's administrator, alice's open record, bob's record, made-up ones and the index
-  entry are written under the name of a session that ended, and none lets the copied cookie in. The
-  known limit is a spec too: the same record put back does, at the pod that did not end it. Pods other
+  entry are written under the name of a session that ended, and none lets the copied cookie in; and
+  an index that was made something else keeps nobody from signing out. The
+  known limit is a spec too: the same record put back does, at a pod that has not heard of the end. Pods other
   than krm-foyer's get no connection to Valkey; krm-foyer's user there is refused what it does not need, and every
   key but its own; and krm-foyer with a wrong password, user, CA, name or prefix, or in front of a
   Valkey without TLS, never becomes ready and lets nobody in. Last, everything in Valkey, in the logs
@@ -676,6 +685,7 @@ task e2e-up     # start or reuse the fixture, with its gateways
 task e2e-deploy # build the images, and deploy everything the suite uses
 task demo       # only what the hello example needs, then how to sign in from your browser
 task test-e2e   # run the suite; brings the fixture up and deploys krm-foyer first
+task test-e2e-sessions  # sessions in Valkey, on the same fixture
 task test-e2e-rehearsal # the load rehearsal, on the same fixture
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```
