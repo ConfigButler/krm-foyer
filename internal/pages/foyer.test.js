@@ -217,6 +217,9 @@ test('the same subject at another issuer is somebody else, and so is nobody', as
     globalThis.fetch = async (url, init) => (url === '/auth/session' ? json(now.authenticated ? 200 : 401, now) : before(url, init));
     assert.equal((await k8s(path, { method: 'POST', body: {} })).status, 403);
     assert.equal(sent.length, 1);
+    await session(); // the page asks, and that does not make it theirs
+    assert.equal((await k8s(path, { method: 'POST', body: {} })).status, 403);
+    assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), ['t1', 't1']);
   }
 });
 
@@ -231,18 +234,65 @@ test('signing out of this browser works for who is signed in now', async () => {
   assert.deepEqual(sent.map((r) => `${r.url} ${r.headers.get(csrfHeader)}`), ['/auth/logout t1', '/auth/logout t2']);
 });
 
-// next can be this very page, which then is for whoever signs in after that.
-test('after signing out, the page is for nobody', async () => {
+// next can be this very page. It still shows alice's work, so it stays hers: bob's sign-in does not
+// make it his, and hers makes it go on.
+test('after signing out, a page that stays is still for the same person', async () => {
   for (const out of ['logout', 'logoutEverywhere']) {
     let who = 'alice';
-    const sent = foyer(() => new Response(null, { status: 204 }), () => who);
+    let token = 't1';
+    const sent = foyer((r) => (r.headers.get(csrfHeader) === token ? new Response(null, { status: 204 }) : staleProof()), () => who);
     const foyerJS = await helper();
     await foyerJS.session();
     await foyerJS[out]('#bye');
     who = 'bob';
-    await foyerJS.k8s(path, { method: 'POST', body: {} });
-    assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), ['t1', 't2']);
+    token = 'of bob';
+    for (const asks of [false, true]) {
+      if (asks) {
+        await foyerJS.session();
+      }
+      assert.equal((await foyerJS.k8s(path, { method: 'POST', body: {} })).reason, 'CSRFProofRequired');
+    }
+    assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), ['t1', 't1', 't1']);
+
+    who = 'alice';
+    token = 't5';
+    assert.equal((await foyerJS.k8s(path, { method: 'POST', body: {} })).status, 204);
   }
+});
+
+// Two parts of a page ask at once, and bob signs in between. The page must not show the one and act
+// for the other, whichever answer comes first.
+test('questions that overlap while the page loads get one answer, of one person', async () => {
+  let who = 'alice';
+  const sent = foyer(() => new Response(null, { status: 204 }), () => who);
+  const answer = globalThis.fetch;
+  let release;
+  const late = new Promise((resolve) => { release = resolve; });
+  let asked = 0;
+  globalThis.fetch = async (url, init) => {
+    const first = url === '/auth/session' && ++asked === 1;
+    const res = await answer(url, init);
+    if (first) {
+      await late;
+    }
+    return res;
+  };
+  const { session, k8s } = await helper();
+  const first = session();
+  who = 'bob';
+  const second = session();
+  const change = k8s(path, { method: 'POST', body: {} });
+  setTimeout(release, 20);
+  assert.deepEqual([(await first).subject, (await second).subject], ['alice', 'alice']);
+  await change;
+  assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), ['t1']);
+  assert.equal((await session()).subject, 'bob', 'later questions are asked again');
+
+  who = 500;
+  const failing = (await helper()).session;
+  await assert.rejects(failing());
+  who = 'alice';
+  assert.equal((await failing()).subject, 'alice', 'a question that failed is not the answer to the next');
 });
 
 // While krm-foyer cannot reach its record, /auth/session is a 503 and gives no proof. The page

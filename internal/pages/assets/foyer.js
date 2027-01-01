@@ -14,6 +14,9 @@ import { apiPath } from './config.js';
 // subject}, or null. That person is who was signed in first, and stays: see session().
 let csrf = null;
 
+// The question who that is, while it is under way.
+let asking = null;
+
 /**
  * Who is signed in, from /auth/session: {authenticated: false}, or
  * {authenticated: true, email, issuer, subject, displayName, groups, expiresAt,
@@ -23,10 +26,21 @@ let csrf = null;
  *
  * A page is for one person: the one this names first. Somebody else can sign in in another tab.
  * Then this names them, and krm-foyer refuses the changes of this page until it is loaded again
- * (see k8s), so that nothing one person does is done as another. What a page reads from then on is
- * as the other, and a live view opens itself again: give it a fetch that asks here who it is for.
+ * (see k8s), so that nothing one person does is done as another. That is so after a sign-out too,
+ * if the page stays. What a page reads from then on is as the other, and a live view opens itself
+ * again: give it a fetch that asks here who it is for.
  */
-export async function session() {
+export function session() {
+  if (csrf) {
+    return whoIsSignedIn();
+  }
+  // Calls that overlap while the page loads share one answer: with two, the page could show one
+  // person and act for another.
+  asking ??= whoIsSignedIn().finally(() => { asking = null; });
+  return asking;
+}
+
+async function whoIsSignedIn() {
   const res = await fetch('/auth/session', { cache: 'no-store' });
   if (res.status !== 200 && res.status !== 401) {
     throw failed('/auth/session', res);
@@ -148,7 +162,6 @@ function mustBeString(next) {
 }
 
 function leave(next, confirmed) {
-  csrf = null;
   location.assign(next === loggedOut && !confirmed ? next + '?confirmed=false' : next);
   return { confirmed };
 }
