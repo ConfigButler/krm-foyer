@@ -198,6 +198,11 @@ jobs:
       - name: krm-foyer log on failure
         if: failure()
         run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --all-pods --tail=200 || true
+      - name: Valkey's pods and log on failure
+        if: failure()
+        run: |
+          docker exec k3d-krm-foyer-e2e-server-0 kubectl -n valkey get pods || true
+          docker exec k3d-krm-foyer-e2e-server-0 kubectl -n valkey logs deployment/valkey --all-containers --tail=100 || true
       - name: Gateway logs on failure
         if: failure()
         run: |
