@@ -658,7 +658,7 @@ rollout:
    second rollout, and wait the longer of `-session-absolute-timeout` and the ten minutes a
    login may take.
 
-It is three steps, not two, because pods of two steps run side by side during a rollout. If
+It is three steps, not two, because a rollout may run old and new pods side by side. If
 the new key went to the front at once, a pod that still has the old list could not open the
 cookies a new pod sealed: signed-in users would get 401s there, and logins would fail. Pods
 whose keys differ show in a [metric](bounds.md#what-is-measured).
