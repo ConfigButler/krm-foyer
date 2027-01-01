@@ -57,7 +57,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		Expect(again.Code).To(Equal(http.StatusSeeOther), "%s", again.Body)
 	}
 
-	PIt("finishes at one pod a login that another started, and once only", func(ctx SpecContext) {
+	It("finishes at one pod a login that another started, and once only", func(ctx SpecContext) {
 		doors := each(ctx)
 		for i, started := range doors {
 			finished := doors[(i+1)%len(doors)]
@@ -86,7 +86,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		"a logout":                        signOut,
 		"a new login in the same browser": signInAgain,
 	} {
-		PIt("ends what a session has open at every pod on "+how+" at any one, and nothing of anyone else's", func(ctx SpecContext) {
+		It("ends what a session has open at every pod on "+how+" at any one, and nothing of anyone else's", func(ctx SpecContext) {
 			ns := fx.namespace()
 			fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
 			fx.grant(ns, bobK8sName, "configmaps", "get", "list", "watch")
@@ -140,7 +140,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		}, SpecTimeout(4*time.Minute))
 	}
 
-	PIt("lets nobody but its own pods reach the port they tell each other on", func(ctx SpecContext) {
+	It("lets nobody but its own pods reach the port they tell each other on", func(ctx SpecContext) {
 		const port = "9091"
 		doors := each(ctx)
 		var ips []string
@@ -211,7 +211,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		Expect(err).To(HaveOccurred(), "the node answers on port %s", port)
 	}, SpecTimeout(4*time.Minute))
 
-	PIt("keeps tokens, cookies and session IDs out of the logs and the metrics of every pod", func(ctx SpecContext) {
+	It("keeps tokens, cookies and session IDs out of the logs and the metrics of every pod", func(ctx SpecContext) {
 		doors := each(ctx)
 		secrets := map[string]string{}
 		var ofPods strings.Builder
@@ -242,7 +242,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		Expect(leaks).To(BeEmpty())
 	}, SpecTimeout(3*time.Minute))
 
-	PIt("takes a new session key in three steps, with no 401 for anyone signed in", func(ctx SpecContext) {
+	It("takes a new session key in three steps, with no 401 for anyone signed in", func(ctx SpecContext) {
 		each(ctx)
 		const secret, entry = "krm-foyer-session-keys", "session-keys"
 		read, err := base64.StdEncoding.DecodeString(fx.kubectl("-n", fx.foyerNamespace, "get", "secret", secret,
