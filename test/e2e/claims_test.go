@@ -203,7 +203,7 @@ func configMap(name string) []byte {
 }
 
 // credentialLeaks scans every response krm-foyer sent the suite, everything krm-foyer
-// logged, and the metrics of every pod, for credentials: anything shaped like a JWT (which covers the ID
+// logged, the metrics of every pod, and all that Valkey holds, for credentials: anything shaped like a JWT (which covers the ID
 // tokens krm-foyer holds and never showed the suite, and its own service-account
 // token), every token the suite obtained, the client secrets, and every session cookie
 // krm-foyer issued. A session cookie may appear only as the value of its own
@@ -280,6 +280,7 @@ func (f *fixture) credentialLeaks() (leaks []string, responses int) {
 			check("the metrics of "+p.name, f.metricsOn(p.name))
 		}
 	}
+	check("Valkey", f.valkeyDump())
 	return leaks, len(seen)
 }
 

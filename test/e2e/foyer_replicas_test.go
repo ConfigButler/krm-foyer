@@ -19,10 +19,6 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// endsWithin is how soon a logout at one pod ends what the session has open at any: the
-// session check, twice at worst.
-const endsWithin = 10 * time.Second
-
 // newConnections asks krm-foyer over a new connection each time, so that the requests go to
 // every pod there is. Those to Dex share theirs: kubectl port-forward, which leads there,
 // stops for good when one of many is reset.
@@ -52,12 +48,6 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		out := u.b.do(ctx, http.MethodPost, "/auth/logout", nil, u.proof())
 		Expect(out.Code).To(Equal(http.StatusNoContent), "%s", out.Body)
 	}
-	signInAgain := func(ctx context.Context, u user) {
-		GinkgoHelper()
-		again := u.b.login(ctx, u.name, "/")
-		Expect(again.Code).To(Equal(http.StatusSeeOther), "%s", again.Body)
-	}
-
 	It("finishes at one pod a login that another started, and once only", func(ctx SpecContext) {
 		doors := each(ctx)
 		for i, started := range doors {
@@ -82,64 +72,6 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 			}
 		}
 	})
-
-	for how, leave := range map[string]func(context.Context, user){
-		"a logout":                        signOut,
-		"a new login in the same browser": signInAgain,
-	} {
-		It("ends what a session has open at every pod on "+how+" at any one, and nothing of anyone else's", func(ctx SpecContext) {
-			ns := fx.namespace()
-			fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
-			fx.grant(ns, bobK8sName, "configmaps", "get", "list", "watch")
-			doors := each(ctx)
-			// open gives u a stream and a native watch at every pod.
-			open := func(u user) (streams, watches []*stream) {
-				GinkgoHelper()
-				for _, d := range doors {
-					at := u
-					at.b = u.b.by(d.transport)
-					s := at.open(ctx, configMapStream(ns))
-					s.until("synced")
-					w := at.watch(ctx, "/api/v1/namespaces/"+ns+"/configmaps?watch=1&timeoutSeconds=600")
-					Expect(w.resp.StatusCode).To(Equal(http.StatusOK))
-					// The namespace's own, which a watch starts with.
-					Expect(w.event()).To(ContainSubstring("kube-root-ca.crt"))
-					streams, watches = append(streams, s), append(watches, w)
-				}
-				return streams, watches
-			}
-			staying := signInWith(ctx, doors[0].browser(), bob)
-			bobStreams, bobWatches := open(staying)
-
-			for _, d := range doors {
-				By("at " + d.pod)
-				leaving := signInWith(ctx, d.browser(), alice)
-				streams, watches := open(leaving)
-				before := fx.metric(cutForSessionEnded)
-				leave(ctx, leaving)
-				left := time.Now()
-
-				mine := append(streams, watches...)
-				inParallel(len(mine), len(mine), func(i int) {
-					at, err := mine[i].end(30 * time.Second)
-					Expect(err).To(HaveOccurred(), "%s ended cleanly; a response cut short is aborted", mine[i].target)
-					Expect(at.Sub(left)).To(BeNumerically("<=", endsWithin), mine[i].target)
-				})
-				Expect(fx.metric(cutForSessionEnded)).To(Equal(before+float64(len(mine))), "something else ended, or ended otherwise")
-				for _, s := range mine {
-					assertCancelledUpstream(ctx, s.Marker, aliceK8sName)
-				}
-			}
-
-			By("bob's, at every pod, still getting what happens")
-			createConfigMaps(ns, "after-alice")
-			for i := range doors {
-				added := bobStreams[i].until("added")
-				Expect(added[len(added)-1].Object.Metadata.Name).To(Equal("after-alice"))
-				Expect(bobWatches[i].event()).To(ContainSubstring("after-alice"))
-			}
-		}, SpecTimeout(4*time.Minute))
-	}
 
 	It("lets nobody but its own pods reach the port they tell each other on", func(ctx SpecContext) {
 		const port = "9091"

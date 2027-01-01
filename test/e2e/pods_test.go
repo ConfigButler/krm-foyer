@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -131,9 +132,17 @@ type door struct {
 // browser reaches krm-foyer through the door.
 func (d door) browser() *browser { return fx.browserVia(d.transport) }
 
-// doorTo makes a Service with a NodePort for the pod named pod alone, by a label put on that
-// pod, and returns once krm-foyer answers there. Both are gone after the spec.
+// doorTo is doorAt, and returns once krm-foyer is ready there.
 func (f *fixture) doorTo(ctx context.Context, pod string) door {
+	GinkgoHelper()
+	d := f.doorAt(pod)
+	eventually(ctx, d.ready).Should(Succeed(), "no answer from %s at %s", pod, d.addr)
+	return d
+}
+
+// doorAt makes a Service with a NodePort for the pod named pod alone, by a label put on that
+// pod, whether it is ready or not. Both are gone after the spec.
+func (f *fixture) doorAt(pod string) door {
 	GinkgoHelper()
 	id := randomID()
 	label := "krm-foyer.test/door-" + id
@@ -149,6 +158,7 @@ kind: Service
 metadata: {name: door-%s, namespace: %s}
 spec:
   type: NodePort
+  publishNotReadyAddresses: true
   selector: {%s: open}
   ports: [{port: 443, targetPort: https}]
 `, id, f.foyerNamespace, label))
@@ -157,22 +167,21 @@ spec:
 	port := f.kubectl("-n", f.foyerNamespace, "get", "service", "door-"+id, "-o", "jsonpath={.spec.ports[0].nodePort}")
 	d := door{pod: pod, addr: net.JoinHostPort(node, port)}
 	d.transport = f.transportTo(d.addr)
-	eventually(ctx, func() error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.foyerURL+"/readyz", nil)
-		if err != nil {
-			return err
-		}
-		resp, err := d.transport.RoundTrip(req)
-		if err != nil {
-			return err
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("/readyz answered %d", resp.StatusCode)
-		}
-		return nil
-	}).Should(Succeed(), "no answer from %s at %s", pod, d.addr)
 	return d
+}
+
+// ready asks krm-foyer there whether it is, and returns what it says if it is not.
+func (d door) ready() error {
+	resp, err := (&http.Client{Transport: d.transport, Timeout: 5 * time.Second}).Get(fx.foyerURL + "/readyz")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	said, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("/readyz answered %d: %s", resp.StatusCode, said)
+	}
+	return err
 }
 
 // doorsTo makes a door to every pod of release.
