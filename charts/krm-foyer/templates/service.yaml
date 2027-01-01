@@ -35,3 +35,23 @@ spec:
       port: 9090
       targetPort: metrics
 {{- end }}
+{{- if include "krm-foyer.several" . }}
+---
+# Where the pods find each other, to pass on that a session ended. Headless: the name
+# resolves to every pod. Also those that are not ready, which may have streams open still.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "krm-foyer.fullname" . }}-pods
+  labels:
+    {{- include "krm-foyer.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "krm-foyer.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: notices
+      port: 9091
+      targetPort: notices
+{{- end }}

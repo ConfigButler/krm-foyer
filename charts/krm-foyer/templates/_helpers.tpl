@@ -24,6 +24,11 @@ app.kubernetes.io/name: {{ include "krm-foyer.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/* "true" with two or more replicas, and nothing with one. */}}
+{{- define "krm-foyer.several" -}}
+{{- if gt (int .Values.replicaCount) 1 }}true{{ end }}
+{{- end }}
+
 {{- define "krm-foyer.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "krm-foyer.selectorLabels" . }}

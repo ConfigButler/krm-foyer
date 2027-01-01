@@ -281,6 +281,16 @@
       }
     },
 
+    "replicaCount": { "$ref": "#/$defs/positiveInteger" },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "topologySpreadConstraints": { "type": "array", "items": { "type": "object" } },
+
     "podAnnotations": { "$ref": "#/$defs/stringMap" },
     "resources": { "type": "object" },
     "nodeSelector": { "$ref": "#/$defs/stringMap" },
