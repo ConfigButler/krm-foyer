@@ -30,7 +30,7 @@ keeping what you typed.
 ## How it fits together
 
 The application and krm-foyer share one origin. In the e2e fixture, a Gateway
-([gateway.yaml](../../test/e2e/cluster/gateway.yaml), implemented by Traefik) sends `/` to
+([gateway.yaml](../../test/e2e/cluster/gateway.yaml), on Envoy Gateway) sends `/` to
 a file server for these files and `/auth`, `/k8s`, `/stream` and `/_foyer` to krm-foyer.
 Any ingress or gateway that routes by path can do the same.
 

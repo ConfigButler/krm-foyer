@@ -1,5 +1,5 @@
 # The nginx recipe of docs/auth-check.md, run (nginx-door.conf): nginx in front of the main
-# krm-foyer, on a NodePort the suite reaches under krm-foyer's public name. front-door.sh
+# krm-foyer, on a NodePort the suite reaches under krm-foyer's public name. nginx-door.sh
 # fills in the image and the configuration hash, and creates the ConfigMap.
 apiVersion: apps/v1
 kind: Deployment

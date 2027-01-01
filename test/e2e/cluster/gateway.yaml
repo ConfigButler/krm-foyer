@@ -1,19 +1,23 @@
 # The front door, in Gateway API: one origin, https://foyer.localhost:8443, with the
-# hello example at / and krm-foyer's prefixes sent to krm-foyer. Traefik implements it
-# (install-traefik.sh); a browser reaches Traefik through kubectl port-forward
-# (port-forward.sh). This is the HTTPRoute recipe of docs/ingress.md, made real.
+# hello example at / and krm-foyer's prefixes sent to krm-foyer. Envoy Gateway implements it
+# (install-envoy-gateway.sh); a browser reaches it through kubectl port-forward
+# (port-forward.sh). This is the recipe of docs/ingress.md, for one application.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: front-door
   namespace: fixture
 spec:
-  gatewayClassName: traefik
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: front-door
   listeners:
     - name: https
       protocol: HTTPS
-      # Traefik's websecure entrypoint (traefik-values.yaml).
-      port: 8443
+      port: 443
       hostname: foyer.localhost
       tls:
         mode: Terminate
@@ -70,13 +74,13 @@ spec:
         - path: {type: PathPrefix, value: /k8s}
         - path: {type: PathPrefix, value: /stream}
         - path: {type: PathPrefix, value: /_foyer}
-      # As the recipe has it, for gateways that would cut a stream (envoy-door.sh).
+      # Without this, Envoy ends every response after 15 seconds, streams too.
       timeouts: {request: 0s}
       backendRefs:
         - name: krm-foyer
           port: 443
 ---
-# Traefik to krm-foyer is TLS too, verified: the session cookie and the user's requests
+# The Gateway to krm-foyer is TLS too, verified: the session cookie and the user's requests
 # cross it. The CA is the fixture's, from the ConfigMap deploy-foyer.sh creates.
 apiVersion: gateway.networking.k8s.io/v1
 kind: BackendTLSPolicy
@@ -89,13 +93,13 @@ spec:
       kind: Service
       name: krm-foyer
   validation:
-    hostname: foyer.localhost
+    hostname: krm-foyer.krm-foyer.svc
     caCertificateRefs:
       - group: ""
         kind: ConfigMap
-        name: krm-foyer-issuer-ca
+        name: krm-foyer-ca
 ---
-# Traefik to the file server is TLS too, verified. Its answers are scripts that run as
+# The Gateway to the file server is TLS too, verified. Its answers are scripts that run as
 # the signed-in user, so this hop needs the same protection as the one to krm-foyer.
 apiVersion: gateway.networking.k8s.io/v1
 kind: BackendTLSPolicy
@@ -113,3 +117,18 @@ spec:
       - group: ""
         kind: ConfigMap
         name: hello-web-ca
+---
+# What the fixture adds: k3d has no load balancer, so Envoy gets a ClusterIP Service, with a
+# name that port-forward.sh knows.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: front-door
+  namespace: fixture
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        name: front-door
+        type: ClusterIP

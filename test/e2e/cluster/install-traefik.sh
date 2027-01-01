@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs Traefik into the e2e fixture as its Gateway API implementation: the official
-# chart, with traefik-values.yaml. Run after start-cluster.sh; safe to rerun (helm
+# Installs Traefik into the e2e fixture, for the specs of its recipes (traefik-door.sh) and
+# for Room Pass (room-pass.sh): the official chart, with traefik-values.yaml. Run after start-cluster.sh; safe to rerun (helm
 # upgrade --install).
 #
 # k3s ships a Traefik of its own; start-cluster.sh disables it, so the k3s installation
@@ -16,15 +16,6 @@ CHART_DIGEST="sha256:efd10ce6ddca62bc94c947769229f10b880071e0130592e75d5ce087b5b
 here="$(cd "$(dirname "$0")" && pwd)"
 E2E_DIR="${E2E_DIR:-$(cd "$here/../../.." && pwd)/.e2e}"
 export KUBECONFIG="$E2E_DIR/kubeconfig"
-
-# k3s installs the Gateway API CRDs (v1.7.0, standard channel, in the pinned image) with a
-# job of its own, some seconds after the cluster is up. The chart needs them and does not
-# bring them.
-echo "== Gateway API CRDs, from k3s"
-for kind in gatewayclasses gateways httproutes backendtlspolicies; do
-  kubectl wait --for=create "crd/$kind.gateway.networking.k8s.io" --timeout=120s >/dev/null
-  kubectl wait --for=condition=Established "crd/$kind.gateway.networking.k8s.io" --timeout=60s >/dev/null
-done
 
 echo "== traefik $CHART_VERSION"
 # By digest alone, which is the version above: Helm 4.3.3 refuses "tag@digest", because it

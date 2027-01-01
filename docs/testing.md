@@ -423,7 +423,7 @@ flowchart LR
       K[k3s API server]
       D[Dex<br/>dex.localhost:5556]
       I[Test issuer<br/>issuer.krm-foyer.test:8443]
-      FD[Front door<br/>Traefik: Gateway, HTTPRoutes]
+      FD[Front door<br/>Envoy Gateway: Gateway, HTTPRoutes]
       W[hello-web<br/>nginx, files only, TLS]
       F[krm-foyer<br/>foyer.localhost:8443]
       A[(audit.log)]
@@ -475,7 +475,7 @@ server at `kubernetes.default.svc`. The suite reaches it through a NodePort on t
 address on the Docker network: the `foyer` specs test krm-foyer, not the front door. Its
 service account is cluster-admin ([foyer-bait.yaml](../test/e2e/cluster/foyer-bait.yaml),
 kept out of the chart) and its token is mounted, as bait; the suite checks both before it
-starts.
+starts. `task demo` deploys this one release alone, and without the bait.
 
 Beside it runs a second, brief krm-foyer, a second release of the chart with
 [foyer-brief-values.yaml](../test/e2e/cluster/foyer-brief-values.yaml) on top: the same image, certificate, public URL and Dex client, but sessions that end 45
@@ -499,31 +499,35 @@ says `oidc:<email>`, and it has an audit log of its own. So an answer, an object
 decision from the wrong cluster always shows. `fx.other` is its administrator and its witness,
 as `fx` is the first one's; `.e2e/other-kubeconfig` is for looking around.
 
-The front door is Gateway API, implemented by Traefik: the official chart. k3s's own
-Traefik is disabled, so k3s stays minimal, and
-[install-traefik.sh](../test/e2e/cluster/install-traefik.sh) installs Traefik with Helm
-and [traefik-values.yaml](../test/e2e/cluster/traefik-values.yaml) (`task e2e-up` runs
-it). The Gateway API CRDs are the ones k3s brings.
+The front door, what `task demo` shows and the browser specs go through, is Gateway API on Envoy
+Gateway, which [install-envoy-gateway.sh](../test/e2e/cluster/install-envoy-gateway.sh) installs
+with Helm. The Gateway API CRDs are the ones k3s brings. k3s's own Traefik is disabled;
+[install-traefik.sh](../test/e2e/cluster/install-traefik.sh) installs one for the specs of its
+recipes and for Room Pass.
 
 [environments.sh](../test/e2e/cluster/environments.sh) applies the environments example's
-[resources](../examples/environments/manifests.yaml) and deploys its operator, an image that
-`task environments-image` builds and nothing publishes.
+[resources](../examples/environments/manifests.yaml) and its pages, and deploys its operator, an
+image that `task environments-image` builds and nothing publishes.
 [front-door.sh](../test/e2e/cluster/front-door.sh) applies the hello example's
-[resources](../examples/hello/manifests.yaml), deploys a file server for the pages of both
+[resources](../examples/hello/manifests.yaml), deploys a file server for the pages
 ([hello-web.yaml](../test/e2e/cluster/hello-web.yaml): nginx, files only, over TLS), and
 applies [gateway.yaml](../test/e2e/cluster/gateway.yaml): a Gateway for `foyer.localhost`,
 an `HTTPRoute` sending `/` to the file server without the `Cookie` header, one sending
 `/auth`, `/k8s`, `/stream` and `/_foyer` to krm-foyer, and a `BackendTLSPolicy` for each
-backend under which Traefik verifies its certificate. The file server answers 400 to any
+backend under which the gateway verifies its certificate. The file server answers 400 to any
 request that still carries a cookie,
-so every signed-in browser spec fails if the route stops removing it. It also applies
+so every signed-in browser spec fails if the route stops removing it.
+
+[traefik-door.sh](../test/e2e/cluster/traefik-door.sh) puts Traefik in front of the same backends,
+with the same routes ([traefik-gateway.yaml](../test/e2e/cluster/traefik-gateway.yaml)) and
 [traefik-routes.yaml](../test/e2e/cluster/traefik-routes.yaml), the Traefik recipe of
 [the check](auth-check.md#the-check): an `IngressRoute` on the same host with ForwardAuth
 middlewares to `/auth/check`, which Traefik reaches at krm-foyer's Service name (its
 certificate holds both names). `/public/whoami` stands in for a domain backend and
 echoes the `Krm-Foyer-Identity` it received, and `/members/` is a page behind the login
-gate. Specs reach them with `fx.frontDoorBrowser()`, through Traefik. The nginx
-recipe of the check runs too, as the document has it: front-door.sh copies its blocks
+gate. Specs reach them with `fx.traefikBrowser()`, on a NodePort. The nginx
+recipe of the check runs too, as the document has it:
+[nginx-door.sh](../test/e2e/cluster/nginx-door.sh) copies its blocks
 out of [auth-check.md](auth-check.md#recipes) into
 [nginx-door.conf](../test/e2e/cluster/nginx-door.conf), an nginx in front of krm-foyer
 on a NodePort of its own, under the same public name, whose two backends echo what they
@@ -539,20 +543,19 @@ echo the page, method and identity they were given and whether a cookie came alo
 adds control routes that are in neither recipe, chosen by a header of the suite's own: one without
 `timeouts`, where Envoy does cut a stream; one that leaves the cookie in; and three to krm-foyer
 under a correct `BackendTLSPolicy`, one with a wrong name and one with a wrong CA. The script ends
-with the document's own signed-out check of each route. `task
-test-e2e` runs it and `task demo` does not. Specs reach it with `fx.envoyBrowser()`.
+with the document's own signed-out check of each route. Specs reach it with `fx.envoyBrowser()`.
 
 At the end of front-door.sh,
-[port-forward.sh](../test/e2e/cluster/port-forward.sh) forwards Traefik to
+[port-forward.sh](../test/e2e/cluster/port-forward.sh) forwards the front door to
 `127.0.0.1:8443` and Dex to `127.0.0.1:5556` in this container, detached, and checks both
 by their public names. Browsers resolve `foyer.localhost` and `dex.localhost` to loopback,
 and VS Code forwards both ports to the machine the browser runs on, keeping their numbers
 (`devcontainer.json`), so `https://foyer.localhost:8443` works with no hosts-file entry,
-wherever Docker runs. A port-forward follows one pod: when Dex or Traefik rolls,
+wherever Docker runs. A port-forward follows one pod: when Dex or Envoy rolls,
 run `test/e2e/cluster/port-forward.sh` (or `task e2e-deploy`) again.
 
 [room-pass.sh](../test/e2e/cluster/room-pass.sh) adds Room Pass's QR login
-([room-pass.md](room-pass.md)) on two more hosts through the same Traefik:
+([room-pass.md](room-pass.md)) on two more hosts through Traefik:
 `room.localhost`, which krm-foyer-room (another release of the chart, signing in at Room
 Pass's Dex), Room Pass's `/join`, `/bind` and `/logout`, and a test application with the
 QR entry point `/join-room` share; and `room-pass.localhost`, Room Pass's issuer. Room
@@ -561,8 +564,9 @@ Room Pass passes, SQLite on a volume, Room Pass's CRDs and a Room, all in
 [room-pass/](../test/e2e/cluster/room-pass/). The API server trusts that Dex as a third
 JWT issuer, which it and krm-foyer-room reach at `room-pass.localhost:8443`: a Service
 with a fixed address in front of Traefik. Everything Room Pass's lives in the fixture;
-krm-foyer-room has only the chart's generic login settings. A browser reaches both hosts
-through the front door's port-forward, as `*.localhost` resolves to loopback.
+krm-foyer-room has only the chart's generic login settings. The suite's Chromium is told to find
+both hosts at Traefik's NodePort. For a person, `task demo-room-pass` forwards Traefik on 8443 in
+the front door's place.
 
 The test issuer is nginx serving a discovery document and a JWKS. The suite holds its
 signing key (`.e2e/issuer-signing.key`), so it can mint tokens with claims Dex never
@@ -579,9 +583,9 @@ krm-foyer can ask for its audience with Dex's cross-client scope, and the suite 
 that such a token is still the browser's.
 
 ```bash
-task e2e-up     # start or reuse the fixture, with Traefik (about a minute the first time)
-task e2e-deploy # build the image, deploy krm-foyer and the front door, and port-forward
-task demo       # e2e-up and e2e-deploy, then how to sign in from your browser
+task e2e-up     # start or reuse the fixture, with its gateways
+task e2e-deploy # build the images, and deploy everything the suite uses
+task demo       # only what the hello example needs, then how to sign in from your browser
 task test-e2e   # run the suite; brings the fixture up and deploys krm-foyer first
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```

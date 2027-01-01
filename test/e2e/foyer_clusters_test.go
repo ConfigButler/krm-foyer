@@ -248,9 +248,9 @@ var _ = Describe("krm-foyer with several clusters", Label("foyer"), func() {
 			Expect(who.UserInfo.Username).To(Equal(username))
 		}
 
-		// Traefik's front door has the main krm-foyer's login, and its routes for /teams/ ask
+		// Traefik has the main krm-foyer's login, and its routes for /teams/ ask
 		// krm-foyer-clusters: so the session is made there, and used here.
-		traefik := fx.frontDoorBrowser()
+		traefik := fx.traefikBrowser()
 		traefik.jar.SetCookies(must(url.Parse(fx.foyerURL)), direct.jar.Cookies(must(url.Parse(fx.foyerURL))))
 		nginx := fx.browserVia(fx.clustersNginxTransport)
 		nginx.signedIn(ctx, alice)

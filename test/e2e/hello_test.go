@@ -175,7 +175,7 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 				restore(ctx)
 			}
 		})
-		Expect(exec.CommandContext(ctx, "pkill", "-f", "^kubectl port-forward .*svc/traefik ").Run()).To(Succeed())
+		Expect(exec.CommandContext(ctx, "pkill", "-f", "^kubectl port-forward .*svc/front-door ").Run()).To(Succeed())
 		expectLive(tab, "retrying")
 		fx.kubectl("-n", ns, "patch", "notes.hello.krm-foyer.example", "chores",
 			"--type=merge", "-p", `{"spec":{"text":"changed while alice was offline"}}`)
@@ -254,7 +254,9 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 
 // startBrowser starts Chromium in this container's network namespace and returns a tab
 // in it. Both are gone when the spec tree is done. It trusts the front door's and Dex's
-// certificates, and those in the files more names.
+// certificates, and those in the files more names. It reaches the front door and Dex as a
+// person's browser does, through the port-forwards, and Room Pass's two hosts, which share the
+// front door's port but are Traefik's, at Traefik's NodePort.
 func startBrowser(ctx context.Context, more ...string) context.Context {
 	// Trust exactly the certificates of the front door and Dex, by their public keys:
 	// the fixture's CA is not in the browser's store.
@@ -274,6 +276,7 @@ func startBrowser(ctx context.Context, more ...string) context.Context {
 		"--network", "container:"+self, headlessShell,
 		"--user-data-dir=/tmp/profile",
 		"--ignore-certificate-errors-spki-list="+strings.Join(trusted, ","),
+		"--host-resolver-rules=MAP room.localhost:8443 "+fx.traefikAddr+", MAP room-pass.localhost:8443 "+fx.traefikAddr,
 	).CombinedOutput()
 	Expect(err).NotTo(HaveOccurred(), "%s", out)
 	DeferCleanup(func(ctx SpecContext) { _ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run() })

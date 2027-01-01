@@ -3,7 +3,7 @@
 # Dex behind it (room-pass/room-pass.yaml), its CRDs and a Room, a test application with
 # the QR entry point (room-pass/room-app.yaml), the two hosts' routes in Traefik
 # (room-pass/routes.yaml), and a third krm-foyer on the application's host
-# (foyer-room-values.yaml). Run after deploy-foyer.sh and front-door.sh; safe to rerun.
+# (foyer-room-values.yaml). Run after install-traefik.sh and deploy-foyer.sh; safe to rerun.
 #
 # Everything Room Pass's is here and in room-pass/, in the fixture: krm-foyer knows
 # nothing of it beyond its generic login settings.
@@ -94,6 +94,9 @@ echo "== the test application"
 kubectl -n fixture create configmap room-app --from-file=nginx.conf="$here/room-pass/room-app-nginx.conf" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 tls fixture room-app-tls room-app
+# Traefik verifies the application's certificate by it (room-pass/routes.yaml).
+kubectl -n fixture create configmap room-app-ca --from-file=ca.crt="$E2E_DIR/ca.crt" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 config_hash="$(cat "$here/room-pass/room-app-nginx.conf" "$E2E_DIR/room/room-app.crt" | sha256sum | cut -c1-16)"
 fill "$here/room-pass/room-app.yaml" | kubectl apply -f - >/dev/null
 if ! kubectl -n fixture rollout status deployment/room-app --timeout=120s; then
@@ -127,13 +130,13 @@ if ! kubectl -n krm-foyer rollout status deployment/krm-foyer-room --timeout=180
   exit 1
 fi
 
-echo "== checks, through the front door"
+echo "== checks, through Traefik"
 # As a browser reaches both hosts: the issuer's discovery, krm-foyer's 401 on the
 # application's host, the join endpoint refusing a code Room Pass would ignore, and Dex
 # unreachable at a path Room Pass does not forward. Traefik takes a moment to load new
 # routes, so each is given 30 seconds.
-front() { curl -sS --cacert "$E2E_DIR/ca.crt" --resolve "room.localhost:8443:127.0.0.1" \
-  --resolve "room-pass.localhost:8443:127.0.0.1" -o /dev/null -w '%{http_code}' "$@"; }
+front() { curl -sS --cacert "$E2E_DIR/ca.crt" --connect-to "$ROOM_HOST:$FOYER_TRAEFIK_ADDR" \
+  --connect-to "$ROOM_PASS_HOST:$FOYER_TRAEFIK_ADDR" -o /dev/null -w '%{http_code}' "$@"; }
 expect_code() {
   local url="$1" want="$2" code=""
   for _ in $(seq 1 30); do

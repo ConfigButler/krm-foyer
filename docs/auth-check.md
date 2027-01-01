@@ -143,7 +143,7 @@ theirs to believe.
 ### Traefik
 
 The e2e fixture runs the check's part of the Traefik recipe
-([traefik-routes.yaml](../test/e2e/cluster/traefik-routes.yaml)), beside its Gateway API
+([traefik-routes.yaml](../test/e2e/cluster/traefik-routes.yaml)), beside Gateway API
 routes on the same origin: `/public/` is a domain backend behind the identity check, and
 `/members/` pages behind the login gate. Its specs try a forged identity header, writes
 without CSRF proof and from another origin, a signed-out page load and a signed-out script,

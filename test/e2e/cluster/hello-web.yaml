@@ -67,6 +67,8 @@ spec:
         - name: environments
           configMap:
             name: environments-web
+            # Only there once environments.sh has run.
+            optional: true
         - name: tls
           secret:
             secretName: hello-web-tls

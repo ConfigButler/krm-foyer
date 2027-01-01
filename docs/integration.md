@@ -187,7 +187,7 @@ import { defineConfig } from 'vite'
 
 const e2e = '../krm-foyer/.e2e' // a krm-foyer checkout after `task demo`
 // FOYER_ADDR is krm-foyer's NodePort on the k3d node, reachable from where task demo
-// ran; the front door's Traefik is not used.
+// ran; the front door is not used.
 const addr = /^FOYER_ADDR=(.*)$/m.exec(readFileSync(`${e2e}/foyer-env`, 'utf8'))![1]
 const foyer = {
   target: `https://${addr}`,
@@ -209,8 +209,8 @@ export default defineConfig({
 })
 ```
 
-Before starting Vite, stop the port-forward that puts Traefik on that port:
-`pkill -f 'kubectl port-forward .*svc/traefik '` (`test/e2e/cluster/port-forward.sh`
+Before starting Vite, stop the port-forward that puts the front door on that port:
+`pkill -f 'kubectl port-forward .*svc/front-door '` (`test/e2e/cluster/port-forward.sh`
 brings it back). Dex stays on its own forward at `https://dex.localhost:5556`.
 
 What this leaves the application to decide is whether its own backend mock goes. Under
@@ -218,7 +218,7 @@ krm-foyer, `/k8s` and `/stream` are the real API server, so a mock of Kubernetes
 longer needed for the loop. What remains to mock is the application's domain backend, if
 it has one, and it sees the same `Krm-Foyer-Identity` only when something asks
 `/auth/check` for it, which a dev server does not. Proxy it with a fixed identity
-header in development, or run it behind the fixture's Traefik.
+header in development, or run it behind a [gateway that asks the check](auth-check.md#recipes).
 
 This recipe is written from the fixture's facts (its public URL, certificate and
 NodePort), but the e2e suite does not run Vite.

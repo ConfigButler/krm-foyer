@@ -121,7 +121,7 @@ An ingress in front of krm-foyer has to stay transparent:
   ingress decides this for its own side: in nginx, it takes `http2 on`.
 
 The e2e fixture runs krm-foyer with its own TLS, because that is the default, and its
-browser specs reach krm-foyer through a gateway (Traefik, re-encrypting). Through each of
+browser specs reach krm-foyer through a gateway (Envoy Gateway, re-encrypting). Through each of
 Traefik, nginx and Envoy Gateway, a spec sends a spoofed `Host`, `X-Forwarded-*` and
 `Forwarded` and shows that they change neither the redirect URI nor the CSRF origin, and
 another shows that each single event of a watch and of a stream arrives when it happens.
@@ -238,11 +238,10 @@ backend is sent the cookie, and that nothing reaches krm-foyer under a `BackendT
 another host name or another CA.
 
 During development, the frontend's dev server plays the ingress's role (see the
-[Vite recipe](integration.md#during-development-a-dev-server-proxy)). The fixture's own front door
-routes the same way with Traefik:
-[gateway.yaml](../test/e2e/cluster/gateway.yaml) is a Gateway, an `HTTPRoute` per
+[Vite recipe](integration.md#during-development-a-dev-server-proxy)). `task demo` routes the same way, also
+on Envoy Gateway: [gateway.yaml](../test/e2e/cluster/gateway.yaml) is a Gateway, an `HTTPRoute` per
 namespace and a `BackendTLSPolicy` per backend that makes the gateway verify its
-certificate, implemented by Traefik.
+certificate.
 
 Sending everything through krm-foyer would be wrong for several reasons:
 

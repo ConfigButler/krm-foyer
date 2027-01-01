@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The environments example's resources and its operator (examples/environments), in the
-# namespace "environments". front-door.sh serves its page. Run after start-cluster.sh; safe to
-# rerun.
+# namespace "environments", and its pages for the front door's file server. Run after
+# start-cluster.sh and before front-door.sh, which serves the pages; safe to rerun.
 #
 # IMAGE is the operator's image, as `task environments-image` built it, imported under a tag
 # derived from its ID, as deploy-foyer.sh does.
@@ -30,3 +30,8 @@ if ! kubectl -n environments rollout status deployment/environments-operator --t
   kubectl -n environments logs deployment/environments-operator --tail=50 >&2 || true
   exit 1
 fi
+
+# At /environments/, with the style and the vendored library it shares with hello.
+kubectl -n fixture create configmap environments-web --from-file="$example/web" \
+  --from-file="$repo/examples/hello/web/style.css" --from-file="$repo/examples/hello/web/krm-stream.js" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null

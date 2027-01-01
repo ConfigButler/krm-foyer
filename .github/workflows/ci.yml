@@ -198,9 +198,15 @@ jobs:
       - name: krm-foyer log on failure
         if: failure()
         run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --tail=200 || true
-      - name: Front door log on failure
+      - name: Gateway logs on failure
         if: failure()
-        run: docker logs krm-foyer-e2e-front-door 2>&1 | tail -100 || true
+        run: |
+          kubectl() { docker exec k3d-krm-foyer-e2e-server-0 kubectl "$@"; }
+          kubectl -n envoy-gateway-system get pods,services || true
+          kubectl -n envoy-gateway-system logs deployment/envoy-gateway --tail=100 || true
+          kubectl -n envoy-gateway-system logs -l gateway.envoyproxy.io/owning-gateway-name=front-door \
+            --all-containers --tail=100 || true
+          kubectl -n traefik-system logs deployment/traefik --tail=100 || true
 
   e2e-kcp:
     name: E2E (kcp)

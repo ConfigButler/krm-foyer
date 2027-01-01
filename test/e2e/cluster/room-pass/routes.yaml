@@ -8,9 +8,10 @@
 #   room-pass.localhost  the issuer's host: all of it Room Pass's, which forwards only
 #                        Dex's protocol paths to Dex
 #
-# A browser reaches both through the front door's port-forward, on 127.0.0.1:8443. The
-# API server and krm-foyer reach the issuer's host at the fixed address of the Service
-# room-pass-issuer below, in front of Traefik (start-cluster.sh puts its name there).
+# A browser reaches both at port 8443: the suite's is told to go to Traefik's NodePort, and a
+# person's goes through a port-forward (task demo-room-pass). The API server and
+# krm-foyer reach the issuer's host at the fixed address of the Service room-pass-issuer
+# below, in front of Traefik (start-cluster.sh puts its name there).
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -87,11 +88,20 @@ metadata:
 spec:
   serverName: room-app.fixture.svc
   rootCAs:
-    - configMap: hello-web-ca
+    - configMap: room-app-ca
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: room-no-cookie
+  namespace: fixture
+spec:
+  headers:
+    customRequestHeaders:
+      Cookie: ""
 ---
 # The test application: its pages and its QR entry point. It has no use for cookies;
-# Traefik removes them (the no-cookie Middleware of traefik-routes.yaml), and its
-# tripwire refuses any that arrive.
+# Traefik removes them (an empty value does), and its tripwire refuses any that arrive.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -106,7 +116,7 @@ spec:
       observability:
         accessLogs: false
       middlewares:
-        - name: no-cookie
+        - name: room-no-cookie
       services:
         - name: room-app
           port: 443
@@ -114,7 +124,7 @@ spec:
           serversTransport: room-app
     - match: Host(`room.localhost`)
       middlewares:
-        - name: no-cookie
+        - name: room-no-cookie
       services:
         - name: room-app
           port: 443

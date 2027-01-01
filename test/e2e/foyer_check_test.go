@@ -54,7 +54,7 @@ var _ = Describe("krm-foyer's check, behind Traefik", Label("foyer"), func() {
 	}
 
 	It("tells a domain backend who the user is, as the API server says, whatever the browser forges", func(ctx SpecContext) {
-		b := fx.frontDoorBrowser()
+		b := fx.traefikBrowser()
 
 		By("refusing a signed-out browser before the backend is reached")
 		a, _ := backend(ctx, b, http.MethodGet, nil)
@@ -110,7 +110,7 @@ var _ = Describe("krm-foyer's check, behind Traefik", Label("foyer"), func() {
 	})
 
 	It("sends a signed-out page load behind the login gate to the login, and back to that page", func(ctx SpecContext) {
-		b := fx.frontDoorBrowser()
+		b := fx.traefikBrowser()
 		page := http.Header{"Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Dest": {"document"}}
 
 		By("answering a script with the 401 it can act on")

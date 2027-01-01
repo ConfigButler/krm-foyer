@@ -1,4 +1,4 @@
-# The Traefik recipe of docs/auth-check.md, made real: the same origin as gateway.yaml,
+# The Traefik recipe of docs/auth-check.md, made real: the same origin as traefik-gateway.yaml,
 # with two routes Gateway API cannot express without an experimental filter, written as
 # Traefik's own IngressRoute and Middlewares, as a cluster that routes with Traefik
 # (Voter's does) would write them.
@@ -12,8 +12,8 @@
 #             its cluster and asks krm-foyer-clusters
 #
 # All are served by hello-web's nginx (hello-web-nginx.conf), which stands in for a
-# backend: /public/whoami echoes the identity header it received. front-door.sh applies
-# this file after gateway.yaml.
+# backend: /public/whoami echoes the identity header it received. traefik-door.sh applies
+# this file after traefik-gateway.yaml.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
