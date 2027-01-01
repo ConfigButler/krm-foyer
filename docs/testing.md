@@ -451,7 +451,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   through a Service of its own. A login started at one pod is finished at the other. Neither pod's
   log or metrics hold a token, a cookie or a session ID. The session keys are rotated in their three
   steps, a rollout each, and a signed-in user's requests get no 401 throughout.
-- **People's own sessions** (labels `foyer` and `sessions`), on the two pods of the main
+- **People's own sessions** (label `sessions`; in Chromium `browser`, with the examples' pages), on the two pods of the main
   krm-foyer. Two browsers of alice and one of bob each see exactly their own person's. Signing out
   here, and everywhere by the page's form and by code, end what they should at both pods: new
   requests at once, for copied cookies too, and streams and watches within 10 seconds, while bob's go

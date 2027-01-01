@@ -700,6 +700,10 @@ func TestSignOutWhileTheStoreIsDown(t *testing.T) {
 	if resp.code != http.StatusOK || !strings.Contains(resp.body, "not confirmed everywhere") || here.cookie(session.CookieName) != "" {
 		t.Errorf("here: %d\n%s", resp.code, resp.body)
 	}
+	// Another tab, or a second click: there is no cookie any more, and nothing has changed.
+	if again := here.signOut("here", csrf); again.code != http.StatusOK || !strings.Contains(again.body, "not confirmed everywhere") {
+		t.Errorf("here, once more: %d\n%s", again.code, again.body)
+	}
 	here.setSession(cookie)
 	assertSignedIn(t, "after signing out here", false, here)
 
@@ -713,6 +717,37 @@ func TestSignOutWhileTheStoreIsDown(t *testing.T) {
 		t.Errorf("everywhere, once the store is back: %d", resp.code)
 	}
 	assertSignedIn(t, "once it is done", false, there)
+}
+
+// A cookie that this process cannot open may be a session at another, which has the key. So
+// nothing is said to have ended, here or everywhere.
+func TestSignOutWithACookieThatDoesNotOpen(t *testing.T) {
+	h, _ := newRecordedHarness(t)
+	here := h.as(person{h.issuer.URL, "alice"}, firefox)
+	cookie, csrf := here.cookie(session.CookieName), here.csrf()
+	keys := h.keys
+	h.restart(testKeys(t, strangerKey))
+
+	resp := here.signOut("everywhere", csrf)
+	if resp.code != http.StatusUnauthorized || !strings.Contains(resp.body, "<h1>You are not signed in</h1>") || !strings.Contains(resp.body, "could not tell whose") {
+		t.Errorf("everywhere: %d\n%s", resp.code, resp.body)
+	}
+	here.setSession(cookie)
+	resp = here.signOut("here", csrf)
+	if resp.code != http.StatusOK || !strings.Contains(resp.body, "not confirmed everywhere") || here.cookie(session.CookieName) != "" {
+		t.Errorf("here: %d, cookie %q\n%s", resp.code, here.cookie(session.CookieName), resp.body)
+	}
+	// Without a cookie there is nothing to end, and the page says no more than that.
+	resp = here.signOut("here", csrf)
+	if resp.code != http.StatusOK || strings.Contains(resp.body, "not confirmed") || strings.Contains(resp.body, "has ended") ||
+		!strings.Contains(resp.body, "no session on this site any more") {
+		t.Errorf("without a cookie: %d\n%s", resp.code, resp.body)
+	}
+
+	// It was open all along, for who has the key.
+	h.restart(keys)
+	here.setSession(cookie)
+	assertSignedIn(t, "at a process with the key", true, here)
 }
 
 // The page after a logout is open to anybody's link. It looks whether it is true, and never

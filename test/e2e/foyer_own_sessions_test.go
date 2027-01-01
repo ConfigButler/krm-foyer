@@ -379,7 +379,9 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 })
 
 // The same by hand: the page has forms and no script, and only a browser shows that they work.
-var _ = Describe("The page of people's own sessions", Label("browser", "foyer", "sessions"), Ordered, func() {
+// It is not labelled "sessions": it needs the examples' pages, which the task of that label
+// does without.
+var _ = Describe("The page of people's own sessions", Label("browser", "foyer"), Ordered, func() {
 	var (
 		tab, other context.Context
 		ns         string

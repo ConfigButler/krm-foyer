@@ -767,7 +767,7 @@ after that, so it is found out within about a second however many ask, also if a
 still come in; two at worst, if those had every turn.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
-signing in, logout and a pod that starts go as in the table: nobody signs in, and no new pod becomes
+signing in, signing out, here or everywhere, and a pod that starts go as in the table: nobody signs in, and no new pod becomes
 ready. Everybody who is signed in goes on, for as long as it lasts: a write that is refused never
 counts as a Valkey that is down. **A logout then does not reach the other pods for as long as that
 lasts,** and not for 10 minutes only: they ask Valkey, and it still says that the session is open. So a
@@ -824,12 +824,14 @@ everywhere. It works for every application on the origin.
 - **It never says "done" when it may not be.** If [Valkey](#sessions-in-valkey) cannot be reached, the
   answer is a 503: it may have happened or not, and the cookie stays, so that the user can try
   again. If it did happen, that next try finds no session, and gets a 401, or a page that
-  explains it. The page after a sign-out here that is not confirmed names no cause. krm-foyer may
-  not have reached Valkey, or could not open the cookie, and the page has to be true for both.
+  explains it. The page after a sign-out here that is not confirmed names no cause, since
+  [there are several](#sessions-in-valkey).
 - **Without Valkey** there is no list. The page says so, and offers signing out here.
   Asking for everywhere is a 501. `sessionsRecorded` in `/auth/session` says it in advance.
 - **The issuer's own session goes on.** So signing in again may not ask for a password. The page
   says that too.
+- **So does a token that another client keeps,** such as `kubectl` on somebody's disk. krm-foyer did
+  not hand it out and cannot end it. It works until it expires, and the client may renew it.
 - **The forms answer with a page,** never with a redirect to one: anybody can make a link to a
   page that says "you are signed out everywhere". Anybody can link to `/auth/logged-out` too, so
   it looks whether the browser is signed in, and says so if it is.

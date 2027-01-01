@@ -49,9 +49,9 @@ Rules for these pages:
   `/auth/sessions` has such forms, and only there does a token in a body
   [count](design.md#sessions).
 - **The application chooses where to go after logout.** The helper's `logout(next)`
-  accepts a destination, and resolves to `{confirmed}`: `false` when krm-foyer could not reach
-  [Valkey](design.md#sessions-in-valkey), and the sign-out holds in this browser only so far. Without a
-  destination, the built-in page says so; a page of your own should too. Callback failures currently use the built-in error page;
+  accepts a destination, and resolves to `{confirmed}`: `false` when krm-foyer
+  [cannot say](design.md#sessions-in-valkey) that the session has ended for every copy of its cookie.
+  This browser is signed out then too. Without a destination, the built-in page says so; a page of your own should too. Callback failures currently use the built-in error page;
   configurable error destinations and page replacement are not implemented.
 - **Nothing reveals configuration to anonymous visitors.** The start page says which features
   are switched on, never issuer secrets or cluster addresses.
