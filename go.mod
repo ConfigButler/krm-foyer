@@ -5,12 +5,14 @@ go 1.27.1
 require (
 	github.com/ConfigButler/krm-stream/gateway v0.12.0
 	github.com/ConfigButler/krm-stream/gateway/kube v0.12.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/chromedp/cdproto v0.162.8
 	github.com/chromedp/chromedp v0.25.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/onsi/ginkgo/v2 v2.41.1
 	github.com/onsi/gomega v1.47.7
 	github.com/prometheus/client_golang v1.25.0
+	github.com/redis/go-redis/v9 v9.24.1
 	golang.org/x/oauth2 v0.38.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
@@ -59,6 +61,8 @@ require (
 	github.com/prometheus/common v0.75.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
+	github.com/yuin/gopher-lua v1.1.1 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.44.0 // indirect

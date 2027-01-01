@@ -119,6 +119,37 @@
       }
     },
 
+    "valkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The Valkey that records the open sessions, which the chart never installs. See docs/session-store.md.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "^$|^([^\\s/:@]+|\\[[0-9A-Fa-f:.]+\\]):[0-9]{1,5}$",
+          "description": "Empty for none, or a host and a port."
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "username": { "type": "string", "pattern": "^\\S*$" },
+            "secretName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] },
+            "key": { "type": "string", "minLength": 1 }
+          }
+        },
+        "keyPrefix": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "caConfigMap": { "$ref": "#/$defs/configMapRef" }
+          }
+        }
+      }
+    },
+
     "apiPath": {
       "description": "Empty for the default, or a path with no slash at its end that does not start with one of krm-foyer's own routes.",
       "type": "string",

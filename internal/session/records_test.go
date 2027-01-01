@@ -178,7 +178,7 @@ func (w *way) add(conns ...net.Conn) bool {
 func (w *way) answers(client, up net.Conn) {
 	defer func() { _ = client.Close() }()
 	buf := make([]byte, 64<<10)
-	for {
+	for first := true; ; first = false {
 		n, err := up.Read(buf)
 		if err != nil {
 			return
@@ -186,7 +186,8 @@ func (w *way) answers(client, up net.Conn) {
 		w.mu.Lock()
 		held := w.held
 		w.mu.Unlock()
-		if held != nil {
+		// The first is the greeting of a new connection, and not an answer.
+		if held != nil && !first {
 			<-held
 		}
 		if _, err := client.Write(buf[:n]); err != nil {

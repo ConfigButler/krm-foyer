@@ -26,9 +26,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -176,7 +178,8 @@ func (s *Store) personKey(p Person) string {
 // Record adds an open session, or replaces its record. The record removes itself at
 // rec.Ends, and the index when the last session in it ends.
 //
-// It may be written twice: if the connection breaks before the answer, it is sent again. An
+// It may be written twice: if the connection breaks before the answer, it is sent again
+// (step). An
 // EndAll can come between the two, and then the session is open after it. That is a login
 // that was still going on, and nobody has its cookie before Record returns. It is never
 // hidden: the record and its place in the index are written in one step.
@@ -189,16 +192,14 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	// Whole seconds, rounded up: a record never goes before its session.
 	expire := (left + time.Second - 1).Truncate(time.Second)
 	index := s.indexKey(id.Person)
-	_, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+	return s.step(ctx, func(tx redis.Pipeliner) {
 		tx.Set(ctx, s.recordKey(id), s.seal(id, rec), expire)
 		tx.ZAdd(ctx, index, redis.Z{Score: float64(rec.Ends.Unix()), Member: id.Handle})
 		tx.ZRemRangeByScore(ctx, index, "-inf", "("+strconv.FormatInt(now.Unix(), 10))
 		// The first sets an expiry on an index without one, the second moves it only later.
 		tx.ExpireNX(ctx, index, expire)
 		tx.ExpireGT(ctx, index, expire)
-		return nil
 	})
-	return err
 }
 
 // Ask returns the record of a session that is open, and ErrEnded for one that is not. A
@@ -237,11 +238,23 @@ func (s *Store) Used(ctx context.Context, id ID, rec Record) error {
 
 // End ends one session. Ending one that is not open is no error.
 func (s *Store) End(ctx context.Context, id ID) error {
-	_, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+	return s.step(ctx, func(tx redis.Pipeliner) {
 		tx.Del(ctx, s.recordKey(id))
 		tx.ZRem(ctx, s.indexKey(id.Person), id.Handle)
-		return nil
 	})
+}
+
+// step does everything fill asks for, or nothing. A connection that broke while it was idle
+// is found out only now, so it tries again with another one. The step may have run by then:
+// every step here may run twice.
+func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner)) error {
+	var err error
+	for range idleConnections + 1 {
+		_, err = s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.EPIPE) {
+			break
+		}
+	}
 	return err
 }
 
@@ -249,17 +262,17 @@ func (s *Store) End(ctx context.Context, id ID) error {
 const batch = 500
 
 // EndAll ends every session of a person in one step, however many there are, and returns
-// their handles. A login that is recorded after that step is a new session, and stays.
+// their handles. A login that is recorded after that step is a new session, and stays. The
+// handles are missing if the step ran twice.
 //
 // An error means that it is not known whether it happened: only the answer may be lost.
 // Ending them again is always right, and then succeeds.
 func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 	index := s.indexKey(p)
 	var members *redis.StringSliceCmd
-	if _, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+	if err := s.step(ctx, func(tx redis.Pipeliner) {
 		members = tx.ZRange(ctx, index, 0, -1)
 		tx.Del(ctx, index)
-		return nil
 	}); err != nil {
 		return nil, err
 	}

@@ -446,7 +446,7 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 
 	mh := metricsHandler(m)
 	w = httptest.NewRecorder()
-	ms.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	for _, want := range []string{
 		`krm_foyer_interruptions_total{reason="Unauthorized"} 3`,
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 1`,
@@ -457,7 +457,7 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		}
 	}
 	w = httptest.NewRecorder()
-	ms.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	if w.Code != http.StatusNotFound {
 		t.Errorf("the metrics listener serves / with %d", w.Code)
 	}

@@ -64,9 +64,9 @@ type harness struct {
 	absolute time.Duration
 	login    LoginConfig
 	// store records the sessions of the pods started from here on. Nil records none.
-	store    *sessionstore.Store
-	handler  atomic.Pointer[http.Handler]
-	foyer    *httptest.Server
+	store   *sessionstore.Store
+	handler atomic.Pointer[http.Handler]
+	foyer   *httptest.Server
 	// logs is everything krm-foyer logged, for the leak scan.
 	logs syncBuffer
 	mu   sync.Mutex

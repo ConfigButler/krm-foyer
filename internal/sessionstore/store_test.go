@@ -364,28 +364,30 @@ func (l *lossy) pass(client net.Conn, server string) {
 		return
 	}
 	defer func() { _ = up.Close() }()
-	// The client sends a question and waits, so one read is a question or a part of one.
-	in, out := make([]byte, 64<<10), make([]byte, 64<<10)
+	// The client sends a question and waits for the answer, so a question is in one piece.
+	var exec atomic.Bool
+	go func() {
+		defer func() { _ = up.Close() }()
+		in := make([]byte, 64<<10)
+		for {
+			n, err := client.Read(in)
+			if err != nil {
+				return
+			}
+			exec.Store(bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")))
+			if _, err := up.Write(in[:n]); err != nil {
+				return
+			}
+		}
+	}()
+	out := make([]byte, 64<<10)
 	for {
-		n, err := client.Read(in)
+		n, err := up.Read(out)
 		if err != nil {
 			return
 		}
-		if _, err := up.Write(in[:n]); err != nil {
-			return
-		}
-		if bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")) {
-			n, err := up.Read(out)
-			if lose := l.lose.Load(); err != nil || lose != nil && (*lose)() {
-				return
-			}
-			if _, err := client.Write(out[:n]); err != nil {
-				return
-			}
-			continue
-		}
-		n, err = up.Read(out)
-		if err != nil {
+		// Only the answer to an EXEC is a list.
+		if lose := l.lose.Load(); exec.Load() && lose != nil && bytes.Contains(out[:n], []byte("*")) && (*lose)() {
 			return
 		}
 		if _, err := client.Write(out[:n]); err != nil {
@@ -706,18 +708,18 @@ func TestNewRefuses(t *testing.T) {
 // A wrong password is an error, and the error does not repeat it.
 func TestThePassword(t *testing.T) {
 	f := newFixture(t)
-	f.server.RequireUserAuth("krm-foyer", "right-password")
+	f.server.RequireUserAuth("krm-foyer", "right-secret")
 	with := func(username, password string) *sessionstore.Store {
 		return f.store(func(c *sessionstore.Config) { c.Username, c.Password = username, password })
 	}
-	if err := with("krm-foyer", "right-password").Check(t.Context()); err != nil {
+	if err := with("krm-foyer", "right-secret").Check(t.Context()); err != nil {
 		t.Error(err)
 	}
-	for _, s := range []*sessionstore.Store{with("krm-foyer", "wrong-password"), with("", ""), with("somebody", "right-password")} {
+	for _, s := range []*sessionstore.Store{with("krm-foyer", "wrong-secret"), with("", ""), with("somebody", "right-secret")} {
 		err := s.Check(t.Context())
 		if err == nil {
 			t.Error("Check passes without the right user and password")
-		} else if strings.Contains(err.Error(), "-password") {
+		} else if strings.Contains(err.Error(), "-secret") {
 			t.Errorf("the error repeats the password: %v", err)
 		}
 	}

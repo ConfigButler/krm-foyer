@@ -2,6 +2,20 @@ krm-foyer serves {{ .Values.publicURL }} from the Service {{ include "krm-foyer.
 
 Route the paths it owns there: /auth, {{ include "krm-foyer.apiPath" . | splitList "/{cluster}" | first }}, /stream and /_foyer (docs/ingress.md).
 The API server must accept ID tokens from {{ .Values.oidc.issuer }} for {{ .Values.oidc.clientID }}.
+{{- $valkey := .Values.valkey | default dict }}
+{{- if $valkey.address }}
+
+It records the open sessions in Valkey at {{ $valkey.address }}, and its pods are not ready until they have
+reached it. If one stays so, its log says why: kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "krm-foyer.fullname" . }}
+Valkey's NetworkPolicy, if it has one, must admit these pods: {{ include "krm-foyer.selectorLabels" . | replace "\n" ", " }}
+{{- if not $valkey.tls.enabled }}
+It connects without TLS: the password is sent in the clear.
+{{- end }}
+{{- else }}
+
+It records no sessions: a logout clears the cookie, and a copy of it works until the session ends. To end
+it everywhere, set valkey.address (docs/session-store.md).
+{{- end }}
 {{- if not .Values.tls.secretName }}
 
 It serves plain HTTP. That hop carries session cookies: terminate TLS on the same host.

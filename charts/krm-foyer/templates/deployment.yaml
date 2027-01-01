@@ -3,6 +3,22 @@
 {{- $shared := or .Values.sharedWatches.resources .Values.sharedWatches.namespacedResources }}
 {{- $login := include "krm-foyer.login" . }}
 {{- $several := include "krm-foyer.several" . }}
+{{- /* Absent after helm upgrade --reuse-values from a chart that did not know it. */}}
+{{- $valkey := .Values.valkey | default dict }}
+{{- $valkeyCA := "" }}
+{{- with $valkey }}
+{{- if .address }}
+{{- if not .auth.secretName }}
+{{- fail "valkey.address needs valkey.auth.secretName, the Secret with the password (docs/session-store.md)" }}
+{{- end }}
+{{- if and .tls.caConfigMap.name (not .tls.enabled) }}
+{{- fail "valkey.tls.caConfigMap is of no use with valkey.tls.enabled=false" }}
+{{- end }}
+{{- $valkeyCA = .tls.caConfigMap.name }}
+{{- else if or .auth.username .auth.secretName .tls.caConfigMap.name }}
+{{- fail "valkey.auth and valkey.tls.caConfigMap need valkey.address: without it, krm-foyer records no sessions" }}
+{{- end }}
+{{- end }}
 {{- if and $several (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail (printf "replicaCount %d needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" (int .Values.replicaCount) .Capabilities.KubeVersion.Version) }}
 {{- end }}
@@ -79,6 +95,20 @@ spec:
             - {{ printf "-oidc-client-id=%s" .Values.oidc.clientID | quote }}
             - -oidc-client-secret-file=/etc/krm-foyer/oidc/client-secret
             - -session-keys-file=/etc/krm-foyer/session-keys/keys
+            {{- with $valkey }}
+            {{- if .address }}
+            - {{ printf "-valkey-address=%s" .address | quote }}
+            {{- with .auth.username }}
+            - {{ printf "-valkey-username=%s" . | quote }}
+            {{- end }}
+            - -valkey-password-file=/etc/krm-foyer/valkey/password
+            - {{ printf "-valkey-key-prefix=%s" .keyPrefix | quote }}
+            - {{ printf "-valkey-tls=%t" .tls.enabled | quote }}
+            {{- if $valkeyCA }}
+            - -valkey-ca-file=/etc/krm-foyer/valkey-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if $login }}
             - -login-config-file=/etc/krm-foyer/login/login.json
             {{- end }}
@@ -182,6 +212,16 @@ spec:
             - name: session-keys
               mountPath: /etc/krm-foyer/session-keys
               readOnly: true
+            {{- if $valkey.address }}
+            - name: valkey
+              mountPath: /etc/krm-foyer/valkey
+              readOnly: true
+            {{- end }}
+            {{- if $valkeyCA }}
+            - name: valkey-ca
+              mountPath: /etc/krm-foyer/valkey-ca
+              readOnly: true
+            {{- end }}
             {{- if $login }}
             - name: login
               mountPath: /etc/krm-foyer/login
@@ -220,6 +260,24 @@ spec:
             items:
               - key: {{ .Values.sessionKeys.key }}
                 path: keys
+        {{- with $valkey }}
+        {{- if .address }}
+        - name: valkey
+          secret:
+            secretName: {{ .auth.secretName }}
+            items:
+              - key: {{ .auth.key }}
+                path: password
+        {{- end }}
+        {{- if $valkeyCA }}
+        - name: valkey-ca
+          configMap:
+            name: {{ .tls.caConfigMap.name }}
+            items:
+              - key: {{ .tls.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
         {{- if $login }}
         - name: login
           configMap:
