@@ -189,6 +189,20 @@ func (m *Manager) Use(r *http.Request) (Session, error) {
 	return s, nil
 }
 
+// CheckEnd decides whether r may end its session. Use decides if it has one. Without one
+// it only has to come from krm-foyer's own origin: the browser may hold a session that r does
+// not show. It keeps a Lax cookie back from another site's form, and would still clear it if
+// End's answer said so.
+func (m *Manager) CheckEnd(r *http.Request) error {
+	if !m.sameOrigin(r.Header) {
+		return ErrCrossOrigin
+	}
+	if _, err := m.Use(r); !errors.Is(err, ErrNoSession) {
+		return err
+	}
+	return nil
+}
+
 // End clears the browser's session cookie, and ends the responses that r's session
 // has open in this process. It revokes nothing: a copy of the cookie stays a session
 // until it expires, here or on any process with its key.

@@ -608,7 +608,9 @@ would succeed without the link its sender relies on.
   nothing. A copy of the cookie, taken before, authenticates until the session's end:
   after logout, after another login, after a restart, and on any process with the key.
   A request already in flight when the logout arrives may complete. The frontend closes
-  its streams and forgets its session and CSRF token on logout.
+  its streams and forgets its session and CSRF token on logout. Without a session, the
+  same origin is required all the same: a browser keeps its cookie back from another
+  site's form, but would still clear it if the answer said so.
 - **One replica**, replaced on update. The sessions survive it; a login in progress, the
   per-session [bounds](bounds.md) and logout's reach are each process's own. More
   replicas need a design for those first ([roadmap](roadmap.md#order-of-work)).

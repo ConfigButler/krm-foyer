@@ -534,12 +534,12 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
 
 // logout clears the session cookie, ends the responses the session has open in this
 // process, and answers 204. It needs the same proof as any mutation, so another site
-// cannot sign the user out. Without a session there is nothing to protect: the
+// cannot sign the user out. Without a session the same origin is enough: the
 // cookie is cleared and the answer is the same. It revokes nothing: a copy of the
 // cookie is a session until it expires (docs/design.md, "Sessions").
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if _, err := a.cfg.Sessions.Use(r); err != nil && !errors.Is(err, session.ErrNoSession) {
+	if err := a.cfg.Sessions.CheckEnd(r); err != nil {
 		a.refusal(err).Write(w)
 		return
 	}
