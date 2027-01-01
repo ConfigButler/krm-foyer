@@ -76,6 +76,10 @@ recheck: {interval: 30s, decisionTTL: 10s}   # the defaults
 label, `identity`: what they counted before is now `identity="shared"`, so add that to alerts
 on them.
 
+A yes from `/auth/check` is a `200`, where it was a `204`. The Traefik and nginx recipes take
+both. In a page, the browser helper's `k8s()` says `signed-out` only when the session ended. A
+401 from the cluster itself is now [`not-known-here`](../../docs/integration.md#what-a-request-can-answer).
+
 The API server must accept ID tokens from that issuer for that client, and an ingress or
 gateway must route `/auth`, `/k8s`, `/stream` and `/_foyer` on the application's origin
 to the Service. [Deploy behind an existing Gateway](../../docs/gateway-api.md) goes through all

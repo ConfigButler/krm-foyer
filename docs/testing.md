@@ -399,6 +399,10 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   typed, the page ignoring the end of its stream, the helper leaving out the CSRF header,
   and the helper not reading a new CSRF token after the user signed in again in another
   tab.
+- **The oldest krm-stream library supported** (label `browser`) is the hello example once more, on
+  the [oldest version](integration.md#which-krm-stream-library-fits) of krm-stream's browser
+  library that a page may use with this krm-foyer: a snapshot, changes, a conflict, a save, a
+  native watch, and the end of the session.
 - **The environments example** (labels `foyer` and `browser`) is the claim that a second
   domain needs nothing from krm-foyer. Through krm-foyer, a request in another's name is
   refused, whatever headers go along; a requester can neither send a status nor write one; the
@@ -619,5 +623,5 @@ an ingress, as rendered manifests and not on a cluster.
 
 OIDC uses `coreos/go-oidc` and `golang.org/x/oauth2`; `/k8s` uses `net/http/httputil`.
 Streams and Kubernetes subject/access reviews use `client-go`, directly and through
-krm-stream. The Go modules and the vendored browser bundle are checked separately by
+krm-stream. The Go modules and the vendored browser bundles are checked separately by
 `task tidy-check` and `task vendor-check`, both included in `task verify` and CI.

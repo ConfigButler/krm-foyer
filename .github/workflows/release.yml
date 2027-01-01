@@ -95,6 +95,19 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      # For the release notes. First, so that a version it cannot find stops the release before
+      # anything is published.
+      - id: krm-stream
+        name: krm-stream's versions
+        run: |
+          inside="$(awk '$1 == "github.com/ConfigButler/krm-stream/gateway" { print substr($2, 2) }' go.mod)"
+          oldest="$(awk '$1 == "KRM_STREAM_OLDEST_VERSION:" { print $2 }' Taskfile.yml)"
+          if [ -z "$inside" ] || [ -z "$oldest" ]; then
+            echo "no krm-stream version in go.mod or Taskfile.yml" >&2
+            exit 1
+          fi
+          echo "inside=$inside" >> "$GITHUB_OUTPUT"
+          echo "oldest=$oldest" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: log in to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
@@ -167,6 +180,11 @@ jobs:
 
             The image is `${{ env.IMAGE }}:${{ env.VERSION }}` (linux/amd64), digest
             `${{ steps.build.outputs.digest }}`.
+
+            ## krm-stream
+
+            This release has krm-stream ${{ steps.krm-stream.outputs.inside }} inside. It is tested with
+            `@configbutler/krm-stream` from ${{ steps.krm-stream.outputs.oldest }} in the page.
 
             ## Verify this release
 

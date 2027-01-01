@@ -18,7 +18,8 @@ Kubernetes' answers reach you as they are, and nothing Kubernetes answered is re
 | `outcome` | Status | It means | Do |
 | --- | --- | --- | --- |
 | `ok` | 2xx | Kubernetes did it. For a create, that the object is stored, and [no more](#work-that-takes-time) | Go on |
-| `signed-out` | 401 | The session ended, or Kubernetes no longer accepts its token | Keep [what was typed](#signing-out-with-something-typed), offer to sign in |
+| `signed-out` | 401, from krm-foyer | The session ended | Keep [what was typed](#signing-out-with-something-typed), offer to sign in |
+| `not-known-here` | 401, from the cluster | The session goes on, but this cluster does not accept its token | Say so. Do not send the user to the login: most likely they come back to the same 401 |
 | `refused` | 403 | This user may not do this. Asking again changes nothing | Show `message`; it names the user, the verb and the resource |
 | `missing` | 404 | No such object, or no such resource in this cluster | |
 | `conflict` | 409 | The object is not what you thought: it changed since you read it, or the name is taken | [Look, then let the user decide](#saving-an-edit) |
@@ -33,6 +34,12 @@ Never show one as the other, and never answer either by sending the same thing a
 **A 403 can come from krm-foyer too**, when a change has no CSRF proof. The helper sends the
 proof, so you will meet this only with a `fetch` of your own. Such answers carry a
 `Krm-Foyer-Interruption` header ([interruptions](design.md#interruptions)).
+
+**Whose 401 it was is in the same header.** krm-foyer's own 401 has it and the cluster's never
+does, which is how the helper tells `signed-out` from `not-known-here`. With [several
+clusters](clusters.md) the second is ordinary: one of them does not trust this login, and the
+others go on working. An ingress that answers `/k8s` with a 401 of its own, without the header,
+reads as `not-known-here`. None of the [recipes](auth-check.md#recipes) does that.
 
 **An empty list means that there is nothing.** Kubernetes does not leave out what a user may
 not see: it lists everything asked for, or refuses the whole list with a 403. So "no notes
@@ -130,7 +137,7 @@ connection recovers on its own and there is nothing to do. When it is true:
 
 | `code` | It means |
 | --- | --- |
-| `UNAUTHENTICATED` | The session ended. Treat it as `signed-out` |
+| `UNAUTHENTICATED` | The session ended, or the cluster does not accept its token. The code is the same for both, so ask the helper's `session()`: `signed-out` when it says so, and otherwise `not-known-here` |
 | `FORBIDDEN` | The user may not follow this, or no longer. Access is [checked again](bounds.md#the-recheck) while the view is open, so this can come at any moment |
 | `SCOPE_INVALID` | A stream only: the page asked for something that is not there, by a mistake in the page or because the resource is not installed |
 | `INTERNAL` | From a stream: something is wrong on the server; its log says what. From a native watch: any other refusal by Kubernetes, a resource that is not there (404) included, so show the `message` first |
@@ -139,6 +146,23 @@ connection recovers on its own and there is nothing to do. When it is true:
 Show that progress is unknown for the moment, not that it failed. Also attach
 `connection.closed.catch(...)`: an exception in your own rendering stops the connection, and
 is reported there.
+
+## Which krm-stream library fits
+
+The page's half of krm-stream is yours to pick, and krm-foyer's half comes with its release.
+They need not be the same version.
+
+| krm-stream in this krm-foyer | The oldest `@configbutler/krm-stream` it is tested with |
+| --- | --- |
+| 0.12.0 | 0.8.0 |
+
+The release notes name both for each release. The e2e suite runs the hello example on the oldest
+one: a snapshot, changes, a conflict, a save, a native watch, and the end of the session. Versions in
+between are expected to work and are not run. 0.8.0 is the first with `connectNativeWatch`. When
+the oldest version moves up, the release says so.
+
+A page stays open while krm-foyer is upgraded, so an old library meets a new krm-foyer whatever
+you pin. The stream's path has the protocol's version in it, and the library ignores what it does not know.
 
 ## Signing out with something typed
 

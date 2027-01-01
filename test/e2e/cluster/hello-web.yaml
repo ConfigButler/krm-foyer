@@ -52,6 +52,9 @@ spec:
             - name: environments
               mountPath: /etc/hello-web/environments
               readOnly: true
+            - name: oldest-client
+              mountPath: /etc/hello-web/oldest-client
+              readOnly: true
             - name: tls
               mountPath: /etc/hello-web/tls
               readOnly: true
@@ -69,6 +72,9 @@ spec:
             name: environments-web
             # Only there once environments.sh has run.
             optional: true
+        - name: oldest-client
+          configMap:
+            name: oldest-client
         - name: tls
           secret:
             secretName: hello-web-tls

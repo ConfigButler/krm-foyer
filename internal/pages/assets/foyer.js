@@ -129,17 +129,27 @@ export function apiURL(path, { cluster } = {}) {
 
 // What each status means for an application. Anything else that is not 2xx is 'error'.
 const outcomes = {
-  401: 'signed-out', // the session ended, or Kubernetes no longer takes its token: sign in again
+  401: 'not-known-here', // the cluster does not take this session's token; signed-out when krm-foyer said it
   403: 'refused', // Kubernetes (or krm-foyer, see reason) will not do this for this user
   404: 'missing',
   409: 'conflict', // changed since it was read, or already exists: reload and decide
   422: 'invalid', // the object breaks the resource's rules
 };
 
+// outcomeOf is what res means. A 401 with krm-foyer's header is the session's end, and signing
+// in again helps. Without it the cluster refused the token of a session that goes on, and
+// signing in again would most likely end at the same 401.
+function outcomeOf(res) {
+  if (res.status === 401 && res.headers.has('Krm-Foyer-Interruption')) {
+    return 'signed-out';
+  }
+  return res.ok ? 'ok' : outcomes[res.status] || 'error';
+}
+
 /**
  * Sends one request to the Kubernetes API through krm-foyer, and answers what came back:
- * {status, outcome, object, reason, message}. outcome is 'ok' or one of the outcomes
- * above; object is the parsed JSON answer; reason and message come from a Status.
+ * {status, outcome, object, reason, message}. outcome is 'ok', 'signed-out' or one of the
+ * outcomes above; object is the parsed JSON answer; reason and message come from a Status.
  *
  * Nothing Kubernetes answered is retried: its answer is the answer, and a change that
  * failed is the caller's to make again, after the user has seen why. (A change with a
@@ -172,7 +182,7 @@ export async function k8s(path, { method = 'GET', body, contentType = 'applicati
   const status = object && object.kind === 'Status' ? object : {};
   return {
     status: res.status,
-    outcome: res.ok ? 'ok' : outcomes[res.status] || 'error',
+    outcome: outcomeOf(res),
     object,
     reason: status.reason || '',
     message: status.message || '',

@@ -425,25 +425,29 @@ func follow(tab context.Context, page, target string) {
 }
 
 // atJoinPage waits for Room Pass's join form and returns its URL. If it never comes,
-// it fails with where the browser is instead, and what that page says.
+// it fails with where the browser is instead, and what that page says. One script reads all
+// three: the browser is still following redirects, and the page a second question reaches
+// need not be the one that answered the first.
 func atJoinPage(tab context.Context) string {
 	GinkgoHelper()
-	var location, text string
+	var at struct {
+		Location string `json:"location"`
+		Text     string `json:"text"`
+		Form     bool   `json:"form"`
+	}
 	Eventually(func() bool {
 		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 		defer cancel()
-		var err error
-		if location, err = chromedp.Run(ctx, chromedp.Location()); err != nil {
-			return false
-		}
-		if text, err = chromedp.Run(ctx, chromedp.Evaluate[string](`document.body ? document.body.innerText : ''`)); err != nil {
-			return false
-		}
-		form, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.readyState === 'complete' && !!document.getElementById('rp-name')`))
-		return err == nil && form
-	}).WithTimeout(20*time.Second).WithPolling(250*time.Millisecond).Should(BeTrue(),
-		"no join form; the browser is at %s, which says:\n%.600s", location, text)
-	return location
+		raw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify({
+			location: location.href,
+			text: document.body ? document.body.innerText : '',
+			form: document.readyState === 'complete' && !!document.getElementById('rp-name'),
+		})`))
+		return err == nil && json.Unmarshal([]byte(raw), &at) == nil && at.Form
+	}).WithTimeout(20*time.Second).WithPolling(250*time.Millisecond).Should(BeTrue(), func() string {
+		return fmt.Sprintf("no join form; the browser is at %s, which says:\n%.600s", at.Location, at.Text)
+	})
+	return at.Location
 }
 
 // joinPage reads Room Pass's join form: the code the page says was scanned, and
