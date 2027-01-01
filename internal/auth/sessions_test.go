@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2/server"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
@@ -150,8 +153,8 @@ func TestEachPersonSeesTheirOwnSessions(t *testing.T) {
 			{other, []string{"Firefox on Linux"}},
 		} {
 			list := want.who.list()
-			if got := devices(list); !slices.Equal(got, want.devices) || list.Total != len(want.devices) {
-				t.Errorf("listed %q of %d, want %q", got, list.Total, want.devices)
+			if got := devices(list); !slices.Equal(got, want.devices) || list.More {
+				t.Errorf("listed %q, more: %v, want %q", got, list.More, want.devices)
 			}
 			for i, s := range list.Sessions {
 				if s.Current != (i == 0) {
@@ -247,11 +250,11 @@ func TestSignOutHereEndsOneSession(t *testing.T) {
 		assertSignedIn(t, "after signing out here", false, here, copied)
 		assertSignedIn(t, "after signing out here", true, there, other)
 	}
-	if !live(t.Context()) {
+	if live(t.Context()) != nil {
 		t.Error("a response of the person's other session was ended")
 	}
-	if list := there.list(); list.Total != 1 {
-		t.Errorf("%d sessions are left, want 1", list.Total)
+	if list := there.list(); len(list.Sessions) != 1 || list.More {
+		t.Errorf("%d sessions are left, want 1", len(list.Sessions))
 	}
 }
 
@@ -270,15 +273,15 @@ func TestSignOutEverywhereEndsThePersonsSessions(t *testing.T) {
 			alice := person{h.issuer.URL, "alice"}
 			here, there, copied, other := h.as(alice, firefox), h.as(alice, safari), h.browser(), h.as(person{h.issuer.URL, "bob"}, firefox)
 			copied.setSession(there.cookie(session.CookieName))
-			live := map[*browser]func() bool{}
+			live := map[*browser]func() error{}
 			for _, b := range []*browser{there, other} {
 				s, err := second.sessions.Lookup(h.request(t, b))
 				if err != nil {
 					t.Fatal(err)
 				}
 				watch := second.sessions.Watch(t.Context(), s)
-				live[b] = func() bool { return watch(t.Context()) }
-				if !live[b]() {
+				live[b] = func() error { return watch(t.Context()) }
+				if live[b]() != nil {
 					t.Fatal("a response of an open session is not live, so this tests nothing")
 				}
 			}
@@ -298,14 +301,14 @@ func TestSignOutEverywhereEndsThePersonsSessions(t *testing.T) {
 				assertSignedIn(t, "after signing out everywhere", false, here, there, copied)
 				assertSignedIn(t, "after signing out everywhere", true, other, again)
 			}
-			if live[there]() {
+			if !errors.Is(live[there](), session.ErrNoSession) {
 				t.Error("a response of another session of the person, at the other pod, goes on")
 			}
-			if !live[other]() {
+			if live[other]() != nil {
 				t.Error("somebody else's response was ended")
 			}
-			if list := again.list(); list.Total != 1 {
-				t.Errorf("after signing in again, %d sessions are open, want 1", list.Total)
+			if list := again.list(); len(list.Sessions) != 1 {
+				t.Errorf("after signing in again, %d sessions are open, want 1", len(list.Sessions))
 			}
 		})
 	}
@@ -356,7 +359,7 @@ func TestTheFormsNeedTheSessionsProof(t *testing.T) {
 			if resp.header.Get(interruption.Header) == "" || !strings.HasPrefix(resp.header.Get("Content-Type"), "text/html") {
 				t.Errorf("%s, %s: a person gets no page that says what krm-foyer refused: %v", end, name, resp.header)
 			}
-			if victim.list().Total != 2 || other.list().Total != 1 {
+			if len(victim.list().Sessions) != 2 || len(other.list().Sessions) != 1 {
 				t.Fatalf("%s, %s: ended a session", end, name)
 			}
 		}
@@ -437,8 +440,12 @@ func TestAnotherSiteSignsNobodyOut(t *testing.T) {
 		for target, body := range map[string]string{
 			"/auth/logout": "", "/auth/logout/everywhere": "", "/auth/sessions": "end=here&csrf=x", "/auth/sessions?": "end=everywhere&csrf=x",
 		} {
+			want := http.StatusForbidden
+			if target == "/auth/logout/everywhere" {
+				want = http.StatusUnauthorized // it needs a session before anything else
+			}
 			resp := without.post(target, formMedia, body, header)
-			if len(resp.header.Values("Set-Cookie")) != 0 || resp.code < 400 {
+			if len(resp.header.Values("Set-Cookie")) != 0 || resp.code != want {
 				t.Errorf("POST %s with %v: answered %d and Set-Cookie %q", target, header, resp.code, resp.header.Values("Set-Cookie"))
 			}
 			if strings.Contains(resp.body, "You are signed out") {
@@ -541,8 +548,8 @@ func TestPeopleAreToldApartByIssuerAndSubject(t *testing.T) {
 		browsers[i] = h.as(who, firefox)
 	}
 	for i, b := range browsers {
-		if list := b.list(); list.Total != 1 || len(list.Sessions) != 1 {
-			t.Errorf("%q sees %d sessions, want their own", everybody[i], list.Total)
+		if list := b.list(); len(list.Sessions) != 1 {
+			t.Errorf("%q sees %d sessions, want their own", everybody[i], len(list.Sessions))
 		}
 	}
 	for i, b := range browsers {
@@ -595,8 +602,8 @@ func TestASubjectIsNotMarkup(t *testing.T) {
 	}
 }
 
-// However many sessions somebody has, the page shows a hundred of them and says how many more
-// there are. Signing out everywhere ends every one, those not shown too.
+// However many sessions somebody has, the page shows a hundred of them and says that there may be
+// more. Signing out everywhere ends every one, those not shown too.
 func TestVeryManySessions(t *testing.T) {
 	const others = 1700
 	h, valkey := newRecordedHarness(t)
@@ -612,12 +619,12 @@ func TestVeryManySessions(t *testing.T) {
 		}
 	}
 	list := oldest.list()
-	if len(list.Sessions) != 100 || list.Total != others+2 || !list.Sessions[0].Current {
-		t.Errorf("listed %d of %d, its own first: %v", len(list.Sessions), list.Total, list.Sessions[0].Current)
+	if len(list.Sessions) != 100 || !list.More || !list.Sessions[0].Current {
+		t.Errorf("listed %d, more: %v, its own first: %v", len(list.Sessions), list.More, list.Sessions[0].Current)
 	}
 	page := oldest.page()
-	if strings.Count(page.body, "<li>") != 100 || !strings.Contains(page.body, fmt.Sprintf("And %d more", others+2-100)) {
-		t.Errorf("the page shows %d sessions, and does not say how many more there are", strings.Count(page.body, "<li>"))
+	if strings.Count(page.body, "<li>") != 100 || !strings.Contains(page.body, `id="more"`) {
+		t.Errorf("the page shows %d sessions, and does not say that there may be more", strings.Count(page.body, "<li>"))
 	}
 	if len(page.body) > 100<<10 {
 		t.Errorf("the page is %d bytes", len(page.body))
@@ -654,8 +661,13 @@ func TestWithoutAStoreThereIsNoList(t *testing.T) {
 		}
 	}
 	resp := here.signOut("everywhere", csrf)
-	if resp.code != http.StatusNotImplemented || !strings.Contains(resp.body, "Nothing was ended") || !strings.Contains(resp.body, `id="here"`) {
+	if resp.code != http.StatusNotImplemented || !strings.Contains(resp.body, "Nothing was ended") || !strings.Contains(resp.body, `id="here"`) ||
+		!strings.Contains(resp.body, "<title>Not done: Where you are signed in") || !strings.Contains(resp.body, `<p role="alert">Nothing was ended`) {
 		t.Errorf("everywhere, by the page: %d\n%s", resp.code, resp.body)
+	}
+	// Who is not signed in hears that first.
+	if resp := h.browser().everywhere(csrf); resp.code != http.StatusUnauthorized {
+		t.Errorf("everywhere, without a session: %d", resp.code)
 	}
 	assertSignedIn(t, "after everywhere was refused", true, here, there)
 	if resp := here.signOut("here", csrf); resp.code != http.StatusOK || strings.Contains(resp.body, "not confirmed") {
@@ -729,8 +741,18 @@ func TestSignOutWithACookieThatDoesNotOpen(t *testing.T) {
 	h.restart(testKeys(t, strangerKey))
 
 	resp := here.signOut("everywhere", csrf)
-	if resp.code != http.StatusUnauthorized || !strings.Contains(resp.body, "<h1>You are not signed in</h1>") || !strings.Contains(resp.body, "could not tell whose") {
+	if resp.code != http.StatusUnauthorized || !strings.Contains(resp.body, "could not tell whose") {
 		t.Errorf("everywhere: %d\n%s", resp.code, resp.body)
+	}
+	for name, page := range map[string]response{"everywhere": resp, "the page after it": here.get("/auth/logged-out?confirmed=false"), "the same, plain": here.get("/auth/logged-out")} {
+		if !strings.Contains(page.body, "cookie that this site cannot open") {
+			t.Errorf("%s does not say what is the matter:\n%s", name, page.body)
+		}
+		for _, claim := range []string{"You are signed out", "You are not signed in", "no session", "no open session", "ended"} {
+			if strings.Contains(page.body, claim) {
+				t.Errorf("%s claims %q:\n%s", name, claim, page.body)
+			}
+		}
 	}
 	here.setSession(cookie)
 	resp = here.signOut("here", csrf)
@@ -748,6 +770,192 @@ func TestSignOutWithACookieThatDoesNotOpen(t *testing.T) {
 	h.restart(keys)
 	here.setSession(cookie)
 	assertSignedIn(t, "at a process with the key", true, here)
+}
+
+// While the store cannot say whether a session is open, at a pod that never saw it or long after,
+// its browser can still be signed out: the page has the button, and what it needs. It shows nothing
+// of the session, since the cookie may be one that ended long ago, in whoever's hands.
+func TestSignOutWhileTheStoreCannotSay(t *testing.T) {
+	for _, when := range []string{"at a pod that never saw it", "after the grace", "with a cookie that ended"} {
+		t.Run(when, func(t *testing.T) {
+			h, valkey := newRecordedHarness(t)
+			b := h.as(person{h.issuer.URL, "alice"}, firefox)
+			_, s := b.session()
+			cookie := b.cookie(session.CookieName)
+			if when == "with a cookie that ended" {
+				b.logout(s.CSRFToken)
+				b.setSession(cookie)
+			}
+			valkey.Close()
+			if when == "after the grace" {
+				h.clock.Advance(11 * time.Minute)
+			} else {
+				h.restart(h.keys)
+			}
+			if code, _ := b.session(); code != http.StatusServiceUnavailable {
+				t.Fatalf("/auth/session answers %d, so this tests nothing", code)
+			}
+			if resp := b.listed(); resp.code != http.StatusServiceUnavailable || strings.Contains(resp.body, s.CSRFToken) {
+				t.Errorf("the list: %d %s", resp.code, resp.body)
+			}
+			if resp := b.get("/auth/logged-out"); resp.code != http.StatusServiceUnavailable || strings.Contains(resp.body, "You are signed out") {
+				t.Errorf("the page after a logout: %d\n%s", resp.code, resp.body)
+			}
+			everywhere := b.everywhere(s.CSRFToken)
+			if everywhere.code != http.StatusServiceUnavailable || !strings.Contains(everywhere.body, "not confirmed") || strings.Contains(everywhere.body, "you are not signed out") {
+				t.Errorf("everywhere, by code: %d %s", everywhere.code, everywhere.body)
+			}
+			for name, page := range map[string]response{"the page": b.page(), "everywhere": b.signOut("everywhere", s.CSRFToken), "an old page's form": b.signOut("here", "old")} {
+				if want := http.StatusServiceUnavailable; page.code != want && name != "an old page's form" || page.header.Get(interruption.Header) == "" {
+					t.Errorf("%s: %d, want %d, and %s", name, page.code, want, page.header)
+				}
+				if !strings.Contains(page.body, `id="here"`) || !strings.Contains(page.body, "cannot reach its record") || !strings.Contains(page.body, s.CSRFToken) {
+					t.Errorf("%s offers no way out, or does not say why it shows no list:\n%s", name, page.body)
+				}
+				for _, told := range []string{"alice", "<time", "You are signed in as", `id="everywhere"`, "Firefox"} {
+					if strings.Contains(page.body, told) {
+						t.Errorf("%s shows %q:\n%s", name, told, page.body)
+					}
+				}
+			}
+			if page := b.page(); page.header.Get("Retry-After") == "" {
+				t.Error("the page does not say when to try again")
+			}
+			out := b.signOut("here", s.CSRFToken)
+			if out.code != http.StatusOK || !strings.Contains(out.body, "not confirmed everywhere") || b.cookie(session.CookieName) != "" {
+				t.Errorf("signing out: %d, cookie %q\n%s", out.code, b.cookie(session.CookieName), out.body)
+			}
+		})
+	}
+}
+
+// "Everywhere" cannot reach a pod that is cut off from the store, and the page says so.
+func TestEverywhereSaysWhatItCannotReach(t *testing.T) {
+	h, _ := newRecordedHarness(t)
+	b := h.as(person{h.issuer.URL, "alice"}, firefox)
+	if page := b.signOut("everywhere", b.csrf()); !strings.Contains(page.body, "up to 10 minutes") || strings.Contains(page.body, "have ended, in every browser") {
+		t.Errorf("the page:\n%s", page.body)
+	}
+}
+
+// An open live view is use, as requests are, and the browser in front of the person is in use now.
+func TestLastUsed(t *testing.T) {
+	h, valkey := newRecordedHarness(t)
+	alice := person{h.issuer.URL, "alice"}
+	laptop, phone := h.as(alice, firefox), h.as(alice, safari)
+	s, err := h.sessions.Lookup(h.request(t, laptop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := h.sessions.Watch(t.Context(), s)
+	writes := 0
+	valkey.Server().SetPreHook(func(_ *server.Peer, c string, _ ...string) bool {
+		if c == "SET" {
+			writes++
+		}
+		return false
+	})
+	for range 50 {
+		h.clock.Advance(time.Minute)
+		if live(t.Context()) != nil {
+			t.Fatal("the live view ended")
+		}
+	}
+	used := func() time.Duration { return h.clock.Now().Sub(phone.list().Sessions[1].LastUsedAt) }
+	for range 100 { // it is written after the answer
+		if used() <= 6*time.Minute {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := used(); got > 6*time.Minute {
+		t.Errorf("a browser with an open live view was last used %v ago", got)
+	}
+	if writes > 11 {
+		t.Errorf("50 minutes of a live view wrote %d times, want once in 5 minutes", writes)
+	}
+	if got := phone.list().Sessions[0].LastUsedAt; !got.Equal(h.clock.Now()) {
+		t.Errorf("the browser that asks was last used at %v, and it is %v", got, h.clock.Now())
+	}
+	first, _, _ := strings.Cut(phone.page().body, "</li>")
+	if !strings.Contains(first, "<dd>Now</dd>") {
+		t.Errorf("the page does not say that this browser is in use now:\n%s", first)
+	}
+}
+
+// A lower session lifetime applies to sessions of before. Those that it ends are not open.
+func TestALoweredLifetimeEndsWhatIsListed(t *testing.T) {
+	h, _ := newRecordedHarness(t)
+	alice := person{h.issuer.URL, "alice"}
+	old := h.as(alice, safari)
+	h.clock.Advance(40 * time.Minute)
+	laptop := h.as(alice, firefox)
+	h.absolute = 30 * time.Minute
+	h.route(h.pod(sessionKey))
+	assertSignedIn(t, "with the lower lifetime", false, old)
+	if list := laptop.list(); !slices.Equal(devices(list), []string{"Firefox on Linux"}) || list.More {
+		t.Errorf("listed %q, more: %v", devices(list), list.More)
+	}
+}
+
+// The times of the list are in UTC, whatever the zone of the pod.
+func TestTheListIsInUTC(t *testing.T) {
+	zone := time.Local
+	time.Local = time.FixedZone("elsewhere", 3*60*60)
+	t.Cleanup(func() { time.Local = zone })
+	h, _ := newRecordedHarness(t)
+	resp := h.as(person{h.issuer.URL, "alice"}, firefox).listed()
+	if strings.Contains(resp.body, "+03:00") || strings.Count(resp.body, `Z"`) != 3 {
+		t.Errorf("the list: %s", resp.body)
+	}
+	if got := resp.header.Get("Vary"); got != "Accept" {
+		t.Errorf("Vary is %q, and the answer depends on Accept", got)
+	}
+}
+
+// Signing out here does not sign out of the issuer, and the person hears it before and after.
+func TestThePagesSpeakOfTheSignInService(t *testing.T) {
+	h, _ := newRecordedHarness(t)
+	b := h.as(person{h.issuer.URL, "alice"}, firefox)
+	before := b.page()
+	for name, page := range map[string]response{"before": before, "after": b.signOut("here", b.csrf())} {
+		if !strings.Contains(page.body, "sign-in service itself") || !strings.Contains(page.body, "without asking for your password") {
+			t.Errorf("%s:\n%s", name, page.body)
+		}
+	}
+	for _, described := range []string{`<button type="submit" id="here" aria-describedby="about-here">`, `<p id="about-here">`,
+		`<button type="submit" id="everywhere" aria-describedby="about-everywhere">`, `<p id="about-everywhere">`} {
+		if !strings.Contains(before.body, described) {
+			t.Errorf("the page has no %s", described)
+		}
+	}
+}
+
+// Two forms that were sent at once, or an old page: the first ends the session, and what the
+// second hears is about a session that ended, never about the store.
+func TestTheListOfASessionThatEndsMeanwhile(t *testing.T) {
+	h, valkey := newRecordedHarness(t)
+	alice := person{h.issuer.URL, "alice"}
+	b, other := h.as(alice, firefox), h.as(alice, safari)
+	s, err := h.sessions.Lookup(h.request(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It ends at another pod, between the question whether it is open and the list.
+	ended := false
+	valkey.Server().SetPreHook(func(_ *server.Peer, c string, _ ...string) bool {
+		if c == "ZRANGE" && !ended {
+			ended = true
+			if err := h.store.End(t.Context(), sessionstore.ID{Person: sessionstore.PersonOf(s.Issuer, s.Subject), Handle: s.Handle()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return false
+	})
+	if resp := b.listed(); resp.code != http.StatusUnauthorized || !ended {
+		t.Errorf("the list: %d %s", resp.code, resp.body)
+	}
+	assertSignedIn(t, "afterwards", true, other)
 }
 
 // The page after a logout is open to anybody's link. It looks whether it is true, and never
@@ -776,7 +984,8 @@ func TestThePageClaimsNoCauseItDoesNotKnow(t *testing.T) {
 			t.Errorf("it claims %q:\n%s", claim, page.body)
 		}
 	}
-	if !strings.Contains(page.body, "not confirmed everywhere") || !strings.Contains(page.body, "until that session expires") {
+	// Anybody can link to it, also after a sign-out that was confirmed.
+	if !strings.Contains(page.body, "If you signed out just now, that is not confirmed everywhere.") || !strings.Contains(page.body, "until that session expires") {
 		t.Errorf("it does not say what may still be so:\n%s", page.body)
 	}
 	// Without a store there is nothing that could confirm it, and no such answer either.

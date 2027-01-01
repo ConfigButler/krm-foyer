@@ -1,10 +1,17 @@
 {{define "time"}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2 January 2006, 15:04 MST"}}</time>{{end}}
-{{template "top" "Where you are signed in"}}
+{{if .Problem}}{{template "top" "Not done: Where you are signed in"}}{{else}}{{template "top" "Where you are signed in"}}{{end}}
     <h1>Where you are signed in</h1>
+    {{- if not .Unsure}}
     <p class="lede">You are signed in as {{.User}}.</p>
+    {{- end}}
     {{- if .Problem}}
     <p role="alert">{{.Problem}}</p>
     {{- end}}
+
+    {{- if .Unsure}}
+    <p id="no-list">This site cannot reach its record of who is signed in just now. So it cannot show where you are signed in,
+      or say whether you still are in this browser. You can sign out here all the same.</p>
+    {{- else}}
 
     <h2>Your open sessions</h2>
     {{- if .List}}
@@ -14,14 +21,14 @@
         <strong>{{.Device}}</strong>{{if .Current}} <span class="current">This browser</span>{{end}}
         <dl>
           <dt>Signed in</dt> <dd>{{template "time" .SignedInAt}}</dd>
-          <dt>Last used</dt> <dd>{{template "time" .LastUsedAt}}</dd>
+          <dt>Last used</dt> <dd>{{if .Current}}Now{{else}}{{template "time" .LastUsedAt}}{{end}}</dd>
           <dt>Ends</dt> <dd>{{template "time" .EndsAt}}</dd>
         </dl>
       </li>
       {{- end}}
     </ul>
-    {{- if .More}}
-    <p id="more">And {{.More}} more, which signed in earlier.</p>
+    {{- if .List.More}}
+    <p id="more">These are the latest. There may be more, from earlier. Signing out everywhere ends those too.</p>
     {{- end}}
     <p>“Last used” can be a few minutes behind. A session ends by itself at the time shown, or sooner if you sign out.</p>
     {{- else}}
@@ -33,6 +40,7 @@
       sign you out there. Each session ends by itself.</p>
     {{- end}}
     <p>You signed in here on {{template "time" .SignedInAt}}. This session ends on {{template "time" .EndsAt}}.</p>
+    {{- end}}
     {{- end}}
 
     <h2>Sign out</h2>

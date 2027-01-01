@@ -224,6 +224,10 @@ func (rs *records) stream(ctx context.Context, s Session) error {
 	}
 	rs.mu.Unlock()
 	if q.wait(wait) {
+		if q.err == nil && q.answer != nil {
+			// Who follows something uses the session, as who asks does. The check does not wait for it.
+			go rs.used(ctx, s, *q.answer)
+		}
 		return q.err
 	}
 	rs.metrics.StoreQuestion(metrics.StoreBusy, 0)

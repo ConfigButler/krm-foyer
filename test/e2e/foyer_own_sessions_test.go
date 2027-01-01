@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,7 +25,7 @@ type openSessions struct {
 		Current bool   `json:"current"`
 		Device  string `json:"device"`
 	} `json:"sessions"`
-	Total int `json:"total"`
+	More bool `json:"more"`
 }
 
 // devices are those of the list, this browser's own between brackets.
@@ -117,7 +116,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 				who.b = who.b.by(d.transport)
 				list := sessionsOf(ctx, who)
 				Expect(list.devices()).To(Equal(want.devices))
-				Expect(list.Total).To(Equal(len(want.devices)))
+				Expect(list.More).To(BeFalse())
 				page := who.b.do(ctx, http.MethodGet, "/auth/sessions", nil, http.Header{"Sec-Fetch-Dest": {"document"}})
 				Expect(page.Code).To(Equal(http.StatusOK))
 				Expect(strings.Count(string(page.Body), "<li>")).To(Equal(len(want.devices)))
@@ -282,7 +281,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		handle := personOf(ctx, alices.b).handles()[0]
 		names := url.Values{"issuer": {who.Issuer}, "subject": {who.Subject}, "sub": {who.Subject}, "user": {alice}, "email": {alice}, "handle": {handle}, "session": {handle}}
 		shown := bobs.b.do(ctx, http.MethodGet, "/auth/sessions?"+names.Encode(), nil, http.Header{"Accept": {"application/json"}, "Impersonate-User": {alice}, "X-Remote-User": {alice}})
-		Expect(string(shown.Body)).To(And(ContainSubstring(`"total":1`), Not(ContainSubstring("iPhone"))))
+		Expect(string(shown.Body)).To(And(ContainSubstring(`"more":false`), Not(ContainSubstring("iPhone"))))
 		names.Set("end", "everywhere")
 		names.Set("csrf", bobs.csrf)
 		Expect(submit(ctx, bobs.b, names, nil).Code).To(Equal(http.StatusOK))
@@ -313,7 +312,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		Expect(string(page.Body)).NotTo(Or(ContainSubstring("<script"), ContainSubstring("onerror"), ContainSubstring("AAAA")))
 	}, SpecTimeout(2*time.Minute))
 
-	It("Somebody with more sessions than the page shows is told how many more there are, and signing out everywhere ends every one", func(ctx SpecContext) {
+	It("Somebody with more sessions than the page shows is told that there may be more, and signing out everywhere ends every one", func(ctx SpecContext) {
 		const many = 110
 		cleared(ctx, alice, bob)
 		doors := fx.doorsTo(ctx, "krm-foyer")
@@ -323,9 +322,9 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		list := sessionsOf(ctx, all[0])
 		Expect(list.Sessions).To(HaveLen(100))
 		Expect(list.Sessions[0].Current).To(BeTrue())
-		Expect(list.Total).To(Equal(many))
+		Expect(list.More).To(BeTrue())
 		page := all[0].b.get(ctx, "/auth/sessions")
-		Expect(string(page.Body)).To(ContainSubstring(fmt.Sprintf("And %d more", many-100)))
+		Expect(string(page.Body)).To(ContainSubstring("There may be more"))
 		Expect(everywhere(ctx, all[0]).Code).To(Equal(http.StatusNoContent))
 		inParallel(many, 8, func(i int) {
 			Expect(all[i].b.get(ctx, "/auth/session").Code).To(Equal(http.StatusUnauthorized), "session %d goes on", i)
@@ -337,6 +336,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		cleared(ctx, alice)
 		doors := fx.doorsTo(ctx, "krm-foyer")
 		here, there := signInAs(ctx, doors[0].browser(), alice, firefoxAgent), signInAs(ctx, doors[0].browser(), alice, iphoneAgent)
+		away := signInAs(ctx, doors[0].browser(), alice, firefoxAgent)
 		fx.stopValkey(ctx)
 		page := here.b.get(ctx, "/auth/sessions")
 		Expect(page.Code).To(Equal(http.StatusServiceUnavailable), "%s", page.Body)
@@ -354,6 +354,15 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		Expect(out.Code).To(Equal(http.StatusOK))
 		Expect(string(out.Body)).To(ContainSubstring("not confirmed everywhere"))
 		Expect(here.b.cookie(sessionCookie)).To(BeEmpty())
+
+		By("and a pod that never saw the session cannot say whether it is open, and signs out all the same")
+		away.b = away.b.by(doors[1].transport)
+		Expect(away.b.get(ctx, "/auth/session").Code).To(Equal(http.StatusServiceUnavailable))
+		unsure := away.b.get(ctx, "/auth/sessions")
+		Expect(unsure.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(string(unsure.Body)).To(And(ContainSubstring("You can sign out here all the same"), ContainSubstring(away.csrf), Not(ContainSubstring(alice))))
+		Expect(submit(ctx, away.b, url.Values{"end": {"here"}, "csrf": {away.csrf}}, nil).Code).To(Equal(http.StatusOK))
+		Expect(away.b.cookie(sessionCookie)).To(BeEmpty())
 
 		By("and once it is back, a new try does it")
 		fx.startValkey(ctx)

@@ -255,6 +255,20 @@ func (m *Manager) fromCookie(r *http.Request) (Session, error) {
 	return s, nil
 }
 
+// Claimed returns the session that r's one cookie holds, or ErrNoSession. It does not ask the
+// store, so the session may have ended, and nothing may be told or done for it. It is for
+// offering to sign out while the store cannot be asked.
+func (m *Manager) Claimed(r *http.Request) (Session, error) { return m.fromCookie(r) }
+
+// Unreadable reports whether r has a session cookie that this process cannot open. Another
+// process may have the key, so it says nothing about the session.
+func (m *Manager) Unreadable(r *http.Request) bool {
+	return slices.ContainsFunc(r.CookiesNamed(CookieName), func(c *http.Cookie) bool {
+		_, err := m.unseal(c.Value)
+		return err != nil
+	})
+}
+
 // Use returns the session r belongs to if r may act on it: Lookup, then
 // CheckMutation.
 func (m *Manager) Use(r *http.Request) (Session, error) {
@@ -305,7 +319,7 @@ func (m *Manager) End(w http.ResponseWriter, r *http.Request) (confirmed bool) {
 }
 
 // Sessions returns the open sessions of s's person, the latest login first, and how many
-// there are: the list is cut at a hundred, and s is always in it. The one whose handle is
+// there are at most: the list is cut at a hundred, and s is always in it. The one whose handle is
 // s.Handle() is s. It answers ErrUnavailable when the store cannot be asked, and without a
 // store.
 func (m *Manager) Sessions(ctx context.Context, s Session) (open []sessionstore.Open, total int, err error) {

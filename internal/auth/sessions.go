@@ -28,10 +28,10 @@ var (
 
 // openSessions is GET /auth/sessions as JSON: the open sessions of the user.
 type openSessions struct {
-	// Sessions has the user's own first, and then the latest login first. It is cut at a
-	// hundred; Total is how many there are.
+	// Sessions has the user's own first, and then the latest login first. It is cut at a hundred.
 	Sessions []openSession `json:"sessions"`
-	Total    int           `json:"total"`
+	// More is that there may be others. How many is not known without reading each of them.
+	More bool `json:"more"`
 }
 
 // openSession is one of them. It holds nothing that names the session, in the store or
@@ -42,7 +42,7 @@ type openSession struct {
 	// Device is the browser and the system, in words of krm-foyer's own (sessionstore.DeviceOf).
 	Device     string    `json:"device"`
 	SignedInAt time.Time `json:"signedInAt"`
-	// LastUsedAt can be some minutes behind.
+	// LastUsedAt can be some minutes behind. That of the current one is now.
 	LastUsedAt time.Time `json:"lastUsedAt"`
 	EndsAt     time.Time `json:"endsAt"`
 }
@@ -59,12 +59,13 @@ func (a *Auth) openSessions(ctx context.Context, s session.Session) (openSession
 	if own < 0 {
 		return openSessions{}, session.ErrNoSession
 	}
-	list := openSessions{Sessions: make([]openSession, 0, len(open)), Total: total}
+	list := openSessions{Sessions: make([]openSession, 0, len(open)), More: total > len(open)}
 	for i, o := range open {
 		list.Sessions = append(list.Sessions, openSession{Current: i == own, Device: o.Device,
 			SignedInAt: o.Began.UTC(), LastUsedAt: o.Used.UTC(), EndsAt: o.Ends.UTC()})
 	}
 	first := list.Sessions[own]
+	first.LastUsedAt = a.now().UTC()
 	copy(list.Sessions[1:], list.Sessions[:own])
 	list.Sessions[0] = first
 	return list, nil
@@ -80,6 +81,10 @@ func (a *Auth) sessions(w http.ResponseWriter, r *http.Request) {
 		refuse = func(i *interruption.Interruption, w http.ResponseWriter, _ *http.Request) { i.Write(w) }
 	}
 	s, err := a.cfg.Sessions.Lookup(r)
+	if errors.Is(err, session.ErrUnavailable) && !asJSON {
+		a.showWayOut(w, r, a.refusal(err), "")
+		return
+	}
 	if err != nil {
 		refuse(a.refusal(err), w, r)
 		return
@@ -102,15 +107,16 @@ func (a *Auth) sessions(w http.ResponseWriter, r *http.Request) {
 
 // sessionsPage is what sessions.html shows.
 type sessionsPage struct {
-	User string
+	// Unsure is that the store cannot say whether this session is open. Then only Problem and
+	// CSRFToken are set: whoever has the cookie may have no session, and learns nothing of it.
+	Unsure bool
+	User   string
 	// Problem is why what was asked did not happen.
 	Problem string
 	// Recorded is that there is a session store. List is nil without one, and while it
 	// cannot be reached.
 	Recorded bool
 	List     *openSessions
-	// More is how many sessions there are beside those in List.
-	More int
 	// SignedInAt and EndsAt are this session's, as its cookie has them.
 	SignedInAt, EndsAt time.Time
 	// CSRFToken is the proof the forms carry.
@@ -132,10 +138,22 @@ func (a *Auth) showSessions(w http.ResponseWriter, r *http.Request, status int, 
 				status = http.StatusServiceUnavailable
 			}
 		default:
-			page.List, page.More = &list, list.Total-len(list.Sessions)
+			page.List = &list
 		}
 	}
 	pages.RenderForm(w, status, "sessions.html", page)
+}
+
+// showWayOut answers with the page for a browser whose session the store cannot be asked about.
+// It offers to sign out here, which needs no store: the proof for that is in the cookie.
+func (a *Auth) showWayOut(w http.ResponseWriter, r *http.Request, refused *interruption.Interruption, problem string) {
+	s, err := a.cfg.Sessions.Claimed(r)
+	if err != nil {
+		a.refusal(err).Page(w, r)
+		return
+	}
+	refused.Mark(w.Header())
+	pages.RenderForm(w, refused.Status, "sessions.html", sessionsPage{Unsure: true, Problem: problem, CSRFToken: s.CSRFToken})
 }
 
 // maxSignOutForm is how large the body of the page's forms may be: two short fields.
@@ -189,7 +207,7 @@ func (a *Auth) signOut(w http.ResponseWriter, r *http.Request) {
 	if end == "everywhere" {
 		switch err := a.endEverywhere(w, checked); {
 		case errors.Is(err, session.ErrNoSession):
-			pages.Render(w, http.StatusUnauthorized, "logged-out.html", loggedOutPage{NobodyToAsk: true})
+			pages.Render(w, http.StatusUnauthorized, "logged-out.html", loggedOutPage{NobodyToAsk: true, Unreadable: a.cfg.Sessions.Unreadable(r)})
 		case err != nil:
 			a.signOutRefused(w, r, err)
 		default:
@@ -213,7 +231,7 @@ func (a *Auth) signOutRefused(w http.ResponseWriter, r *http.Request, err error)
 	problem := ""
 	switch {
 	case errors.Is(err, session.ErrNoCSRFProof):
-		problem = "Nothing was ended. The page you used was out of date: you signed in again since. This is the current one."
+		problem = "Nothing was ended. The page you used was out of date: somebody signed in again in this browser since. This is the current one."
 	case errors.Is(err, errNotRecorded):
 		problem = "Nothing was ended. This site keeps no record of open sessions, so it cannot sign you out everywhere."
 	case errors.Is(err, errNotConfirmed):
@@ -221,9 +239,14 @@ func (a *Auth) signOutRefused(w http.ResponseWriter, r *http.Request, err error)
 	}
 	refused := a.refusal(err)
 	if problem != "" {
-		if s, err := a.cfg.Sessions.Lookup(r); err == nil {
-			w.Header().Set(interruption.Header, refused.Reason)
+		s, err := a.cfg.Sessions.Lookup(r)
+		if err == nil {
+			refused.Mark(w.Header())
 			a.showSessions(w, r, refused.Status, s, problem)
+			return
+		}
+		if errors.Is(err, session.ErrUnavailable) {
+			a.showWayOut(w, r, refused, problem)
 			return
 		}
 	}
@@ -234,6 +257,10 @@ func (a *Auth) signOutRefused(w http.ResponseWriter, r *http.Request, err error)
 // and the proof of any mutation: an ended one says nothing about whose others to end.
 func (a *Auth) endEverywhere(w http.ResponseWriter, r *http.Request) error {
 	s, err := a.cfg.Sessions.Use(r)
+	if errors.Is(err, session.ErrUnavailable) {
+		// A try of before may have ended it, and lost its answer.
+		return errNotConfirmed
+	}
 	if err != nil {
 		return err
 	}
@@ -267,9 +294,11 @@ type loggedOutPage struct {
 	Unconfirmed bool
 	// Everywhere is that every session of the person was ended.
 	Everywhere bool
-	// NobodyToAsk is that signing out everywhere was asked for without a session, or with a
-	// cookie that this process cannot open.
+	// NobodyToAsk is that signing out everywhere was asked for without a session.
 	NobodyToAsk bool
+	// Unreadable is that the browser has a cookie that this process cannot open. Another may have
+	// the key, so nothing is known about its session.
+	Unreadable bool
 	// StillSignedIn is that the browser has a session after all.
 	StillSignedIn bool
 }
@@ -283,6 +312,6 @@ func (a *Auth) loggedOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pages.Render(w, http.StatusOK, "logged-out.html", loggedOutPage{
-		StillSignedIn: err == nil, Unconfirmed: a.cfg.Sessions.Recorded() && r.URL.Query().Get("confirmed") == "false",
+		StillSignedIn: err == nil, Unreadable: a.cfg.Sessions.Unreadable(r), Unconfirmed: a.cfg.Sessions.Recorded() && r.URL.Query().Get("confirmed") == "false",
 	})
 }

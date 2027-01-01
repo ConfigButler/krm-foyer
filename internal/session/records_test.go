@@ -765,8 +765,8 @@ func TestACookieWithoutARecord(t *testing.T) {
 	wantSession(t, "a cookie from before the store", f.pod(), before.start(t, before.user()), ErrNoSession)
 }
 
-// A request says that its session is used, once every few minutes. A stream does not: a tab
-// that was left open is not somebody at work.
+// A request says that its session is used, and so does an open stream: once every few minutes,
+// however many there are.
 func TestWhenASessionWasLastUsed(t *testing.T) {
 	f := newRecorded(t)
 	p, other := f.pod(), f.pod()
@@ -788,13 +788,26 @@ func TestWhenASessionWasLastUsed(t *testing.T) {
 		t.Errorf("used %v after it began, and written already", got.Sub(began))
 	}
 	f.advance(time.Hour)
-	if !live(t, watch) {
-		t.Fatal("the stream ended")
-	}
-	if got := used(); !got.Equal(began) {
-		t.Error("a stream counts as use")
-	}
 	writes := f.asked("SET")
+	for range 20 {
+		if !live(t, watch) {
+			t.Fatal("the stream ended")
+		}
+	}
+	for range 200 { // it is written once the stream has its answer
+		if used().Equal(f.clock.Now()) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := used(); !got.Equal(f.clock.Now()) {
+		t.Errorf("last used %v ago, and a stream of it is open", f.clock.Now().Sub(got))
+	}
+	if n := writes(); n != 1 {
+		t.Errorf("20 checks of a stream wrote it %d times, want once", n)
+	}
+	f.advance(time.Hour)
+	writes = f.asked("SET")
 	for range 20 {
 		p.mustLookup(t, cookie)
 		other.mustLookup(t, cookie)
