@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
 )
 
 // CookieName is the session cookie. The __Host- prefix makes browsers refuse it
@@ -84,6 +86,8 @@ type Config struct {
 	AbsoluteTimeout time.Duration
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Metrics counts the cookies that name a key not in Keys. Nil leaves it out.
+	Metrics *metrics.Metrics
 }
 
 // Manager issues, opens and ends sessions.
