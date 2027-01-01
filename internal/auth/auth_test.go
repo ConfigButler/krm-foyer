@@ -365,7 +365,7 @@ var keySecrets = sync.OnceValue(func() map[string]string {
 	add := func(key []byte, what string) {
 		for _, spelling := range []string{
 			string(key), base64.StdEncoding.EncodeToString(key), base64.RawStdEncoding.EncodeToString(key),
-			base64.RawURLEncoding.EncodeToString(key), hex.EncodeToString(key), strings.Trim(fmt.Sprint(key), "[]"),
+			base64.RawURLEncoding.EncodeToString(key), hex.EncodeToString(key), strings.Trim(fmt.Sprintf("%d", key), "[]"),
 		} {
 			secrets[spelling] = what
 		}

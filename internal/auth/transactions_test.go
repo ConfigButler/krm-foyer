@@ -456,7 +456,7 @@ func TestUnknownKeyCookiesAreCounted(t *testing.T) {
 		return func() {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api", nil)
 			r.Header.Set("Cookie", cookie)
-			ours.auth.Token(r)
+			_, _ = ours.auth.Token(r)
 		}
 	}
 	check := func(cookie string) func() {
