@@ -351,8 +351,9 @@ type lossy struct {
 	hold atomic.Pointer[func()]
 	// hangs is a server that takes connections and questions, and answers nothing.
 	hangs atomic.Bool
-	// open is how many connections there are, and most is how many there were at once.
-	open, most atomic.Int64
+	// accepted is how many connections were opened, open is how many there are, and most is how
+	// many there were at once.
+	accepted, open, most atomic.Int64
 	// gone is how many times the server was replaced by another at the same address. Whatever
 	// is sent on a connection from before that reaches nobody, and no answer says so.
 	gone atomic.Int64
@@ -385,6 +386,7 @@ func (l *lossy) pass(client net.Conn, server string) {
 		return
 	}
 	defer func() { _ = up.Close() }()
+	l.accepted.Add(1)
 	now := l.open.Add(1)
 	for most := l.most.Load(); now > most && !l.most.CompareAndSwap(most, now); most = l.most.Load() {
 	}
@@ -888,6 +890,123 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 	}
 }
 
+// What a Store can be asked to do, on a session that is there. Each says what it needs once.
+var calls = map[string]func(context.Context, *sessionstore.Store, sessionstore.ID, sessionstore.Record) error{
+	"Record": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, rec sessionstore.Record) error {
+		return s.Record(ctx, id, rec)
+	},
+	"Ask": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, _ sessionstore.Record) error {
+		_, err := s.Ask(ctx, id)
+		return err
+	},
+	"Used": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, rec sessionstore.Record) error {
+		return s.Used(ctx, id, rec)
+	},
+	"End": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, _ sessionstore.Record) error {
+		return s.End(ctx, id)
+	},
+	"EndAll": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, _ sessionstore.Record) error {
+		_, err := s.EndAll(ctx, id.Person)
+		return err
+	},
+	"List": func(ctx context.Context, s *sessionstore.Store, id sessionstore.ID, _ sessionstore.Record) error {
+		_, _, err := s.List(ctx, id.Person, 10)
+		return err
+	},
+}
+
+// A server that says no has answered. It is not asked again, and nobody waits.
+func TestARefusalIsNoSilence(t *testing.T) {
+	last := map[string]string{"Record": "EXEC", "Ask": "ZSCORE", "Used": "SET", "End": "EXEC", "EndAll": "EXEC", "List": "ZCOUNT"}
+	for _, refusal := range []string{"NOPERM no", "NOREPLICAS no", "LOADING no", "READONLY no", "MISCONF no", "ERR no"} {
+		for name, call := range calls {
+			t.Run(name+", "+refusal, func(t *testing.T) {
+				f := newFixture(t)
+				s := f.store()
+				id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+				f.mustRecord(s, id, rec)
+				var asked atomic.Int64
+				f.server.Server().SetPreHook(func(c *server.Peer, got string, _ ...string) bool {
+					if got != last[name] {
+						return false
+					}
+					asked.Add(1)
+					c.WriteError(refusal)
+					return true
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				start := time.Now()
+				if err := call(ctx, s, id, rec); err == nil || !strings.Contains(err.Error(), refusal) {
+					t.Errorf("error = %v, want %q", err, refusal)
+				}
+				if n := asked.Load(); n != 1 {
+					t.Errorf("it was asked %d times, want once", n)
+				}
+				if took := time.Since(start); took > time.Second {
+					t.Errorf("it took %v", took)
+				}
+			})
+		}
+	}
+}
+
+// Each of the two attempts has half the time: a server that answers within that is asked
+// once if the connection is good, and still in time if it was not. The second attempt has a
+// connection of its own every time, and Close closes those too.
+func TestEachAttemptHasHalfTheTime(t *testing.T) {
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			between := newLossy(t, f.server.Addr())
+			s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			if _, err := s.Ask(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			var asked atomic.Int64
+			f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+				switch got {
+				case "GETRANGE", "MULTI", "SET", "ZRANGE":
+				default:
+					return false
+				}
+				if asked.Add(1) == 1 {
+					time.Sleep(600 * time.Millisecond)
+				}
+				return false
+			})
+			for i, want := range []string{"a good connection", "one that leads nowhere", "and again"} {
+				if i > 0 {
+					between.gone.Add(1)
+				}
+				asked.Store(0)
+				opened := between.accepted.Load()
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				if err := call(ctx, s, id, rec); err != nil {
+					t.Errorf("%s: %v", want, err)
+				}
+				cancel()
+				if n := between.accepted.Load() - opened; i == 0 && n != 0 {
+					t.Errorf("%s: %d new ones, so there was a second attempt", want, n)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+			for range 200 {
+				if between.open.Load() == 0 {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Errorf("%d connections are open after Close", between.open.Load())
+		})
+	}
+}
+
 // The first attempt at a login got no answer in time, the second did, and then the first is
 // carried out after all: the network can hold it for minutes. Whatever ended the session in
 // between, it stays ended.
@@ -1009,9 +1128,9 @@ func TestTwoAttemptsAtOneLogin(t *testing.T) {
 // A second attempt takes its time out of what the caller gives, and its connections are
 // counted: neither a crowd nor a server that hangs costs more than that.
 func TestACrowdOpensFewConnections(t *testing.T) {
-	// The pools hold 96 connections at most. One that they closed counts here until the other
+	// The pools hold 112 connections at most. One that they closed counts here until the other
 	// side has seen it, so the limit is higher, and far below one for each of the crowd.
-	const crowd, wait, connections = 400, 600 * time.Millisecond, 96 * 2
+	const crowd, wait, connections = 400, 600 * time.Millisecond, 112 * 2
 	id := sessionstore.ID{Person: jane, Handle: "laptop"}
 	for _, hangs := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hangs: %v", hangs), func(t *testing.T) {

@@ -175,9 +175,10 @@ func TestSessionEndingBeforeTheAnswer(t *testing.T) {
 	closedWithin(t, cancelled, "the request to the API server was not cancelled")
 }
 
-// A session check that does not answer in time counts as a session that has ended:
-// fail closed, even if the answer, when it comes, says the session is live.
-func TestAHangingSessionCheckCountsAsEnded(t *testing.T) {
+// A session check that does not answer in time is never taken for a yes: the response is cut
+// short, even if the answer, when it comes, says the session is live. Why it was cut says that
+// nobody knew, and not that the session had ended.
+func TestAHangingSessionCheckIsNoYes(t *testing.T) {
 	api, sent, cancelled := streamingAPIServer(t, true)
 	hanging := credentials{token: userToken, live: func(ctx context.Context) bool {
 		<-ctx.Done()
@@ -188,6 +189,9 @@ func TestAHangingSessionCheckCountsAsEnded(t *testing.T) {
 	<-sent
 	readsAborted(t, body)
 	closedWithin(t, cancelled, "the request to the API server was not cancelled")
+	if !strings.Contains(f.logs.String(), `"cause":"session_unknown"`) {
+		t.Errorf("no log line names why the response was cut short:\n%s", f.logs)
+	}
 }
 
 // A browser that stops reading cannot keep a response open past the end of its

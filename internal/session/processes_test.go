@@ -104,7 +104,7 @@ func (p process) login(t *testing.T, cookies ...*http.Cookie) *http.Cookie {
 }
 
 // stream opens a response on p with cookie, and returns whether it may go on.
-func (p process) stream(t *testing.T, cookie *http.Cookie) func(context.Context) bool {
+func (p process) stream(t *testing.T, cookie *http.Cookie) func(context.Context) error {
 	t.Helper()
 	s, err := p.Lookup(carrying(cookie))
 	if err != nil {
@@ -140,7 +140,7 @@ func TestEndReachesEveryProcess(t *testing.T) {
 		for handles := range pods {
 			t.Run(name+" on "+[]string{"the first", "the second"}[handles], func(t *testing.T) {
 				cookie, other := pods[0].login(t), pods[1].login(t)
-				var mine, theirs []func(context.Context) bool
+				var mine, theirs []func(context.Context) error
 				for _, p := range pods {
 					mine = append(mine, p.stream(t, cookie), p.stream(t, cookie))
 					theirs = append(theirs, p.stream(t, other))
@@ -148,7 +148,7 @@ func TestEndReachesEveryProcess(t *testing.T) {
 				end(pods[handles], cookie)
 				deadline := time.Now().Add(3 * time.Second)
 				for i, live := range mine {
-					for live(t.Context()) {
+					for live(t.Context()) == nil {
 						if time.Now().After(deadline) {
 							t.Fatalf("a response on process %d went on", i/2)
 						}
@@ -156,12 +156,12 @@ func TestEndReachesEveryProcess(t *testing.T) {
 					}
 				}
 				for i, live := range theirs {
-					if !live(t.Context()) {
+					if live(t.Context()) != nil {
 						t.Errorf("another user's response on process %d ended", i)
 					}
 				}
 				for i, p := range pods {
-					if !p.stream(t, cookie)(t.Context()) {
+					if p.stream(t, cookie)(t.Context()) != nil {
 						t.Errorf("a copy of the cookie is no session on process %d", i)
 					}
 				}

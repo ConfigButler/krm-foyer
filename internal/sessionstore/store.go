@@ -123,8 +123,10 @@ var keyPrefix = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
 const (
 	// Questions is how many calls of Ask can be under way at once: each has a connection. One
-	// more waits for a connection, out of the time that its context gives it.
-	Questions = 32
+	// more waits for a connection, out of the time that its context gives it. Writes is that
+	// for all other calls together, with some to spare (writeConnections).
+	Questions, Writes = 32, 16
+	writeConnections  = Writes + idleConnections
 	// idleConnections is how many connections stay open while nothing is asked: for Ask, and
 	// for everything else.
 	idleConnections = 8
@@ -172,8 +174,8 @@ func New(cfg Config) (*Store, error) {
 	}
 	return &Store{
 		asking: connect(Questions, idleConnections, idleFor),
-		client: connect(2*idleConnections, idleConnections, idleFor),
-		fresh:  connect(Questions+2*idleConnections, 1, 1),
+		client: connect(writeConnections, idleConnections, idleFor),
+		fresh:  connect(Questions+writeConnections, 1, 1),
 		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
 	}, nil
 }

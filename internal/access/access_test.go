@@ -99,7 +99,7 @@ func (c credentials) Token(*http.Request) (gate.Credential, *interruption.Interr
 		return gate.Credential{}, c.refused
 	}
 	return gate.Credential{Token: c.token, User: "alice@example.com", Session: "s",
-		Live: func(context.Context) bool { return true }}, nil
+		Live: func(context.Context) gate.Cause { return "" }}, nil
 }
 
 // page serves the access page in front of a, at path of its URL, and logs into logs.

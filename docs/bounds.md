@@ -206,7 +206,7 @@ A response can end in six ways:
 | The browser goes away | Nothing; nobody is left |
 | The response duration is reached | An aborted response |
 | The response-byte bound is reached | An aborted response |
-| Its session ends: logout or a new login in the same browser, or absolute or token expiry | An aborted response, within the [session check](#the-session-check) |
+| Its session ends: logout or a new login in the same browser, or absolute or token expiry. Or Valkey gives no answer about it [for too long](design.md#sessions-in-valkey) | An aborted response, within the [session check](#the-session-check) |
 | Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why |
 
 When krm-foyer cuts a response short, it does two things:
@@ -240,14 +240,14 @@ that a small registry holds while they are open.
 With [Valkey](design.md#sessions-in-valkey), the check also asks there whether the session is
 still open, so a logout at any pod ends the responses at every pod within this bound. All
 responses of one session at a pod share the question, and its answer for a second, so a session
-with 32 streams asks as often as one with a single stream. While Valkey cannot be reached, they go
-on for up to 10 minutes since it last said that the session is open.
+with 32 streams asks as often as one with a single stream. While Valkey cannot be reached, or has
+too much to answer, they go on for up to 10 minutes since it last said that the session is open.
 
 Without Valkey, a response that a copy of the cookie opens after the logout is not marked: such a
 copy stays a session ([sessions](design.md#sessions)).
 
-The check is given at most one interval to answer, and one that does not counts as a
-session that has ended: fail closed, as the [session lifecycle](design.md#session-lifecycle)
+The check is given at most one interval to answer, and one that does not ends the
+response: fail closed, as the [session lifecycle](design.md#session-lifecycle)
 requires. So a response is cut short within one interval of its session ending, plus at
 most one more for a check that hangs: 5 seconds normally, 10 at worst, with the defaults.
 
@@ -615,7 +615,7 @@ Names as scraped:
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
-| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` when it was not asked, because 32 others were under way for too long |
+| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` for a request or an open answer that did not get one in time, because too many others were asked first |
 | `krm_foyer_session_store_question_duration_seconds` | histogram | | How long such a question took. Every request with a session waits for one |
 | `krm_foyer_session_store_reachable` | gauge | | 1 when Valkey answered last, 0 when it did not. Absent without Valkey |
 | `krm_foyer_session_store_writable` | gauge | | 1 when Valkey takes writes, 0 from a write that it did not take until it takes them again. Absent without Valkey |
@@ -644,7 +644,8 @@ A refusal for the request rate is counted under `session_request_burst`: a reque
 refused when the session's burst is spent, and the burst refills at the rate.
 
 The `cause` label of `krm_foyer_responses_cut_short_total` is `response_duration`,
-`response_bytes`, `session_ended`, `access_ended` (the API server said no) or
+`response_bytes`, `session_ended`, `session_unknown` (Valkey gave no answer about the
+session for too long), `access_ended` (the API server said no) or
 `access_unknown` (it gave no answer), the rows of
 [cutting a response short](#cutting-a-response-short) that are krm-foyer's doing. The
 first two are also counted in `krm_foyer_bound_reached_total`; this counter puts them
@@ -717,8 +718,7 @@ Rules of thumb for tuning:
 - **Expect `session_ended` at logout and at expiry**, one for each response the tab had
   open. Absolute and token expiry, logout and a new login in the same browser can all
   end a session's responses. One session can own many responses, so compare against
-  open-response counts rather than expecting one cut per logout. Checks that time out
-  are another cause.
+  open-response counts rather than expecting one cut per logout.
 - **With Valkey, alert on `krm_foyer_session_store_reachable == 0`** for a minute: nobody can sign
   in, and after 10 minutes everybody is refused. Alert on `krm_foyer_session_store_writable == 0`: nobody
   can sign in, though everybody else goes on. Alert on `krm_foyer_logouts_waiting > 0` too, and do

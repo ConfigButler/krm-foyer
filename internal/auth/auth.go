@@ -589,8 +589,14 @@ func (a *Auth) Token(r *http.Request) (gate.Credential, *interruption.Interrupti
 		user = s.Subject
 	}
 	live := a.cfg.Sessions.Watch(r.Context(), s)
-	return gate.Credential{Token: s.IDToken, User: user, Session: s.Handle(), Issuer: s.Issuer, Expires: s.Expires, Live: func(ctx context.Context) bool {
-		return live(ctx) && ctx.Err() == nil
+	return gate.Credential{Token: s.IDToken, User: user, Session: s.Handle(), Issuer: s.Issuer, Expires: s.Expires, Live: func(ctx context.Context) gate.Cause {
+		switch err := live(ctx); {
+		case errors.Is(err, session.ErrNoSession):
+			return gate.CauseSessionEnded
+		case err != nil || ctx.Err() != nil:
+			return gate.CauseSessionUnknown
+		}
+		return ""
 	}}, nil
 }
 

@@ -43,11 +43,11 @@ type Credential struct {
 	// Issuer and Expires are the session's issuer and end, for /auth/whoami to show.
 	Issuer  string
 	Expires time.Time
-	// Live reports whether the token may still be used, without counting as use:
-	// false once the session it came from has ended, and false when that cannot be
-	// told before ctx ends. Every open response asks it once per session-check
-	// interval, and is cut short when it says no. Nil counts as no.
-	Live func(ctx context.Context) bool
+	// Live returns "" while the token may still be used, without counting as use:
+	// CauseSessionEnded once the session it came from has ended, and CauseSessionUnknown
+	// when that cannot be told before ctx ends. Every open response asks it once per
+	// session-check interval, and is cut short when it returns a cause. Nil counts as ended.
+	Live func(ctx context.Context) Cause
 }
 
 // LogValue keeps the token and the session out of a log line that is handed a
@@ -356,7 +356,10 @@ func (c Cause) Error() string { return string(c) }
 
 // The causes of a response cut short.
 const (
-	CauseSessionEnded     = Cause(metrics.CauseSessionEnded)
+	CauseSessionEnded = Cause(metrics.CauseSessionEnded)
+	// CauseSessionUnknown is that nobody could say whether the session goes on, for longer
+	// than an answer counts.
+	CauseSessionUnknown   = Cause(metrics.CauseSessionUnknown)
 	CauseResponseDuration = Cause(metrics.BoundResponseDuration)
 	CauseResponseBytes    = Cause(metrics.BoundResponseBytes)
 	// CauseAccessEnded is the API server saying that the user may no longer read what
@@ -376,7 +379,7 @@ func CutShort(ctx context.Context) bool {
 
 // guard watches the response to a while it is open, and cuts it short when its
 // session ends, its duration is up, or again says that its user may not read it. A session check that does not answer within
-// an interval counts as a session that has ended. The returned function stops the
+// an interval is never taken for a yes. The returned function stops the
 // guard; it returns once the guard has.
 func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop func()) {
 	ctx := a.Request.Context()
@@ -417,10 +420,11 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 				g.metrics.BoundReached(metrics.BoundResponseDuration)
 				a.Cut(CauseResponseDuration)
 			case <-tick.C:
-				if g.live(ctx, a.Live) || ctx.Err() != nil {
+				why := g.live(ctx, a.Live)
+				if why == "" || ctx.Err() != nil {
 					continue
 				}
-				a.Cut(CauseSessionEnded)
+				a.Cut(why)
 			}
 			// The response may be blocked writing to a browser that stopped reading.
 			// A deadline in the past fails that write, so the handler returns and the
@@ -436,12 +440,16 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 	}
 }
 
-// live asks whether a session is still live, giving it one interval to answer.
-func (g *Gate) live(ctx context.Context, live func(context.Context) bool) bool {
+// live asks why a session is no longer live, giving it one interval to answer.
+func (g *Gate) live(ctx context.Context, live func(context.Context) Cause) Cause {
 	if live == nil {
-		return false
+		return CauseSessionEnded
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.checkEvery)
 	defer cancel()
-	return live(ctx) && ctx.Err() == nil
+	why := live(ctx)
+	if why == "" && ctx.Err() != nil {
+		return CauseSessionUnknown
+	}
+	return why
 }

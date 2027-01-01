@@ -99,11 +99,11 @@ func (p pod) end(cookies ...*http.Cookie) (confirmed bool, w *httptest.ResponseR
 }
 
 // live asks as the gate does, with a time to answer in.
-func live(t *testing.T, ask func(context.Context) bool) bool {
+func live(t *testing.T, ask func(context.Context) error) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	return ask(ctx)
+	return ask(ctx) == nil
 }
 
 func eventually(t *testing.T, what string, is func() bool) {
@@ -280,7 +280,7 @@ func TestALogoutEndsTheSessionEverywhere(t *testing.T) {
 	pods := []pod{f.pod(), f.pod()}
 	for i, handles := range pods {
 		cookie, elsewhere, bobs := handles.start(t, handles.user()), handles.start(t, handles.user()), handles.start(t, handles.bob())
-		var mine, others []func(context.Context) bool
+		var mine, others []func(context.Context) error
 		for _, p := range pods {
 			mine = append(mine, p.m.Watch(t.Context(), p.mustLookup(t, cookie)))
 			for _, c := range []*http.Cookie{elsewhere, bobs} {
@@ -334,50 +334,45 @@ func TestALoginEndsTheSessionItReplaces(t *testing.T) {
 	}
 }
 
-// Requests never share a question: one that begins after a logout is answered must not get
-// the answer to a question from before it. Here that answer is "open", and still under way.
+// A request never takes the answer to a question from before it came: one that begins after a
+// logout is answered must not hear what was so before. Here that answer is "open", and still
+// under way. Those that come meanwhile share the next question.
 func TestARequestAsksItsOwnQuestion(t *testing.T) {
-	for _, earlierFirst := range []bool{true, false} {
-		f := newRecorded(t)
-		one, two := f.pod(), f.pod()
-		cookie := one.start(t, one.user())
-		asked := f.asked("GETRANGE")
-		ask := func() (answer chan error, release func()) {
-			answer = make(chan error, 1)
-			two.way.hold()
-			n, h := asked(), two.way.holds()
-			go func() { _, err := two.lookup(cookie); answer <- err }()
-			eventually(t, "the request asked for itself, and its answer is held", func() bool {
-				return asked() == n+1 && two.way.holds() == h+1
-			})
-			return answer, two.way.part()
-		}
-		before, releaseBefore := ask()
-		if confirmed, _ := one.end(cookie); !confirmed {
-			t.Fatal("the logout is not confirmed")
-		}
-		after, releaseAfter := ask()
-		wantBefore := func() {
-			releaseBefore()
-			if err := <-before; err != nil && !errors.Is(err, ErrNoSession) {
-				t.Errorf("the request before the logout: %v", err)
-			}
-		}
-		if earlierFirst {
-			wantBefore()
-		}
-		releaseAfter()
-		if err := <-after; !errors.Is(err, ErrNoSession) {
-			t.Errorf("the request after the logout: %v, want ErrNoSession", err)
-		}
-		if !earlierFirst {
-			wantBefore()
-		}
-		// The earlier answer is no news, in whatever order the two came in. So the session does
-		// not go on here when the store goes down.
-		two.way.breakIt()
-		wantSession(t, "once the store is down", two, cookie, ErrNoSession)
+	f := newRecorded(t)
+	one, two := f.pod(), f.pod()
+	cookie := one.start(t, one.user())
+	asked := f.asked("GETRANGE")
+	two.way.hold()
+	ask := func() (answer chan error) {
+		answer = make(chan error, 1)
+		go func() { _, err := two.lookup(cookie); answer <- err }()
+		return answer
 	}
+	before := ask()
+	eventually(t, "the request asked, and its answer is held", func() bool { return asked() == 1 && two.way.holds() == 1 })
+	if confirmed, _ := one.end(cookie); !confirmed {
+		t.Fatal("the logout is not confirmed")
+	}
+	var after []chan error
+	for range 50 {
+		after = append(after, ask())
+	}
+	time.Sleep(50 * time.Millisecond)
+	two.way.release()
+	if err := <-before; err != nil {
+		t.Errorf("the request before the logout: %v", err)
+	}
+	for _, answer := range after {
+		if err := <-answer; !errors.Is(err, ErrNoSession) {
+			t.Errorf("a request after the logout: %v, want ErrNoSession", err)
+		}
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("%d questions, want 2", n)
+	}
+	// So the session does not go on here when the store goes down.
+	two.way.breakIt()
+	wantSession(t, "once the store is down", two, cookie, ErrNoSession)
 }
 
 // A request is under way while its session ends at the same process. The store said "open" to it
@@ -416,8 +411,8 @@ func (f *recorded) asked(command string) func() int {
 	return func() int { mu.Lock(); defer mu.Unlock(); return n }
 }
 
-// The open responses of one session ask one question at a time, and use its answer for a
-// moment. Another session's ask their own.
+// The open responses of one session ask one question at a time, and use an answer for a moment,
+// that of a request too. Another session's ask their own.
 func TestOpenResponsesShareAQuestion(t *testing.T) {
 	f := newRecorded(t)
 	p := f.pod()
@@ -431,6 +426,10 @@ func TestOpenResponsesShareAQuestion(t *testing.T) {
 		}
 		return answers
 	}
+	if !<-ask(s, 1) || asked() != 0 {
+		t.Errorf("a response asked right after a request: %d questions", asked())
+	}
+	f.advance(shareFor)
 	p.way.hold()
 	mine, others := ask(s, 50), ask(bobs, 50)
 	eventually(t, "both sessions asked", func() bool { return asked() == 2 })
@@ -450,6 +449,31 @@ func TestOpenResponsesShareAQuestion(t *testing.T) {
 	f.advance(time.Millisecond)
 	if !<-ask(s, 1) || asked() != 3 {
 		t.Errorf("a response did not ask again after %v: %d questions", shareFor, asked())
+	}
+}
+
+// With a short session check an answer counts for a third of it at most: the next check then
+// hears of a logout elsewhere.
+func TestAShortCheckTakesNoOldAnswer(t *testing.T) {
+	f := newRecorded(t)
+	p := f.pod()
+	watch := p.m.Watch(t.Context(), p.mustLookup(t, p.start(t, p.user())))
+	asked := f.asked("GETRANGE")
+	check := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+		defer cancel()
+		if err := watch(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	f.advance(100 * time.Millisecond)
+	if check(); asked() != 0 {
+		t.Errorf("an answer of 0.1 seconds ago was not good enough: %d questions", asked())
+	}
+	f.advance(150 * time.Millisecond)
+	if check(); asked() != 1 {
+		t.Errorf("an answer of 0.25 seconds ago was good enough for a check of 0.6: %d questions", asked())
 	}
 }
 
@@ -592,7 +616,7 @@ func TestAStoreThatHangs(t *testing.T) {
 	defer quick.way.release()
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	if !quick.m.Watch(t.Context(), s)(ctx) || ctx.Err() != nil {
+	if quick.m.Watch(t.Context(), s)(ctx) != nil || ctx.Err() != nil {
 		t.Error("a stream that has to answer soon waited too long for the store, and ended")
 	}
 }

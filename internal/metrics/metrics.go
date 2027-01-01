@@ -65,6 +65,8 @@ const (
 // short. A bound that cuts responses short is a cause under its own name.
 const (
 	CauseSessionEnded = "session_ended"
+	// CauseSessionUnknown: the session store could not say for too long whether it goes on.
+	CauseSessionUnknown = "session_unknown"
 	// CauseAccessEnded: the API server no longer lets the user read what it holds.
 	CauseAccessEnded = "access_ended"
 	// CauseAccessUnknown: the API server could not say whether they still may.
@@ -270,7 +272,7 @@ func New() *Metrics {
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
-	for _, cause := range []string{CauseSessionEnded, CauseAccessEnded, CauseAccessUnknown, BoundResponseDuration, BoundResponseBytes} {
+	for _, cause := range []string{CauseSessionEnded, CauseSessionUnknown, CauseAccessEnded, CauseAccessUnknown, BoundResponseDuration, BoundResponseBytes} {
 		m.cutShort.WithLabelValues(cause)
 	}
 	for _, identity := range []string{IdentityUser, IdentityShared} {

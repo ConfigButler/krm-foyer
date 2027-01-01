@@ -326,7 +326,7 @@ func (m *Manager) Sessions(ctx context.Context, s Session) (open []sessionstore.
 	if m.records == nil {
 		return nil, 0, ErrUnavailable
 	}
-	open, total, err = m.records.list(ctx, s)
+	open, total, err = m.records.list(s)
 	for i := range open {
 		// A lower timeout than the one the session began under applies to it too.
 		if end := open[i].Began.Add(m.absolute); end.Before(open[i].Ends) {
@@ -346,24 +346,28 @@ func (m *Manager) EndEverywhere(w http.ResponseWriter, r *http.Request, s Sessio
 	if m.records == nil {
 		return ErrUnavailable
 	}
-	if err := m.records.endAll(r.Context(), s); err != nil {
+	if err := m.records.endAll(s); err != nil {
 		return err
 	}
 	m.End(w, r)
 	return nil
 }
 
-// Watch registers a response to s as open until ctx ends, and returns whether s may
-// still be used for it: false once s has expired, or has ended, or once its responses have
-// been ended since, by a logout or a login in the same browser, or by EndResponses. An open
-// response asks it, and is cut short when it says no.
-func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Context) bool) {
+// Watch registers a response to s as open until ctx ends, and returns what says whether s may
+// still be used for it: ErrNoSession once s has expired, or has ended, or once its responses
+// have been ended since, by a logout or a login in the same browser, or by EndResponses, and
+// ErrUnavailable when the store gave no answer for too long. An open response asks it, and is
+// cut short on an error.
+func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Context) error) {
 	ended := m.open.add(ctx, s.Handle())
-	return func(ctx context.Context) bool {
+	return func(ctx context.Context) error {
 		if ended.Load() || !m.now().Before(s.Expires) {
-			return false
+			return ErrNoSession
 		}
-		return m.records == nil || m.records.stream(ctx, s) == nil
+		if m.records == nil {
+			return nil
+		}
+		return m.records.stream(ctx, s)
 	}
 }
 
@@ -404,7 +408,7 @@ func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
 	case len(cookies) == 0:
 		return m.records.settled()
 	}
-	return m.records.end(r.Context(), live) && all
+	return m.records.end(live) && all
 }
 
 // EndResponses ends the responses open in this process of the session handle names,

@@ -33,6 +33,7 @@ func TestNamesAsScraped(t *testing.T) {
 	for _, want := range []string{
 		"# TYPE krm_foyer_responses_cut_short_total counter",
 		`krm_foyer_responses_cut_short_total{cause="session_ended"} 0`,
+		`krm_foyer_responses_cut_short_total{cause="session_unknown"} 0`,
 		`krm_foyer_logout_notices_total{result="delivered"} 0`,
 		`krm_foyer_logout_notices_total{result="failed"} 0`,
 		`krm_foyer_logout_notices_received_total{result="accepted"} 0`,

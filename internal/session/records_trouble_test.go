@@ -326,7 +326,9 @@ func TestManyRequestsWriteUsedOnce(t *testing.T) {
 	for range many {
 		go func() { _, err := p.lookup(cookie); answers <- err }()
 	}
-	eventually(t, "every answer is held", func() bool { return p.way.holds() == many })
+	// The first has asked, and the others wait for the next question together.
+	eventually(t, "an answer is held", func() bool { return p.way.holds() == 1 })
+	time.Sleep(50 * time.Millisecond)
 	p.way.release()
 	for range many {
 		if err := <-answers; err != nil {
@@ -405,12 +407,15 @@ func TestACrowdIsNoOutage(t *testing.T) {
 func TestACrowdAtAStoreThatHangs(t *testing.T) {
 	f := newRecorded(t)
 	p := f.running()
-	cookie := p.start(t, p.user())
+	var cookies []*http.Cookie
+	for range 4 * cap(p.m.records.asking) {
+		cookies = append(cookies, p.start(t, p.user()))
+	}
 	p.way.hold()
 	defer p.way.release()
 	var refused atomic.Int32
 	var wg sync.WaitGroup
-	for range 4 * cap(p.m.records.asking) {
+	for _, cookie := range cookies {
 		wg.Go(func() {
 			if _, err := p.lookup(cookie); err != nil {
 				refused.Add(1)
@@ -419,6 +424,6 @@ func TestACrowdAtAStoreThatHangs(t *testing.T) {
 	}
 	wg.Wait()
 	if n := refused.Load(); n != 0 {
-		t.Errorf("%d requests of a session it saw were refused", n)
+		t.Errorf("%d requests of sessions it saw were refused", n)
 	}
 }

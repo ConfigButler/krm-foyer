@@ -684,10 +684,10 @@ person, an index of their open sessions, and a record for each:
 **How it is asked.**
 
 - **Every request with a session asks,** before anything else is done with it: `/k8s`, `/stream`,
-  `/auth/session`, `/auth/check`, `/auth/whoami`. It never waits for a question that was asked
-  before it, whose answer could be from before a logout.
-- **An open answer asks at every [session check](bounds.md#the-session-check).** The open answers
-  of one session share a question, and its answer for a second at most.
+  `/auth/session`, `/auth/check`, `/auth/whoami`. It never takes the answer to a question that was
+  asked before it came: that could be from before a logout.
+- **An open answer asks at every [session check](bounds.md#the-session-check).** An answer that is at
+  most a second old will do for it.
 - **A session is open only if it is in the index and its record opens.** If either is lost, the
   session has ended.
 - **Logging in records the session before the browser gets its cookie.** If it cannot be
@@ -711,10 +711,17 @@ person, an index of their open sessions, and a record for each:
   out only if nobody has written that session's record since it was sent (`WATCH`). So it never brings
   a session back that has ended. A late logout ends what has already ended. A late logout
   everywhere also ends what that person began after it: they sign in again.
-- **A question waits for its turn** when 32 are under way at a pod. After 1.5 seconds without one
-  the request gets a 503, and an open answer ends, also for a session that was open a moment ago: a
-  crowd must not keep a session open that ended elsewhere. That does not count as a Valkey that is
-  down.
+- **One session has one question under way at a pod,** and one of each kind of write. Whatever else
+  it wants meanwhile waits for the next one, together. So a session that sends thousands of requests
+  or logouts at once takes no more of Valkey than any other, and nobody else notices. This is kept per
+  session, until the session ends; a cookie that does not open leaves nothing behind. A person can have
+  many sessions, and each counts for itself.
+- **A pod has 32 questions and 16 writes under way at most,** and the others wait in the order they
+  came. A request that has no answer after 1.5 seconds gets a 503, also for a session that was open a
+  moment ago: a crowd must not let a session in that ended elsewhere. An open answer goes on, as it
+  does when Valkey cannot be reached: until 10 minutes after Valkey last said that its session is open,
+  and no longer, however often it was asked about in vain. Its question stays in the queue, so the
+  next session check knows the answer. None of this counts as a Valkey that is down.
 
 **When Valkey cannot be reached,** or this pod alone cannot reach it:
 
@@ -727,13 +734,22 @@ person, an index of their open sessions, and a record for each:
 | A pod that starts | Is not ready until it has reached Valkey once, and done there all that it will have to do. Its log says what fails |
 
 The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer
-leaves a session usable for longer at a pod that could not hear that it ended. A
-question gets 1 second, a login or a logout 2. After the first question that fails requests no
-longer ask; the pod itself tries again every second, and they ask again once it succeeds.
+leaves a session usable for longer at a pod that could not hear that it ended. After the first
+question that fails requests no longer ask; the pod itself tries again every second, and they ask
+again once it succeeds.
+
+**How long Valkey may take.** A question gets 1 second, a login or a logout 2, and that is for two
+attempts: each has half. So a Valkey that needs more than half a second for a question counts as
+down, and one that needs more than a second for a login or a logout fails it, even if the answer
+would have come within the whole time. That is the price of a second attempt that nobody waits
+longer for. An answer that says no is an answer, and is not asked for again.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
-only signing in and logout go as in the table. Everybody who is signed in goes on, for as long as
-it lasts: a write that is refused never counts as a Valkey that is down.
+signing in, logout and a pod that starts go as in the table: nobody signs in, and no new pod becomes
+ready. Everybody who is signed in goes on, for as long as it lasts: a write that is refused never
+counts as a Valkey that is down. **A logout then does not reach the other pods for as long as that
+lasts,** and not for 10 minutes only: they ask Valkey, and it still says that the session is open. So a
+copy of the cookie goes on working there, until Valkey takes writes again or the session expires.
 
 **What stays open:**
 

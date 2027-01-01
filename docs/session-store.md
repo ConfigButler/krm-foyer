@@ -84,8 +84,19 @@ Secret, restart krm-foyer, and then remove the first.
   back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
 
 **When it answers and takes no writes,** everybody who is signed in goes on, nobody can sign in, and logouts
-wait as above. krm-foyer's log has Valkey's reason: `MISCONF` or `OOM` for a disk or a memory that is full,
+wait as above: until it takes writes again, the other pods accept a copy of those cookies. **Do not replace
+krm-foyer's pods then either:** a new one does not become ready, and what waits in the old one is lost. krm-foyer's log has Valkey's reason: `MISCONF` or `OOM` for a disk or a memory that is full,
 `NOREPLICAS` for a primary that has lost its replicas, `READONLY` for an address that leads to a replica.
+
+**When its disk is slow,** it looks like a Valkey that is down for a moment, again and again. With
+`appendfsync always` it writes every login and logout to disk before it answers anybody, so one slow write
+holds up every question. krm-foyer does not wait longer than half a second for a question, nor longer than a
+second for a login or a logout, and then tries once more ([the design](design.md#sessions-in-valkey) has the
+details). If that fails too, its log says that the session store cannot be reached, or did not take a write,
+with `context deadline exceeded` or `i/o timeout` as the reason. Who is signed in hardly notices, as the 10
+minutes cover it, and some logins fail. `krm_foyer_session_store_question_duration_seconds` shows it
+before that. Give Valkey a faster disk; do not turn `appendfsync` down, which would bring ended sessions
+back after a crash.
 
 [Alert](bounds.md#reading-them) on `krm_foyer_session_store_reachable`, `krm_foyer_session_store_writable`
 and `krm_foyer_logouts_waiting`.

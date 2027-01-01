@@ -29,6 +29,9 @@ const (
 	// request. writeTimeout bounds one attempt to write, a login's or a logout's.
 	askTimeout   = time.Second
 	writeTimeout = 2 * time.Second
+	// patience is how long a request waits for an answer, also when others have to be asked about
+	// first. It is longer than askTimeout: who waits for a store that hangs hears that it is down.
+	patience = 3 * askTimeout / 2
 	// shareFor is how old an answer may be that one open response takes from another of
 	// the same session.
 	shareFor = time.Second
@@ -56,9 +59,10 @@ type records struct {
 	reached atomic.Bool
 	// wake tells run that a question or a write failed.
 	wake chan struct{}
-	// asking holds one for every question under way: the store has a connection for each. So
-	// whoever waits for others to finish waits here, and is not taken for a store that hangs.
-	asking chan struct{}
+	// asking and writing hold one for every question and every write under way: the store has a
+	// connection for each. So whoever waits for others to finish waits here, in the order they
+	// came, and is not taken for a store that hangs.
+	asking, writing chan struct{}
 
 	mu       sync.Mutex
 	sessions map[string]*known
@@ -83,15 +87,67 @@ type known struct {
 	seen time.Time
 	// used is when this process last wrote that it was used.
 	used time.Time
-	// shared is the latest question an open response asked.
-	shared *shared
+	// What is asked and written for the session.
+	question   line[*sessionstore.Record]
+	end        line[struct{}]
+	everywhere line[struct{}]
+	list       line[listed]
 }
 
-// shared is a question that several open responses wait for.
-type shared struct {
-	asked time.Time
-	done  chan struct{} // closed once err is set
-	err   error
+// line is what one session wants of the store, of one kind: one call is under way at most, and
+// whoever comes meanwhile waits for the next one, together. So a session takes one turn,
+// however many requests it sends, and no request gets an answer from before it came.
+type line[T any] struct {
+	// last has begun, and may have its answer. next has not begun.
+	last, next *call[T]
+}
+
+// call is one call of the store, for everybody who joined it before it began.
+type call[T any] struct {
+	began  time.Time
+	done   chan struct{} // closed once answer and err are set
+	answer T
+	err    error
+}
+
+// join returns the next call in l, which does do once it has one of turns. rs.mu is held.
+func join[T any](rs *records, l *line[T], turns chan struct{}, do func() (T, error)) *call[T] {
+	if l.next != nil {
+		return l.next
+	}
+	c, before := &call[T]{done: make(chan struct{})}, l.last
+	l.next = c
+	go func() {
+		defer close(c.done)
+		if before != nil {
+			<-before.done
+		}
+		turns <- struct{}{}
+		defer func() { <-turns }()
+		rs.mu.Lock()
+		c.began = rs.now()
+		l.last, l.next = c, nil
+		rs.mu.Unlock()
+		c.answer, c.err = do()
+	}()
+	return c
+}
+
+// wait waits for the answer, for no longer than d, and reports whether there is one.
+func (c *call[T]) wait(d time.Duration) bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+	}
+	late := time.NewTimer(d)
+	defer late.Stop()
+	select {
+	case <-c.done:
+		return true
+	case <-late.C:
+		return false
+	}
 }
 
 // removal is a record that is still to be removed.
@@ -107,7 +163,7 @@ func newRecords(cfg Config, now func() time.Time) *records {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &records{store: cfg.Store, now: now, logger: logger, metrics: cfg.Metrics,
-		wake: make(chan struct{}, 1), asking: make(chan struct{}, sessionstore.Questions),
+		wake: make(chan struct{}, 1), asking: make(chan struct{}, sessionstore.Questions), writing: make(chan struct{}, sessionstore.Writes),
 		sessions: map[string]*known{}, waiting: map[sessionstore.ID]removal{}}
 }
 
@@ -115,60 +171,56 @@ func recordID(s Session) sessionstore.ID {
 	return sessionstore.ID{Person: sessionstore.PersonOf(s.Issuer, s.Subject), Handle: s.Handle()}
 }
 
-// request decides whether a request may use s: nil, ErrNoSession or ErrUnavailable. It
-// asks a question of its own. It never waits for one that is under way: that answer could
-// be from before a logout that is complete by now.
+// request decides whether a request may use s: nil, ErrNoSession or ErrUnavailable. Its
+// question begins after the request came: the answer to one that is under way could be from
+// before a logout that is complete by now.
 func (rs *records) request(ctx context.Context, s Session) error {
 	if decided, err := rs.withoutAsking(s); decided {
 		return err
 	}
-	rec, err := rs.ask(ctx, s, askTimeout)
-	if err == nil && rec != nil {
-		rs.used(ctx, s, *rec)
+	rs.mu.Lock()
+	q := rs.ask(s)
+	rs.mu.Unlock()
+	if !q.wait(patience) {
+		// The store is well, and too many want to know at once. Not even a session that was open
+		// a moment ago gets a request through: a crowd would otherwise keep one open that ended
+		// elsewhere.
+		rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
+		return ErrUnavailable
 	}
-	return err
+	if q.err == nil && q.answer != nil {
+		rs.used(ctx, s, *q.answer)
+	}
+	return q.err
 }
 
-// stream decides whether an open response of s may go on, as request does. The responses
-// of one session share a question, and its answer for a moment.
+// stream decides whether an open response of s may go on, as request does. An answer that is a
+// moment old will do. If none comes in time it is the same as with a store that cannot be
+// asked: the response goes on for as long after the last answer as that lets it, and is asked
+// about again.
 func (rs *records) stream(ctx context.Context, s Session) error {
 	if decided, err := rs.withoutAsking(s); decided {
 		return err
 	}
-	// The caller cuts the response if ctx ends without an answer. A store that hangs must
-	// not do that to a session that may go on without it: a question waits, and then asks.
-	timeout, fresh := askTimeout, shareFor
+	// The caller cuts the response if ctx ends without an answer.
+	wait, fresh := patience, shareFor
 	if deadline, ok := ctx.Deadline(); ok {
 		left := time.Until(deadline)
-		timeout, fresh = min(timeout, left/3), min(fresh, left/3)
+		wait, fresh = min(wait, left/2), min(fresh, left/3)
 	}
 	rs.mu.Lock()
-	k := rs.known(s.Handle(), s.Expires)
-	q := k.shared
-	if q == nil || (q.isDone() && rs.now().Sub(q.asked) >= fresh) {
-		q = &shared{asked: rs.now(), done: make(chan struct{})}
-		k.shared = q
-		go func() {
-			_, q.err = rs.ask(ctx, s, timeout)
-			close(q.done)
-		}()
+	q := rs.known(s.Handle(), s.Expires).question.last
+	if q == nil || rs.now().Sub(q.began) >= fresh {
+		q = rs.ask(s)
 	}
 	rs.mu.Unlock()
-	select {
-	case <-q.done:
+	if q.wait(wait) {
 		return q.err
-	case <-ctx.Done():
-		return ErrUnavailable
 	}
-}
-
-func (q *shared) isDone() bool {
-	select {
-	case <-q.done:
-		return true
-	default:
-		return false
-	}
+	rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.withoutStore(rs.known(s.Handle(), s.Expires))
 }
 
 // withoutAsking decides about s when there is nothing to ask, or nobody.
@@ -193,63 +245,38 @@ func (rs *records) withoutStore(k *known) error {
 	return ErrUnavailable
 }
 
-// turn waits until one more question can be under way, for longer than a question lasts: who
-// waits for a store that hangs then hears that it is down. done is nil if nobody made room.
-func (rs *records) turn(ctx context.Context, timeout time.Duration) (done func()) {
-	room := time.NewTimer(timeout + timeout/2)
-	defer room.Stop()
-	select {
-	case rs.asking <- struct{}{}:
-		return func() { <-rs.asking }
-	case <-room.C:
-	case <-ctx.Done():
-	}
-	return nil
-}
+// ask joins the next question about s. Its answer is the decision, and the record if the store
+// was asked for it. rs.mu is held.
+func (rs *records) ask(s Session) *call[*sessionstore.Record] {
+	return join(rs, &rs.known(s.Handle(), s.Expires).question, rs.asking, func() (*sessionstore.Record, error) {
+		// Somebody else may have found out meanwhile.
+		if decided, err := rs.withoutAsking(s); decided {
+			return nil, err
+		}
+		asked := rs.now()
+		ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+		defer cancel()
+		start := time.Now()
+		rec, err := rs.store.Ask(ctx, recordID(s))
+		ended := errors.Is(err, sessionstore.ErrEnded)
+		rs.metrics.StoreQuestion(questionResult(err, ended), time.Since(start).Seconds())
 
-// ask asks the store about s, and decides. The record is nil if it decided without one.
-func (rs *records) ask(ctx context.Context, s Session, timeout time.Duration) (*sessionstore.Record, error) {
-	ctx = context.WithoutCancel(ctx) // a browser that leaves must not look like a store that fails
-	done := rs.turn(ctx, timeout)
-	if done != nil {
-		defer done()
-	}
-	// Somebody else may have found out meanwhile.
-	if decided, err := rs.withoutAsking(s); decided {
-		return nil, err
-	}
-	if done == nil {
-		// The store is well, and too many want to know at once. Not even a session that was open
-		// a moment ago goes on: a crowd would otherwise keep one open that ended elsewhere.
-		rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
-		return nil, ErrUnavailable
-	}
-	asked := rs.now()
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	start := time.Now()
-	rec, err := rs.store.Ask(ctx, recordID(s))
-	ended := errors.Is(err, sessionstore.ErrEnded)
-	rs.metrics.StoreQuestion(questionResult(err, ended), time.Since(start).Seconds())
-
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	k := rs.known(s.Handle(), s.Expires)
-	switch {
-	case k.ended: // perhaps while the store was asked
-		return nil, ErrNoSession
-	case ended:
-		k.ended = true
-		return nil, ErrNoSession
-	case err != nil:
-		rs.unreachable(err)
-		return nil, rs.withoutStore(k)
-	}
-	if asked.After(k.seen) {
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		k := rs.known(s.Handle(), s.Expires)
+		switch {
+		case k.ended: // perhaps while the store was asked
+			return nil, ErrNoSession
+		case ended:
+			k.ended = true
+			return nil, ErrNoSession
+		case err != nil:
+			rs.unreachable(err)
+			return nil, rs.withoutStore(k)
+		}
 		k.seen = asked
-	}
-	return &rec, nil
+		return &rec, nil
+	})
 }
 
 func questionResult(err error, ended bool) string {
@@ -295,6 +322,12 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 	id, now := recordID(s), rs.now()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
+	select {
+	case rs.writing <- struct{}{}:
+		defer func() { <-rs.writing }()
+	case <-time.After(writeTimeout / 2): // the rest is for the write itself
+		return ErrUnavailable
+	}
 	err := rs.store.Record(ctx, id, sessionstore.Record{Began: s.Issued, Ends: s.Expires, Used: now, Device: device})
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
@@ -312,17 +345,23 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 // end ends sessions: here at once, and in the store if it can be reached. It reports
 // whether the store has it too. What it does not have, run and finish go on trying to
 // write.
-func (rs *records) end(ctx context.Context, sessions []Session) (confirmed bool) {
+func (rs *records) end(sessions []Session) (confirmed bool) {
+	until := time.Now().Add(writeTimeout)
+	var ends []*call[struct{}]
 	rs.mu.Lock()
 	for _, s := range sessions {
-		rs.known(s.Handle(), s.Expires).ended = true
-		rs.wait(recordID(s), removal{expires: s.Expires, logout: true})
+		k, id := rs.known(s.Handle(), s.Expires), recordID(s)
+		k.ended = true
+		rs.wait(id, removal{expires: s.Expires, logout: true})
+		ends = append(ends, join(rs, &k.end, rs.writing, func() (struct{}, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+			defer cancel()
+			return struct{}{}, rs.remove(ctx, id)
+		}))
 	}
 	rs.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	defer cancel()
-	for _, s := range sessions {
-		if rs.remove(ctx, recordID(s)) != nil {
+	for _, e := range ends {
+		if !e.wait(time.Until(until)) || e.err != nil {
 			return false
 		}
 	}
@@ -331,38 +370,66 @@ func (rs *records) end(ctx context.Context, sessions []Session) (confirmed bool)
 
 // endAll ends every session of s's person, in the store and then here. An error means that
 // it may or may not have happened.
-func (rs *records) endAll(ctx context.Context, s Session) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	defer cancel()
-	handles, err := rs.store.EndAll(ctx, recordID(s).Person)
+func (rs *records) endAll(s Session) error {
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if err != nil {
-		rs.unwritten(err)
-		return ErrUnavailable
-	}
-	// Here too, so that they stay ended if the store goes down now.
-	for _, h := range append(handles, s.Handle()) {
-		if k := rs.sessions[h]; k != nil {
-			k.ended = true
+	e := join(rs, &rs.known(s.Handle(), s.Expires).everywhere, rs.writing, func() (struct{}, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+		defer cancel()
+		handles, err := rs.store.EndAll(ctx, recordID(s).Person)
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		if err != nil {
+			rs.unwritten(err)
+			return struct{}{}, err
 		}
+		// Here too, so that they stay ended if the store goes down now.
+		for _, h := range append(handles, s.Handle()) {
+			if k := rs.sessions[h]; k != nil {
+				k.ended = true
+			}
+		}
+		return struct{}{}, nil
+	})
+	rs.mu.Unlock()
+	if !e.wait(writeTimeout) || e.err != nil {
+		return ErrUnavailable
 	}
 	return nil
 }
 
+// listed is a person's open sessions, and how many there are.
+type listed struct {
+	open  []sessionstore.Open
+	total int
+}
+
 // list returns the open sessions of s's person, at most maxListed, and how many there are.
 // s is always among them.
-func (rs *records) list(ctx context.Context, s Session) (open []sessionstore.Open, total int, err error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+func (rs *records) list(s Session) (open []sessionstore.Open, total int, err error) {
+	rs.mu.Lock()
+	l := join(rs, &rs.known(s.Handle(), s.Expires).list, rs.writing, func() (listed, error) { return rs.readList(s) })
+	rs.mu.Unlock()
+	if !l.wait(patience) || l.err != nil {
+		return nil, 0, ErrUnavailable
+	}
+	return slices.Clone(l.answer.open), l.answer.total, nil
+}
+
+func (rs *records) readList(s Session) (listed, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
 	defer cancel()
 	id := recordID(s)
 	all, total, err := rs.store.List(ctx, id.Person, maxListed)
 	if err == nil && total > len(all) && !slices.ContainsFunc(all, func(o sessionstore.Open) bool { return o.Handle == id.Handle }) {
-		own, decided := rs.ask(ctx, s, askTimeout)
+		rs.mu.Lock()
+		own := rs.ask(s)
+		rs.mu.Unlock()
 		switch {
-		case own != nil:
-			all = append(all[:min(len(all), maxListed-1)], sessionstore.Open{Handle: id.Handle, Record: *own})
-		case !errors.Is(decided, ErrNoSession):
+		case !own.wait(patience):
+			err = ErrUnavailable
+		case own.answer != nil:
+			all = append(all[:min(len(all), maxListed-1)], sessionstore.Open{Handle: id.Handle, Record: *own.answer})
+		case !errors.Is(own.err, ErrNoSession):
 			err = ErrUnavailable
 		}
 	}
@@ -370,17 +437,18 @@ func (rs *records) list(ctx context.Context, s Session) (open []sessionstore.Ope
 	defer rs.mu.Unlock()
 	if err != nil {
 		rs.look()
-		return nil, 0, ErrUnavailable
+		return listed{}, err
 	}
+	l := listed{total: total}
 	for _, o := range all {
 		// Left out: what ended here, and waits to be written.
 		if k := rs.sessions[o.Handle]; k != nil && k.ended {
-			total--
+			l.total--
 			continue
 		}
-		open = append(open, o)
+		l.open = append(l.open, o)
 	}
-	return open, total, nil
+	return l, nil
 }
 
 // known is what is known about the session that handle names. rs.mu is held.
@@ -559,13 +627,16 @@ func (rs *records) probe(ctx context.Context) bool {
 	case <-rs.wake:
 	default:
 	}
-	done := rs.turn(ctx, askTimeout)
-	if done == nil {
+	select {
+	case rs.asking <- struct{}{}:
+		defer func() { <-rs.asking }()
+	case <-time.After(patience):
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
 		return !rs.down // those who kept it waiting find out themselves
+	case <-ctx.Done():
+		return false
 	}
-	defer done()
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	// Nobody has this session: that it is not there is an answer.
