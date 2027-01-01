@@ -634,6 +634,25 @@ func TestWatch(t *testing.T) {
 	}
 }
 
+// The limit on writes to the store is none on what ends here: every session whose cookie came
+// with the logout loses its open responses, with a store or without.
+func TestALogoutEndsTheResponsesOfEveryCookie(t *testing.T) {
+	h := newHarness(t)
+	var cookies []*http.Cookie
+	var open []func(context.Context) error
+	for range 50 {
+		c := h.start(t, h.user())
+		cookies = append(cookies, c)
+		open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, c)))
+	}
+	h.m.End(httptest.NewRecorder(), request(http.MethodPost, cookies...))
+	for i, live := range open {
+		if live(t.Context()) == nil {
+			t.Errorf("the response of cookie %d of %d is still open", i+1, len(open))
+		}
+	}
+}
+
 // Without a store, a logout in another process does not reach this one: there is nothing
 // shared to carry it. This test records that limit.
 func TestEndIsLocalToTheProcess(t *testing.T) {

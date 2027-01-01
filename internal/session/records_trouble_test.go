@@ -215,6 +215,10 @@ func TestALogoutWithManyCookies(t *testing.T) {
 	}
 	wantSession(t, "a copy", other, cookie, ErrNoSession)
 
+	// The number itself: raising the limit is a decision, and not a side effect.
+	if maxEnded != 4 {
+		t.Errorf("one request may end %d sessions in the store, want 4", maxEnded)
+	}
 	var many []*http.Cookie
 	for range maxEnded {
 		many = append(many, p.start(t, p.user()))

@@ -793,7 +793,8 @@ func TestChartGrantsANamespacedResourceInItsNamespacesAlone(t *testing.T) {
 // With plain HTTP, the hop from the ingress carries session cookies, so only the
 // ingress may reach the origin port (docs/ingress.md); the chart refuses to render
 // without it being named. With TLS the origin is open, and metrics are open unless
-// limited. No other port is admitted.
+// limited. No other port is admitted. A policy holds only for the pods it selects, and not for
+// what is open on the node's own network, so that is checked along with it.
 func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 	type rule struct {
 		port int32
@@ -808,11 +809,20 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, 1}, {9090, 1}}},
 		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, 1}}},
 		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, 1}, {9090, 0}}},
+		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, 1}, {9090, 0}}},
 		"turned off with TLS":  {[]string{"tls.secretName=tls", "networkPolicy.enabled=false"}, nil},
 		"turned off, explicit": {[]string{"networkPolicy.from=null", "networkPolicy.enabled=false"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := render(t, nil, tc.set...)
+			if r.deployment.Spec.Template.Spec.HostNetwork {
+				t.Error("the pods are on the node's network, where no policy holds")
+			}
+			for _, p := range r.container(t).Ports {
+				if p.HostPort != 0 {
+					t.Errorf("port %d is open on the node", p.ContainerPort)
+				}
+			}
 			if tc.want == nil {
 				if len(r.networkPolicies) != 0 {
 					t.Fatalf("%d NetworkPolicies, want none", len(r.networkPolicies))
@@ -823,16 +833,23 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 				t.Fatalf("%d NetworkPolicies, want 1", len(r.networkPolicies))
 			}
 			p := r.networkPolicies[0].Spec
-			if !slices.Equal(p.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) ||
-				p.PodSelector.MatchLabels["app.kubernetes.io/name"] != "krm-foyer" {
+			if !slices.Equal(p.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 				t.Fatalf("policy %+v", p)
+			}
+			own := r.deployment.Spec.Template.Labels
+			if len(own) == 0 || !maps.Equal(p.PodSelector.MatchLabels, own) || len(p.PodSelector.MatchExpressions) > 0 {
+				t.Fatalf("the policy is for %+v, and the pods are labelled %v", p.PodSelector, own)
 			}
 			var got []rule
 			for _, in := range p.Ingress {
 				if len(in.Ports) != 1 {
 					t.Fatalf("a rule with ports %+v", in.Ports)
 				}
-				got = append(got, rule{in.Ports[0].Port.IntVal, len(in.From)})
+				port := in.Ports[0]
+				if port.Port == nil || port.Port.Type != intstr.Int || port.EndPort != nil {
+					t.Fatalf("a rule for more than one port, or for a named one: %+v", port)
+				}
+				got = append(got, rule{port.Port.IntVal, len(in.From)})
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("admits %+v, want %+v", got, tc.want)

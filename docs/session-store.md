@@ -64,7 +64,11 @@ Then set [`valkey`](../charts/krm-foyer/README.md#sessions-in-valkey) in krm-foy
 **Everyone signs in again once.** The cookies from before have no record, and a cookie without one is no
 session. During that first rollout old and new pods serve side by side, and the old ones do not know of
 records. So somebody who signs in at an old pod may have to do so again, and a logout at an old pod does not
-reach copies. It ends with the rollout. Scale to zero first to rule it out.
+reach copies. It also leaves streams that are open at other pods open, for up to `-max-response-duration`.
+All of it ends with the rollout. Scale to zero first to rule it out.
+
+**Turn it on with one replica, and raise `replicaCount` in a later upgrade.** In one upgrade, Kubernetes
+first brings the old version up to the new number, so for a while there are several pods without Valkey.
 
 The same happens when `valkey.keyPrefix` changes, or the address of another, empty Valkey is set. Turning it
 off takes one replica, signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
