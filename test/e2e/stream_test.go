@@ -23,6 +23,8 @@ type stream struct {
 	body   *bufio.Reader
 	read   bytes.Buffer
 	target string
+	// port is the client's, which finds the pod it is on (fixture.podIPs).
+	port int
 	// Marker is the request's User-Agent, which finds its audit events.
 	Marker   string
 	recorded bool
@@ -49,6 +51,7 @@ func (u user) open(ctx context.Context, target string) *stream {
 // tryOpen is open, for an answer that may be cut short before its head has arrived.
 func (u user) tryOpen(ctx context.Context, target string) (*stream, error) {
 	GinkgoHelper()
+	ctx, on := withTrail(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	Expect(err).NotTo(HaveOccurred())
 	marker := "krm-foyer-e2e/" + randomID()
@@ -61,6 +64,7 @@ func (u user) tryOpen(ctx context.Context, target string) (*stream, error) {
 		return nil, err
 	}
 	s := &stream{resp: resp, body: bufio.NewReader(resp.Body), target: target, Marker: marker}
+	s.port, _, _ = on.seen()
 	DeferCleanup(func() {
 		_ = resp.Body.Close()
 		s.record()

@@ -84,9 +84,9 @@ tasks:
     cmds:
       - task: e2e-deploy
       # The suite is behind a build tag so `task test` stays fast. Pending specs are the
-      # krm-foyer claims not implemented yet; they are listed, not failed. Four labels have
+      # krm-foyer claims not implemented yet; they are listed, not failed. Five labels have
       # tasks of their own, below; every spec without one of them runs here.
-      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ -ginkgo.label-filter='!sessions && !rehearsal && !kcp && !recheck && !webhook' {{.CLI_ARGS}}
+      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ -ginkgo.label-filter='!sessions && !rehearsal && !rollouts && !kcp && !recheck && !webhook' {{.CLI_ARGS}}
 
   test-e2e-sessions:
     desc: "End-to-end suite of sessions in Valkey (docs/session-store.md): what ends one, and a Valkey that is stopped, emptied or damaged. Brings the fixture up if needed."
@@ -109,6 +109,18 @@ tasks:
       - kubectl --kubeconfig "${E2E_DIR:-.e2e}/kubeconfig" wait --for=condition=Established crd/notes.hello.krm-foyer.example --timeout=60s
       - test/e2e/cluster/port-forward.sh dex
       - go test -tags e2e -count=1 -timeout 10m ./test/e2e/ -ginkgo.label-filter=rehearsal {{.CLI_ARGS}}
+
+  measure-rollouts:
+    desc: "Many rollouts of two pods under load, through the NodePort and Envoy Gateway: over an hour, by hand, not in CI (docs/bounds.md). Brings the fixture up if needed."
+    deps: [image, e2e-compile]
+    cmds:
+      # Run nothing else meanwhile. E2E_MEASUREMENTS names a directory for what each saw.
+      - test/e2e/cluster/start-cluster.sh
+      - test/e2e/cluster/install-envoy-gateway.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
+      - test/e2e/cluster/envoy-door.sh
+      - test/e2e/cluster/port-forward.sh dex
+      - go test -tags e2e -count=1 -timeout 5h ./test/e2e/ -v -ginkgo.v -ginkgo.timeout=5h -ginkgo.label-filter=rollouts {{.CLI_ARGS}}
 
   test-e2e-kcp:
     desc: "End-to-end suite of krm-foyer in front of a real kcp (docs/kcp.md). Brings the fixture up, and kcp in it, if needed."

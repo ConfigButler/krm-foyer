@@ -27,7 +27,7 @@ import (
 
 // foyerPod is one pod of a krm-foyer.
 type foyerPod struct {
-	name, uid string
+	name, uid, ip string
 	// ready is whether it may be sent requests, and stopping whether it was told to stop.
 	ready, stopping bool
 	restarts        int
@@ -60,6 +60,7 @@ func (f *fixture) podsOf(release string) (wanted int, pods []foyerPod) {
 				} `json:"containers"`
 			} `json:"spec"`
 			Status struct {
+				PodIP             string `json:"podIP"`
 				ContainerStatuses []struct {
 					Ready        bool `json:"ready"`
 					RestartCount int  `json:"restartCount"`
@@ -76,7 +77,7 @@ func (f *fixture) podsOf(release string) (wanted int, pods []foyerPod) {
 			wanted = item.Spec.Replicas
 			continue
 		}
-		p := foyerPod{name: item.Metadata.Name, uid: item.Metadata.UID, stopping: item.Metadata.DeletionTimestamp != ""}
+		p := foyerPod{name: item.Metadata.Name, uid: item.Metadata.UID, ip: item.Status.PodIP, stopping: item.Metadata.DeletionTimestamp != ""}
 		for _, s := range item.Status.ContainerStatuses { // one container, or none yet
 			p.ready, p.restarts = s.Ready, s.RestartCount
 		}
