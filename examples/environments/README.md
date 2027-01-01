@@ -53,6 +53,9 @@ environment**: deleting the request leaves the namespace, and the work in it.
   lost, the page can then look whether it arrived, and sending it again cannot make a second one.
 - **Say so when you do not know.** A lost connection is neither a success nor a failure.
 - **Keep what was typed when the session ends**, for the same user only.
+- **Offer to sign out everywhere only where krm-foyer can**, and never say that it is done when
+  the helper says that it is not confirmed. Linking to krm-foyer's own page, `/auth/sessions`, is
+  less work.
 
 The [integration guide](../../docs/integration.md) has the reasons, and the answers this page
 does not run into.

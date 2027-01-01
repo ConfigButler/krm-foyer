@@ -283,6 +283,16 @@ bugs are here, where they are cheap to find:
   them, and nothing else is counted. Builds broken on purpose each failed: a random key, the
   session's key, a name not sealed in, an expiry not checked, a counter that misses or counts
   twice.
+- **People's own sessions** ([sessions_test.go](../internal/auth/sessions_test.go)): each person
+  gets a list of their own sessions and of nobody else's, without anything that names a session.
+  Signing out here ends one, and everywhere ends all of that person's at two krm-foyers that
+  share a store. Attacks end nothing and show nothing: a form from another site, from a page
+  without an origin or from nowhere; one without the token, with a wrong one, with that of another
+  session, or with it in the query or a header; a token in the body of any other request; the cookie
+  of an ended session; parameters that name somebody else; issuers and subjects that read the same
+  once they are joined; and a `User-Agent` with markup or of 100 kB. With 1700 sessions the page
+  shows 100, and everywhere ends them all. While the store is down, or without one, nothing is
+  called done that is not.
 - **Return paths** are fuzzed against a model of how a browser resolves a `Location`
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the
@@ -441,6 +451,18 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   through a Service of its own. A login started at one pod is finished at the other. Neither pod's
   log or metrics hold a token, a cookie or a session ID. The session keys are rotated in their three
   steps, a rollout each, and a signed-in user's requests get no 401 throughout.
+- **People's own sessions** (labels `foyer` and `sessions`), on the two pods of the main
+  krm-foyer. Two browsers of alice and one of bob each see exactly their own person's. Signing out
+  here, and everywhere by the page's form and by code, end what they should at both pods: new
+  requests at once, for copied cookies too, and streams and watches within 10 seconds, while bob's go
+  on. The attacks of the unit tests that need no second issuer run here too, and the audit log shows
+  that none reached the API server. Alice signs in 110 times and ends all of it at once. In Chromium,
+  she uses both buttons, another tab's live view stops, and a page from before she signed in again
+  does nothing and says so.
+- **Another site** (labels `foyer` and `browser`) sends krm-foyer's routes for signing out a form from
+  Chromium: from a page, from one that gives no referrer, from a sandboxed frame and from a `data:`
+  URL. Alice is still signed in after each. Only a real browser shows this, because it keeps the
+  session cookie back from such a form, and obeys an answer that clears it.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
   identities on one pod, twice: streams of ConfigMaps, each a watch of its user's
   own, and streams of shared notes, one watch for all of them. It fails unless one
