@@ -206,7 +206,7 @@ A response can end in six ways:
 | The browser goes away | Nothing; nobody is left |
 | The response duration is reached | An aborted response |
 | The response-byte bound is reached | An aborted response |
-| Its session ends: logout or a new login in this process, or absolute or token expiry | An aborted response, within the [session check](#the-session-check) |
+| Its session ends: logout or a new login in the same browser, or absolute or token expiry | An aborted response, within the [session check](#the-session-check) |
 | Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why |
 
 When krm-foyer cuts a response short, it does two things:
@@ -233,7 +233,7 @@ bound.
 ### The session check
 
 Every open response asks, once per interval, whether its session is still live: not past
-its end, and not ended in this process since the response opened, by a logout or a new
+its end, and not ended since the response opened, by a logout or a new
 login in the same browser. The answer needs no storage: the end came with the cookie,
 and a logout marks the responses a small registry holds while they are open. A copy of
 the cookie that opens a response after the logout is not marked: logout revokes nothing
@@ -244,9 +244,11 @@ session that has ended: fail closed, as the [session lifecycle](design.md#sessio
 requires. So a response is cut short within one interval of its session ending, plus at
 most one more for a check that hangs: 5 seconds normally, 10 at worst, with the defaults.
 
-The check reads nothing: it compares two times and a flag, in memory. More replicas
-would need logout to reach the others' registries, a design the
-[roadmap](roadmap.md#order-of-work) leaves for when they are needed.
+The check reads nothing: it compares two times and a flag, in memory. With several pods, a
+logout also marks the responses in the others' registries: the pod that handles it
+[tells them](design.md#telling-the-other-pods) at once. So the bound holds on every pod that
+this first notice reaches. One that only the second notice reaches ends its responses about 30
+seconds later, and one that neither reaches at the response duration.
 
 ### The recheck
 
@@ -600,6 +602,8 @@ Names as scraped:
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
+| `krm_foyer_logout_notices_total` | counter | `result` | Attempts to [tell another pod](design.md#telling-the-other-pods) that a session's responses end: `delivered` or `failed`, one for each pod and attempt. A DNS lookup that fails is one failure, as is a notice left out because there are too many |
+| `krm_foyer_logout_notices_received_total` | counter | `result` | Requests to the listener for those notices: `accepted`, or `refused` and nothing ended |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
 | `krm_foyer_unknown_key_cookies_total` | counter | `cookie` | Cookies that name a key this krm-foyer does not have: a `session`, or a `login` in progress |
 | `krm_foyer_tls_certificate_expiry_timestamp_seconds` | gauge | | When the certificate being served expires, in seconds since 1970; absent when krm-foyer serves plain HTTP. See [a renewed certificate](ingress.md#a-renewed-certificate) |
@@ -696,3 +700,7 @@ Rules of thumb for tuning:
   end a session's responses. One session can own many responses, so compare against
   open-response counts rather than expecting one cut per logout. Checks that time out
   are another cause.
+- **With several pods, `krm_foyer_logout_notices_total{result="failed"}` should rise only in a
+  rollout,** when DNS still lists a pod that is gone. One that keeps rising means streams that
+  outlive a logout; the log names the pod. A `refused` one is a pod with other session keys, a
+  clock a minute off, or something that should not reach that port.

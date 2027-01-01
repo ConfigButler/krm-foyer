@@ -34,6 +34,8 @@ type Metrics struct {
 	checkSeconds  *prometheus.HistogramVec
 	subjects      *prometheus.CounterVec
 	certExpiry    *prometheus.GaugeVec
+	noticesSent   *prometheus.CounterVec
+	noticesCame   *prometheus.CounterVec
 	unknownKeys   *prometheus.CounterVec
 }
 
@@ -92,6 +94,15 @@ const (
 	SubjectResolved = "resolved"
 	SubjectRefused  = "refused"
 	SubjectError    = "error"
+)
+
+// What became of a logout notice: the result label of krm_foyer_logout_notices_total, for
+// one sent, and of krm_foyer_logout_notices_received_total, for one that arrived.
+const (
+	NoticeDelivered = "delivered"
+	NoticeFailed    = "failed"
+	NoticeAccepted  = "accepted"
+	NoticeRefused   = "refused"
 )
 
 // Which cookie named a key this process does not have: the cookie label of
@@ -169,6 +180,15 @@ func New() *Metrics {
 			Name: "krm_foyer_tls_certificate_expiry_timestamp_seconds",
 			Help: "When the certificate krm-foyer serves TLS with expires, in seconds since 1970. Absent when it serves plain HTTP.",
 		}, nil),
+		noticesSent: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_logout_notices_total",
+			Help: "Attempts to tell another pod that a session's responses end, after a logout or a new login in the same browser, " +
+				"by result: one for each pod and attempt, and one for an attempt that found no pod to tell.",
+		}, []string{"result"}),
+		noticesCame: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_logout_notices_received_total",
+			Help: "Requests to the listener for such notices from other pods, by result: a refused one ended nothing.",
+		}, []string{"result"}),
 		unknownKeys: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_unknown_key_cookies_total",
 			Help: "Cookies that name a key this krm-foyer does not have, by which cookie: a session, or a login in progress. " +
@@ -192,6 +212,8 @@ func New() *Metrics {
 		m.checkSeconds,
 		m.subjects,
 		m.certExpiry,
+		m.noticesSent,
+		m.noticesCame,
 		m.unknownKeys,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
@@ -213,6 +235,12 @@ func New() *Metrics {
 	}
 	for _, result := range []string{SubjectResolved, SubjectRefused, SubjectError} {
 		m.subjects.WithLabelValues(result)
+	}
+	for _, result := range []string{NoticeDelivered, NoticeFailed} {
+		m.noticesSent.WithLabelValues(result)
+	}
+	for _, result := range []string{NoticeAccepted, NoticeRefused} {
+		m.noticesCame.WithLabelValues(result)
 	}
 	for _, cookie := range []string{CookieSession, CookieLogin} {
 		m.unknownKeys.WithLabelValues(cookie)
@@ -354,6 +382,23 @@ func (m *Metrics) TLSCertificateExpiry(at time.Time) {
 		return
 	}
 	m.certExpiry.WithLabelValues().Set(float64(at.Unix()))
+}
+
+// LogoutNotice counts one attempt to tell another pod that a session's responses end, by
+// result.
+func (m *Metrics) LogoutNotice(result string) {
+	if m == nil {
+		return
+	}
+	m.noticesSent.WithLabelValues(result).Inc()
+}
+
+// LogoutNoticeReceived counts one request to the listener for those notices, by result.
+func (m *Metrics) LogoutNoticeReceived(result string) {
+	if m == nil {
+		return
+	}
+	m.noticesCame.WithLabelValues(result).Inc()
 }
 
 // UnknownKeyCookie counts one cookie that names a key this process does not have: see

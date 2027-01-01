@@ -2,16 +2,17 @@
 
 How krm-foyer runs as more than one pod, so that losing one, or upgrading, is not an outage.
 
-**Status (2027-01-01): the first of [four steps](#the-order-of-work) is built,** logins that any pod can
-finish. The chart still installs one replica. This page is the plan; what it describes moves to
-[the design](design.md) as each part is built.
+**Status (2027-01-01): the first two of [four steps](#the-order-of-work) are built:** any pod can finish
+a login, and a logout [reaches every pod](design.md#telling-the-other-pods). The chart still installs one
+replica. This page is the plan; what it describes moves to [the design](design.md) as each part is built.
 
 ## In short
 
 krm-foyer needs no database for this. A session is [in its cookie](design.md#sessions), so any pod with
-the same keys can already serve it, and finish a login that another pod started. One thing is still tied
-to one pod: **a logout** only ends the streams that are open on the pod that handles it. For that, the
-pods tell each other. The rest is the chart, a rollout that drops nobody, and measurements.
+the same keys can already serve it, and finish a login that another pod started. A logout, or a new login
+in the same browser, has to end the streams that are open on every pod. For that the pods tell each
+other, which is built; the chart does not turn it on yet. The rest is the chart, a rollout that drops
+nobody, and measurements.
 
 ## What works on any pod already
 
@@ -25,6 +26,7 @@ pods tell each other. The rest is the chart, a rollout that drops nobody, and me
 | Lost access | Each pod [asks the API server again](bounds.md#the-recheck) about the answers it has open |
 | `/auth/check` and `/auth/whoami` | Each pod asks the API server, and reuses an answer for its own callers |
 | A renewed certificate | Each pod reads the mounted files again |
+| Logout, or a new login in the same browser | With `-notice-listen` and `-notice-peers`, the pods [tell each other](design.md#telling-the-other-pods), and the streams end on all of them |
 
 ## What does not
 
@@ -32,7 +34,6 @@ With two pods and requests spread evenly:
 
 | What | What happens | After this plan |
 | --- | --- | --- |
-| Logout, or a new login in the same browser | A stream another tab has on the other pod goes on for up to `-max-response-duration`, 30 minutes | It ends within the [session check](bounds.md#the-session-check), as today |
 | Limits per session | A session gets up to twice as much | The same, on purpose |
 | Upgrades | The chart stops the old pod before it starts the new one | The new one is ready first |
 
@@ -44,21 +45,17 @@ Built: see [the login cookie's key](design.md#login) in the design.
 
 ### Logout: the pods tell each other
 
-The pod that handles a logout ends the session's streams itself, as today, and sends a notice to every
-other pod, which does the same.
+Built: [the design](design.md#telling-the-other-pods) says what is sent, when, and what happens when it
+does not arrive. Three things about it matter for the plan:
 
-- **What is sent:** the session's [handle](../internal/session/session.go) and the time. The handle is a
-  hash: nobody can sign in with it.
-- **Sealed** with a third key derived from the session keys. Only a krm-foyer with the same keys can
-  write or read a notice, so the pods need no certificates for each other. A notice older than a minute
-  is refused; a replayed one only ends what was ended already.
-- **Where:** a listener of its own, like the metrics, never on the origin. A headless Service lists the
-  pods, those that are not ready included, since they may still have streams open. The NetworkPolicy
-  admits krm-foyer's own pods alone.
-- **When:** at once, and again after 30 seconds with a new lookup, for a pod that DNS did not list yet
-  or that did not answer. The user does not wait for it.
-- **If it never arrives,** the stream ends at `-max-response-duration`. The failure is logged and
-  counted.
+- **The promise is for pods that are reached at once:** their streams end within the
+  [session check](bounds.md#the-session-check). A pod that only the second notice reaches ends them
+  about 30 seconds later.
+- **A repeated or replayed notice** can also end streams that a copy of the cookie opened since the
+  logout. It only ever ends streams of that one session.
+- **What the chart adds:** the headless Service, which lists the pods that are not ready too, since they
+  may still have streams open, and a NetworkPolicy rule that admits krm-foyer's own pods alone to the
+  listener.
 
 Logout still revokes nothing: a copied cookie works until the session ends, on every pod, as it does
 now.
@@ -87,7 +84,7 @@ the release before it.** A change of format takes two releases, or says that it 
   `maxSurge: 1`.
 - **An old pod keeps serving for 10 seconds** while the cluster stops sending it connections. Kubernetes
   can do that itself (`preStop.sleep`), so krm-foyer needs no flag. The grace period goes from 30 to 45
-  seconds, to fit the sleep and krm-foyer's own 20 seconds.
+  seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
 - **Its streams then end, and reconnect** to the other pods.
 
 An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
@@ -132,12 +129,11 @@ Each test is seen to fail first. Those marked *attack* try to get past a boundar
 
 **Logins:** built, and [tested](testing.md#unit-tests) that way.
 
-**Logout**
+**Logout.** What unit tests can show [is shown](testing.md#unit-tests), forged notices included. End to
+end, with two pods, is left:
 - Streams and native watches of one session are open on both pods. A logout on either ends them all
   within 10 seconds, and the API server's audit log shows its watches end. Another user's go on.
-- *Attack:* a notice that is not sealed, sealed with another key, too old, or too large ends nothing; the
-  listener is not reachable through the origin; no notice, log line or metric holds a token, a cookie or
-  a session ID.
+- *Attack:* the listener is not reachable through the origin, nor from a pod that is not krm-foyer's.
 - With the other pod unreachable, logout still answers, and the failure is counted.
 
 **Rollout and loss**
@@ -157,7 +153,7 @@ Each step is a pull request, and useful without the next:
 
 1. **Logins finish on any pod.** Built: the derived key, the counter for unknown keys, and the three-step
    rotation. With one replica, a login in progress survives a restart.
-2. **Logout reaches every pod.** The notice, its listener, and the tests against forged ones.
+2. **Logout reaches every pod.** Built: the notice, its listener, and the tests against forged ones.
 3. **The chart runs several replicas.** `replicaCount`, the rolling update, the disruption budget and the
    headless Service, with the e2e suite on two. Its metrics helper has to add up the pods first.
 4. **Measure, then promise.** The rehearsal over two pods, the lost pod and the rollout. Put the numbers

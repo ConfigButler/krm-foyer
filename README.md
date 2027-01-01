@@ -135,6 +135,10 @@ documents above explain them: [login parameters and session claims](docs/design.
 [bounds](docs/bounds.md), [shared watches](docs/watches.md#setting-up-shared-watches) and
 [several clusters](docs/clusters.md).
 
+`-notice-listen` and `-notice-peers` are how the pods of one krm-foyer
+[tell each other](docs/design.md#telling-the-other-pods) of a logout. One replica, which is what the
+chart runs, needs neither.
+
 With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
 [renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the
 session keys and the OIDC client secret are read at startup; restart after changing them.

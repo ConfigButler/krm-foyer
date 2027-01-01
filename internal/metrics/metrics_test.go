@@ -33,6 +33,10 @@ func TestNamesAsScraped(t *testing.T) {
 	for _, want := range []string{
 		"# TYPE krm_foyer_responses_cut_short_total counter",
 		`krm_foyer_responses_cut_short_total{cause="session_ended"} 0`,
+		`krm_foyer_logout_notices_total{result="delivered"} 0`,
+		`krm_foyer_logout_notices_total{result="failed"} 0`,
+		`krm_foyer_logout_notices_received_total{result="accepted"} 0`,
+		`krm_foyer_logout_notices_received_total{result="refused"} 0`,
 		"# TYPE krm_foyer_unknown_key_cookies_total counter",
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 0`,
 		`krm_foyer_unknown_key_cookies_total{cookie="login"} 0`,
@@ -59,6 +63,12 @@ func TestNamesAsScraped(t *testing.T) {
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultDenied, 0.03)
 	m.AccessCheck(IdentityShared, SourceAPIServer, ResultAllowed, 0.02)
 	m.SubjectReview(SubjectResolved)
+	m.LogoutNotice(NoticeDelivered)
+	m.LogoutNotice(NoticeDelivered)
+	m.LogoutNotice(NoticeFailed)
+	m.LogoutNoticeReceived(NoticeAccepted)
+	m.LogoutNoticeReceived(NoticeRefused)
+	m.LogoutNoticeReceived(NoticeRefused)
 	m.UnknownKeyCookie(CookieSession)
 	m.UnknownKeyCookie(CookieSession)
 	m.UnknownKeyCookie(CookieLogin)
@@ -109,6 +119,12 @@ func TestNamesAsScraped(t *testing.T) {
 		"# TYPE krm_foyer_subject_reviews_total counter",
 		`krm_foyer_subject_reviews_total{result="resolved"} 1`,
 		`krm_foyer_subject_reviews_total{result="refused"} 0`,
+		"# TYPE krm_foyer_logout_notices_total counter",
+		`krm_foyer_logout_notices_total{result="delivered"} 2`,
+		`krm_foyer_logout_notices_total{result="failed"} 1`,
+		"# TYPE krm_foyer_logout_notices_received_total counter",
+		`krm_foyer_logout_notices_received_total{result="accepted"} 1`,
+		`krm_foyer_logout_notices_received_total{result="refused"} 2`,
 		"# TYPE krm_foyer_tls_certificate_expiry_timestamp_seconds gauge",
 		"krm_foyer_tls_certificate_expiry_timestamp_seconds 1.8e+09",
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 2`,
@@ -142,6 +158,8 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.SharedOverflow()
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultAllowed, 1)
 	m.SubjectReview(SubjectResolved)
+	m.LogoutNotice(NoticeDelivered)
+	m.LogoutNoticeReceived(NoticeAccepted)
 	m.TLSCertificateExpiry(time.Unix(1, 0))
 	m.UnknownKeyCookie(CookieSession)
 }
