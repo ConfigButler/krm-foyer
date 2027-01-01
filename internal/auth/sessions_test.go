@@ -835,7 +835,7 @@ func TestSignOutWhileTheStoreCannotSay(t *testing.T) {
 func TestEverywhereSaysWhatItCannotReach(t *testing.T) {
 	h, _ := newRecordedHarness(t)
 	b := h.as(person{h.issuer.URL, "alice"}, firefox)
-	if page := b.signOut("everywhere", b.csrf()); !strings.Contains(page.body, "up to 10 minutes") || strings.Contains(page.body, "have ended, in every browser") {
+	if page := b.signOut("everywhere", b.csrf()); !strings.Contains(page.body, "In rare cases, when a part") || !strings.Contains(page.body, "up to 10 minutes") || strings.Contains(page.body, "have ended, in every browser") {
 		t.Errorf("the page:\n%s", page.body)
 	}
 }
@@ -876,6 +876,7 @@ func TestLastUsed(t *testing.T) {
 	if writes > 11 {
 		t.Errorf("50 minutes of a live view wrote %d times, want once in 5 minutes", writes)
 	}
+	h.clock.Advance(time.Minute) // too soon for the store to hear of it
 	if got := phone.list().Sessions[0].LastUsedAt; !got.Equal(h.clock.Now()) {
 		t.Errorf("the browser that asks was last used at %v, and it is %v", got, h.clock.Now())
 	}
