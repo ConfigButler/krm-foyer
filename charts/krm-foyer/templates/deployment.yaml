@@ -22,7 +22,7 @@
 {{- fail (printf "valkey.address needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" .Capabilities.KubeVersion.Version) }}
 {{- end }}
 {{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
-{{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open" (int .Values.replicaCount)) }}
+{{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment

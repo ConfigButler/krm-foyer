@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"io/fs"
@@ -798,18 +799,19 @@ func TestChartGrantsANamespacedResourceInItsNamespacesAlone(t *testing.T) {
 func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 	type rule struct {
 		port int32
-		from int
+		from string // as JSON; null is everybody
 	}
+	const ingress = `[{"namespaceSelector":{"matchLabels":{"role":"ingress"}}}]`
 	for name, tc := range map[string]struct {
 		set  []string
 		want []rule
 	}{
-		"plain HTTP":           {nil, []rule{{8080, 1}, {9090, 0}}},
-		"TLS":                  {[]string{"tls.secretName=tls", "networkPolicy.from=null"}, []rule{{8443, 0}, {9090, 0}}},
-		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, 1}, {9090, 1}}},
-		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, 1}}},
-		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, 1}, {9090, 0}}},
-		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, 1}, {9090, 0}}},
+		"plain HTTP":           {nil, []rule{{8080, ingress}, {9090, "null"}}},
+		"TLS":                  {[]string{"tls.secretName=tls", "networkPolicy.from=null"}, []rule{{8443, "null"}, {9090, "null"}}},
+		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, ingress}, {9090, `[{"podSelector":{"matchLabels":{"app":"prometheus"}}}]`}}},
+		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, ingress}}},
+		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, ingress}, {9090, "null"}}},
+		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, ingress}, {9090, "null"}}},
 		"turned off with TLS":  {[]string{"tls.secretName=tls", "networkPolicy.enabled=false"}, nil},
 		"turned off, explicit": {[]string{"networkPolicy.from=null", "networkPolicy.enabled=false"}, nil},
 	} {
@@ -817,6 +819,9 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 			r := render(t, nil, tc.set...)
 			if r.deployment.Spec.Template.Spec.HostNetwork {
 				t.Error("the pods are on the node's network, where no policy holds")
+			}
+			if c := r.deployment.Spec.Template.Spec.InitContainers; len(c) != 0 {
+				t.Errorf("init containers %+v, which nothing here looks at", c)
 			}
 			for _, p := range r.container(t).Ports {
 				if p.HostPort != 0 {
@@ -831,6 +836,9 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 			}
 			if len(r.networkPolicies) != 1 {
 				t.Fatalf("%d NetworkPolicies, want 1", len(r.networkPolicies))
+			}
+			if ns := r.networkPolicies[0].Namespace; ns != r.deployment.Namespace {
+				t.Fatalf("the policy is in namespace %q, and the pods in %q", ns, r.deployment.Namespace)
 			}
 			p := r.networkPolicies[0].Spec
 			if !slices.Equal(p.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
@@ -849,7 +857,11 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 				if port.Port == nil || port.Port.Type != intstr.Int || port.EndPort != nil {
 					t.Fatalf("a rule for more than one port, or for a named one: %+v", port)
 				}
-				got = append(got, rule{port.Port.IntVal, len(in.From)})
+				from, err := json.Marshal(in.From)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, rule{port.Port.IntVal, string(from)})
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("admits %+v, want %+v", got, tc.want)

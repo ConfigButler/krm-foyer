@@ -637,19 +637,27 @@ func TestWatch(t *testing.T) {
 // The limit on writes to the store is none on what ends here: every session whose cookie came
 // with the logout loses its open responses, with a store or without.
 func TestALogoutEndsTheResponsesOfEveryCookie(t *testing.T) {
-	h := newHarness(t)
-	var cookies []*http.Cookie
-	var open []func(context.Context) error
-	for range 50 {
-		c := h.start(t, h.user())
-		cookies = append(cookies, c)
-		open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, c)))
-	}
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, cookies...))
-	for i, live := range open {
-		if live(t.Context()) == nil {
-			t.Errorf("the response of cookie %d of %d is still open", i+1, len(open))
-		}
+	for name, h := range map[string]harness{"without a store": newHarness(t), "with one": newRecorded(t).pod().harness} {
+		t.Run(name, func(t *testing.T) {
+			var cookies []*http.Cookie
+			var open []func(context.Context) error
+			for range 50 {
+				c := h.start(t, h.user())
+				cookies = append(cookies, c)
+				open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, c)))
+			}
+			for i, live := range open {
+				if err := live(t.Context()); err != nil {
+					t.Fatalf("response %d is not open before the logout: %v", i+1, err)
+				}
+			}
+			h.m.End(httptest.NewRecorder(), request(http.MethodPost, cookies...))
+			for i, live := range open {
+				if live(t.Context()) == nil {
+					t.Errorf("the response of cookie %d of %d is still open", i+1, len(open))
+				}
+			}
+		})
 	}
 }
 

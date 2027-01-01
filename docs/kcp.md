@@ -78,7 +78,7 @@ krm-foyer passes these on as they are. Measured with kcp v0.34.1:
 | --- | --- | --- |
 | A workspace where this login is not trusted, `root` included | 401 | `UNAUTHENTICATED` |
 | A workspace the person may not enter | 403, for every path | `FORBIDDEN` |
-| A name that is no workspace, or one that was deleted | 403, not 404 | `FORBIDDEN` |
+| A name that is no workspace, or one that is gone | 403, not 404 | `FORBIDDEN` |
 | Allowed to enter, without a role for this | 403, for this | `FORBIDDEN` |
 
 - **A 403 is also what a workspace that does not exist gets.** A page can say "you do not have
@@ -155,7 +155,7 @@ workspace of its own, and deletes it.
 | --- | --- |
 | **ends everything open in that workspace when a person loses their role, and nothing elsewhere** | Both in globex end. A change made there afterwards reaches neither. Both in acme carry on |
 | **ends everything open in that workspace when a person loses access to the workspace, and nothing elsewhere** | The same, in the [less direct way](#two-things-to-take-away) |
-| **ends everything open in a workspace that is deleted** | Both end, and a retry gets 403 |
+| **ends everything open in a workspace that is deleted** | Both end, and once the workspace is gone, a retry gets 403 |
 
 ### krm-foyer itself
 

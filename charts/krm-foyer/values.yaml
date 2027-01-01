@@ -193,7 +193,8 @@ service:
   nodePort: null
 
 # How many pods. More than one needs valkey.address: that is where a pod finds out that a
-# session ended at another. Every limit in bounds is per pod, and when a pod stops, its
+# session ended at another. Set that first, with one replica, and raise this in a later
+# upgrade (README.md, "Several replicas"). Every limit in bounds is per pod, and when a pod stops, its
 # streams open again on the others: size for one pod less. See docs/several-replicas.md.
 replicaCount: 1
 

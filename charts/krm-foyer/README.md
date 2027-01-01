@@ -187,8 +187,8 @@ Before you raise it:
 
 - **Set `valkey.address` first, with one replica, and raise `replicaCount` in a later upgrade.** In one
   upgrade, Kubernetes first brings the old version, which knows nothing of Valkey, up to the new number.
-  Until those pods are replaced, a logout at one leaves streams at the others open. Scaling to zero first
-  rules it out too.
+  Until those pods are replaced, a logout at one leaves streams at the others open. If the new pods do not
+  become ready, for a wrong password for example, that goes on. Scaling to zero first rules it out too.
 - **Without Valkey, no `kubectl scale` and no autoscaler.** The chart cannot refuse those, and a logout
   then does not reach the other pods.
 - **Size for one pod less.** When a pod stops, all its streams open again on the others. Two pods
