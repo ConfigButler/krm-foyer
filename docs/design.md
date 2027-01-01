@@ -616,7 +616,9 @@ would succeed without the link its sender relies on.
   taken before, authenticates until the session's end: after logout, after another login,
   after a restart, and on any process with the key. A request already in flight when the
   logout arrives may complete. The frontend closes its streams and forgets its session and
-  CSRF token on logout.
+  CSRF token on logout. Without a session, the same origin is required all the same: a
+  browser keeps its cookie back from another site's form, but would still clear it if the
+  answer said so.
 - **One replica or several.** The chart installs one, and [more](several-replicas.md) when
   asked. Any pod serves any session and finishes any login, so both survive a rollout. The
   per-session [bounds](bounds.md) are each pod's own.

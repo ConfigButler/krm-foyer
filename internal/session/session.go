@@ -276,10 +276,15 @@ func (m *Manager) Use(r *http.Request) (Session, error) {
 	return s, nil
 }
 
-// CheckEnd decides whether r may end its session: with the proof that any mutation needs
-// (CheckMutation), or without a session, when there is nothing to protect. What the cookie
-// says is enough: a store that cannot be asked keeps nobody from signing out.
+// CheckEnd decides whether r may end its session. It has to come from krm-foyer's own origin,
+// also when it shows no session: a browser keeps its Lax cookie back from another site's form,
+// and would still clear it if End's answer said so. With a session it needs the proof that any
+// mutation needs (CheckMutation). What the cookie says is enough for that: a store that cannot
+// be asked keeps nobody from signing out.
 func (m *Manager) CheckEnd(r *http.Request) error {
+	if !m.sameOrigin(r.Header) {
+		return ErrCrossOrigin
+	}
 	s, err := m.fromCookie(r)
 	if err != nil {
 		return nil

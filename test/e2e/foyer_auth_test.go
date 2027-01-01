@@ -561,6 +561,11 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 				Expect(alice.b.do(ctx, http.MethodPost, "/auth/logout", nil, header).Code).To(Equal(http.StatusForbidden))
 				Expect(alice.b.session(ctx).Authenticated).To(BeTrue())
 			}
+
+			By("refusing one from another site whose browser kept the cookie back, and clearing nothing")
+			out := fx.browser().do(ctx, http.MethodPost, "/auth/logout", nil, http.Header{"Origin": {"https://evil.example"}})
+			Expect(out.Code).To(Equal(http.StatusForbidden))
+			Expect(out.Header.Values("Set-Cookie")).To(BeEmpty())
 		})
 	})
 })

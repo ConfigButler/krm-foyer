@@ -784,7 +784,8 @@ func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 }
 
 // A logout needs the proof any mutation needs, and the store is not asked for it. Only a
-// session that has ended needs none: its page cannot get one any more.
+// session that has ended needs no token, since its page cannot get one any more; and nothing
+// takes away that it has to come from krm-foyer's own origin.
 func TestCheckEnd(t *testing.T) {
 	f := newRecorded(t)
 	p := f.pod()
@@ -809,13 +810,18 @@ func TestCheckEnd(t *testing.T) {
 	check("with the proof", genuine, nil)
 	check("without the proof", noProof, ErrNoCSRFProof)
 	check("from another site", elsewhere, ErrCrossOrigin)
-	check("without a session", request(http.MethodPost), nil)
+	none := request(http.MethodPost)
+	none.Header.Set("Origin", origin)
+	check("without a session", none, nil)
+	none.Header.Set("Origin", "https://evil.example.test")
+	check("without a session, from another site", none, ErrCrossOrigin)
 	p.way.breakIt()
 	check("with the proof, store down", genuine, nil)
 	check("without the proof, store down", noProof, ErrNoCSRFProof)
 	p = f.pod()
 	p.end(cookie)
 	check("without the proof, already ended", noProof, nil)
+	check("from another site, already ended", elsewhere, ErrCrossOrigin)
 }
 
 // What a process remembers goes when the sessions it is about expire.

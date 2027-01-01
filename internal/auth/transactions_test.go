@@ -459,6 +459,7 @@ func TestUnknownKeyCookiesAreCounted(t *testing.T) {
 			}
 			r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
 			r.Header.Set("Cookie", strings.Join(cookies, "; "))
+			r.Header.Set("Origin", h.foyer.URL)
 			ours.handler.ServeHTTP(httptest.NewRecorder(), r)
 		}
 	}

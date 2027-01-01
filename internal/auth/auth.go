@@ -557,8 +557,8 @@ type unconfirmed struct {
 }
 
 // logout ends the session. It needs the same proof as any mutation, so another site cannot
-// sign the user out. Without a session there is nothing to protect: the cookie is cleared
-// and the answer is the same.
+// sign the user out. Without a session the same origin is enough: the cookie is cleared and
+// the answer is the same.
 //
 // 204 says that it is done. With a session store, that is for every copy of the cookie too;
 // 202 says that the store could not be reached, and krm-foyer goes on trying. Without a
