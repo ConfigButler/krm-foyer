@@ -435,8 +435,9 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   than krm-foyer's get no connection to Valkey; krm-foyer's user there is refused what it does not need, and every
   key but its own; and krm-foyer with a wrong password, user, CA, name or prefix, or in front of a
   Valkey without TLS, never becomes ready and lets nobody in. Last, everything in Valkey, in the logs
-  and in the metrics is searched for tokens, cookies, CSRF tokens, passwords, email addresses and
-  subjects.
+  and in the metrics is searched for tokens, cookies, CSRF tokens and passwords, and Valkey and the
+  metrics for email addresses and subjects too. A log line about a refusal does
+  [name the user](design.md#interruptions).
 - **Several replicas** (in the `foyer` label), on the same two pods, each reached
   through a Service of its own. A login started at one pod is finished at the other. Port 9091 is not reachable through the origin, nor from
   another pod, in krm-foyer's namespace or outside it, while a pod with krm-foyer's labels gets

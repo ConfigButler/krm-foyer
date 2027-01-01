@@ -665,15 +665,25 @@ func TestCheck(t *testing.T) {
 			t.Errorf("Check does not use %s", command)
 		}
 		t.Run("without "+command, func(t *testing.T) {
+			// As Valkey does it: a refusal within a transaction is answered at once, and its
+			// EXEC then says no more than that something was refused.
+			refusal := "NOPERM User krm-foyer has no permissions to run the '" + strings.ToLower(command) + "' command"
+			refused := false
 			f.server.Server().SetPreHook(func(c *server.Peer, got string, _ ...string) bool {
-				if got == command {
-					c.WriteError("NOPERM User krm-foyer has no permissions to run the '" + strings.ToLower(got) + "' command")
+				switch {
+				case got == command:
+					refused = true
+					c.WriteError(refusal)
+				case got == "EXEC" && refused:
+					c.WriteError("EXECABORT Transaction discarded because of previous errors.")
+				default:
+					return false
 				}
-				return got == command
+				return true
 			})
 			defer f.server.Server().SetPreHook(nil)
-			if err := s.Check(t.Context()); err == nil {
-				t.Errorf("Check passes for a user who may not use %s", command)
+			if err := s.Check(t.Context()); err == nil || !strings.Contains(err.Error(), refusal) {
+				t.Errorf("Check for a user who may not use %s: %v, want what the server said", command, err)
 			}
 		})
 	}

@@ -502,11 +502,13 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 			{"COPY", own, valkeyPrefix + ":x"}, {"RENAME", own, valkeyPrefix + ":x"}, {"PERSIST", own},
 			{"FLUSHALL"}, {"FLUSHDB"}, {"SWAPDB", "0", "1"}, {"CONFIG", "GET", "*"}, {"CONFIG", "SET", "appendonly", "no"},
 			{"ACL", "LIST"}, {"ACL", "SETUSER", "krm-foyer", "+@all"}, {"ACL", "WHOAMI"}, {"INFO"}, {"CLIENT", "LIST"},
-			{"MONITOR"}, {"SHUTDOWN"}, {"SAVE"}, {"DEBUG", "SLEEP", "0"}, {"REPLICAOF", "NO", "ONE"}, {"MODULE", "LIST"},
+			{"MONITOR"}, {"SHUTDOWN"}, {"SAVE"}, {"REPLICAOF", "NO", "ONE"}, {"MODULE", "LIST"},
 			{"EVAL", "return 1", "0"}, {"FUNCTION", "LIST"}, {"PUBLISH", "x", "x"}, {"SUBSCRIBE", "x"},
 		} {
 			Expect(as(command...)).To(HavePrefix("NOPERM"), "%v", command)
 		}
+		// Valkey's own configuration refuses this one before it asks who it is from.
+		Expect(fx.valkey("ACL", "DRYRUN", "krm-foyer", "DEBUG", "SLEEP", "0")).To(ContainSubstring("no permissions to run the 'debug"))
 		Expect(fx.valkey("GET", other)).To(Equal("kept"))
 
 		By("who does not say who they are, with or without the probes' password")
@@ -583,7 +585,7 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		}
 	}, SpecTimeout(8*time.Minute))
 
-	It("Nothing that Valkey holds, and no log or metric, has a token, a cookie, a session ID, a CSRF token, a password or who somebody is", func(ctx SpecContext) {
+	It("No token, cookie, session ID, CSRF token or password is in Valkey, a log or a metric, and who somebody is only in a log", func(ctx SpecContext) {
 		doors := each(ctx)
 		// Anything left of it is found, so a secret is not only looked for as a whole.
 		secrets := map[string]string{foyerSecret: "the client secret"}
@@ -623,6 +625,9 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		for where, text := range holds {
 			for secret, what := range secrets {
 				Expect(strings.Contains(text, secret)).To(BeFalse(), "%s has %s", where, what)
+			}
+			if where == "a log" {
+				continue // a refusal's line names the user, as the issuer does (docs/design.md, "Interruptions")
 			}
 			for name, what := range who {
 				Expect(strings.Contains(text, name)).To(BeFalse(), "%s has %s", where, what)

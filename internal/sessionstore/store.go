@@ -179,9 +179,8 @@ func (s *Store) personKey(p Person) string {
 // rec.Ends, and the index when the last session in it ends.
 //
 // It may be written twice: if the connection breaks before the answer, it is sent again
-// (step). An
-// EndAll can come between the two, and then the session is open after it. That is a login
-// that was still going on, and nobody has its cookie before Record returns. It is never
+// (step). An EndAll can come between the two, and then the session is open after it. That is a
+// login that was still going on, and nobody has its cookie before Record returns. It is never
 // hidden: the record and its place in the index are written in one step.
 func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	now := s.now()
@@ -246,13 +245,23 @@ func (s *Store) End(ctx context.Context, id ID) error {
 
 // step does everything fill asks for, or nothing. A connection that broke while it was idle
 // is found out only now, so it tries again with another one. The step may have run by then:
-// every step here may run twice.
+// every step here may run twice. Its error is the one that says why.
 func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner)) error {
+	var commands []redis.Cmder
 	var err error
 	for range idleConnections + 1 {
-		_, err = s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
+		commands, err = s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
 		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.EPIPE) {
 			break
+		}
+	}
+	const aborted = "EXECABORT"
+	if redis.HasErrorPrefix(err, aborted) {
+		// One of the commands was refused before that, such as with a NOPERM.
+		for _, c := range commands {
+			if why := c.Err(); why != nil && !redis.HasErrorPrefix(why, aborted) {
+				return why
+			}
 		}
 	}
 	return err
@@ -351,7 +360,8 @@ func (s *Store) Check(ctx context.Context) error {
 		name string
 		do   func() error
 	}{
-		{"record a session", func() error { return errors.Join(s.Record(ctx, one, rec), s.Record(ctx, other, rec)) }},
+		{"record a session", func() error { return s.Record(ctx, one, rec) }},
+		{"record another", func() error { return s.Record(ctx, other, rec) }},
 		{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
 		{"change it", func() error { return s.Used(ctx, one, rec) }},
 		{"remove it", func() error { return s.End(ctx, one) }},
