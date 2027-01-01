@@ -22,6 +22,9 @@ let connection = null;
 // Who Kubernetes takes this user to be. The issuer's email is not it: the API server maps the
 // token to a name in its own way, and that name is what a request must carry.
 let me = '';
+// The session this page was loaded with. The page is for that person.
+let signedIn = null;
+const isSomebodyElse = (s) => s.authenticated && (s.issuer !== signedIn.issuer || s.subject !== signedIn.subject);
 
 function say(message, outcome) {
   $('status').textContent = message;
@@ -36,15 +39,18 @@ function signedOut() {
   say('You are signed out. Sign in again to go on; what you typed is kept.', 'signed-out');
 }
 
+const somebodyElse = 'Somebody else has signed in in this browser since. Reload the page.';
 // What krm-foyer's refusal CSRFProofRequired means here (see k8s in foyer.js).
-const somebodyElse = 'Nothing was done: somebody else has signed in in this browser since. Reload the page.';
+const notDone = `Nothing was done. ${somebodyElse}`;
 
-// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
-// cluster refused its token. /auth/session knows which.
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, somebody
+// else signed in, or the cluster refused the token. /auth/session knows which.
 async function unauthenticated(message) {
   const s = await session().catch(() => null);
   if (s && !s.authenticated) {
     signedOut();
+  } else if (s && isSomebodyElse(s)) {
+    say(somebodyElse, 'refused');
   } else if (s) {
     say('You are signed in, but this cluster does not accept your login.', 'not-known-here');
   } else {
@@ -159,6 +165,19 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
+// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
+// would answer as whoever is signed in by then. An answer to somebody else is not for this page:
+// it becomes the end of the live view. The question comes after the answer, so that nobody can
+// sign in between the two.
+async function asMe(url, init) {
+  const res = await fetch(url, init);
+  if (isSomebodyElse(await session())) {
+    await res.body?.cancel();
+    return new Response(null, { status: 401 });
+  }
+  return res;
+}
+
 // connect follows this user's requests with Kubernetes' own list and watch, through /k8s. The
 // API server does the filtering, so other people's requests are not sent here. That is for
 // convenience and says nothing about access: RBAC lets every requester read them all.
@@ -166,6 +185,7 @@ function connect() {
   const mine = `spec.requester=${me.replace(/[\\,=]/g, '\\$&')}`;
   const url = `${apiURL(requests)}?${new URLSearchParams({ fieldSelector: mine })}`;
   connection = connectNativeWatch(url, (event) => applyStreamEvent(store, event), {
+    fetch: asMe,
     onError: (code, message, terminal) => {
       if (!terminal) {
         return; // the connection recovers on its own
@@ -204,7 +224,7 @@ async function ask() {
     return;
   }
   if (answer?.reason === 'CSRFProofRequired') {
-    say(somebodyElse, 'refused');
+    say(notDone, 'refused');
     return;
   }
   if (answer && answer.status < 500 && answer.outcome !== 'conflict') {
@@ -268,7 +288,7 @@ async function leave(call, where) {
     await call();
     draft.forget();
   } catch (err) {
-    say(err.reason === 'CSRFProofRequired' ? somebodyElse
+    say(err.reason === 'CSRFProofRequired' ? notDone
       : `It is not confirmed that you are signed out${where}. Try again in a moment. (${err.message})`, 'error');
   }
 }
@@ -296,6 +316,7 @@ async function start() {
     throw new Error(`/auth/whoami answered ${whoami.status}`);
   }
   me = (await whoami.json()).userInfo.username;
+  signedIn = s;
   $('who').textContent = s.email;
   $('logout').addEventListener('click', () => signOut(s));
   $('sign-out-here').addEventListener('click', () => leave(logout, ''));

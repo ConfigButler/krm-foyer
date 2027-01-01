@@ -28,6 +28,10 @@ const store = new LiveResourceStore();
 // arrives never throws away a cursor, a selection or text not saved yet.
 const editors = new Map();
 let connection = null;
+// The session this page was loaded with. The page is for that person.
+let signedIn = null;
+const isSomebodyElse = (s) => s.authenticated && (s.issuer !== signedIn.issuer || s.subject !== signedIn.subject);
+const somebodyElse = 'Somebody else has signed in in this browser since. Reload the page.';
 
 // busy keeps button disabled while work runs, so a second click cannot send the same
 // change twice.
@@ -61,8 +65,7 @@ function say(message, outcome) {
 // what Kubernetes (or krm-foyer) said, verbatim.
 function report(doing, answer) {
   const said = answer.message ? ` It said: “${answer.message}”` : '';
-  const means = answer.reason === 'CSRFProofRequired'
-    ? 'Somebody else has signed in in this browser since. Reload the page.' : explain[answer.outcome];
+  const means = answer.reason === 'CSRFProofRequired' ? somebodyElse : explain[answer.outcome];
   say(`${doing} failed with ${answer.status}. ${means}${said}`, answer.outcome);
   if (answer.outcome === 'signed-out') {
     signedOut();
@@ -76,13 +79,15 @@ function signedOut() {
   $('signed-out').hidden = false;
 }
 
-// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
-// cluster refused its token. /auth/session knows which.
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, somebody
+// else signed in, or the cluster refused the token. /auth/session knows which.
 async function unauthenticated(message) {
   const s = await session().catch(() => null);
   if (s && !s.authenticated) {
     say(explain['signed-out'], 'signed-out');
     signedOut();
+  } else if (s && isSomebodyElse(s)) {
+    say(somebodyElse, 'refused');
   } else {
     say(s ? explain['not-known-here'] : `The live view stopped: ${message}`, s ? 'not-known-here' : 'error');
   }
@@ -103,6 +108,19 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
+// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
+// would answer as whoever is signed in by then. An answer to somebody else is not for this page:
+// it becomes the end of the live view. The question comes after the answer, so that nobody can
+// sign in between the two.
+async function asMe(url, init) {
+  const res = await fetch(url, init);
+  if (isSomebodyElse(await session())) {
+    await res.body?.cancel();
+    return new Response(null, { status: 401 });
+  }
+  return res;
+}
+
 // connect follows the notes of the namespace into the store, and resolves once the
 // first snapshot is complete. Opened again, it takes a fresh snapshot, and every
 // unsaved edit stays where it is.
@@ -118,6 +136,7 @@ function connect() {
         }
       },
       {
+        fetch: asMe,
         onError: (code, message, terminal) => {
           if (!terminal) {
             return; // the connection recovers on its own
@@ -272,6 +291,7 @@ async function start() {
     $('signed-out').hidden = false;
     return;
   }
+  signedIn = s;
   // krm-foyer's own page offers to sign out here or everywhere, where it can do both.
   $('logout').addEventListener('click', () => (s.sessionsRecorded ? location.assign('/auth/sessions') : logout()));
   $('who').textContent = s.email;

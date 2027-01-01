@@ -23,7 +23,8 @@ let csrf = null;
  *
  * A page is for one person: the one this names first. Somebody else can sign in in another tab.
  * Then this names them, and krm-foyer refuses the changes of this page until it is loaded again
- * (see k8s), so that nothing one person sees and does is done as another.
+ * (see k8s), so that nothing one person does is done as another. What a page reads from then on is
+ * as the other, and a live view opens itself again: give it a fetch that asks here who it is for.
  */
 export async function session() {
   const res = await fetch('/auth/session', { cache: 'no-store' });

@@ -92,7 +92,10 @@ separate:
    signed in again in another tab, the resend makes the change go through. When somebody else
    has, nothing is sent again: what one person asked for is not done as another. The page then
    gets krm-foyer's refusal, a 403 with the reason `CSRFProofRequired`, for every change until it is
-   loaded again. Say so to the user. Only `logout()` is sent again for whoever is signed in now, as it
+   loaded again. Say so to the user. This is about changes. A read needs no proof, and is answered as
+   whoever is signed in. So is a live view that opens itself again, as it does when a session ends. Ask
+   `session()` after each answer to it, and stop if that names somebody else: `asMe` in both examples
+   does this. Only `logout()` is sent again for whoever is signed in now, as it
    is about this browser.
 
    `sessions()` gives the [list of sessions](design.md#your-own-sessions) as `{sessions, more}`, and
