@@ -745,8 +745,9 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 			if l := r.container(t).Lifecycle; l == nil || l.PreStop == nil || l.PreStop.Sleep == nil || l.PreStop.Sleep.Seconds != sleep {
 				t.Errorf("lifecycle %+v, want preStop to sleep %d seconds", l, sleep)
 			}
-			if g := orZero(pod.TerminationGracePeriodSeconds); g != 45 || time.Duration(g-sleep)*time.Second <= shutdownTimeout {
-				t.Errorf("grace period %d, want 45: more than the sleep and krm-foyer's own %v", g, shutdownTimeout)
+			const stops = shutdownDrain + shutdownTimeout // at most, the last notices included
+			if g := orZero(pod.TerminationGracePeriodSeconds); g != 45 || time.Duration(g-sleep)*time.Second <= stops {
+				t.Errorf("grace period %d, want 45: more than the sleep and krm-foyer's own %v", g, stops)
 			}
 			if len(r.budgets) != 1 {
 				t.Fatalf("%d disruption budgets, want 1", len(r.budgets))

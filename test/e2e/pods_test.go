@@ -261,17 +261,40 @@ func (f *fixture) metricOn(pod, series string) float64 {
 func (f *fixture) probe(ctx context.Context, ns, labels string, command ...string) (string, error) {
 	GinkgoHelper()
 	pod := "probe-" + randomID()
-	args, err := json.Marshal(command)
-	Expect(err).NotTo(HaveOccurred())
-	overrides := `{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"` + pod + `","image":"` + busyboxImage +
-		`","args":` + string(args) + `,"readinessProbe":{"exec":{"command":["false"]}},` +
-		`"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
+	overrides := bareOverrides(pod, command)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", filepath.Join(f.dir, "kubeconfig"),
 		"-n", ns, "run", pod, "--rm", "-i", "--quiet", "--restart=Never",
 		"--image="+busyboxImage, "--labels="+labels, "--overrides="+overrides).CombinedOutput()
 	return string(out), err
+}
+
+// standIn starts a pod that runs command and has the labels of release's own, until the spec
+// ends, and returns its address. The release's headless Service lists it, as it does a pod
+// that is not ready, and no other Service does.
+func (f *fixture) standIn(ctx context.Context, release string, command ...string) string {
+	GinkgoHelper()
+	pod := "stand-in-" + randomID()
+	DeferCleanup(func() { f.kubectl("-n", f.foyerNamespace, "delete", "pod", pod, "--grace-period=0", "--force") })
+	f.kubectl("-n", f.foyerNamespace, "run", pod, "--restart=Never", "--image="+busyboxImage,
+		"--labels=app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance="+release, "--overrides="+bareOverrides(pod, command))
+	f.kubectl("-n", f.foyerNamespace, "wait", "pod/"+pod, "--for=jsonpath={.status.phase}=Running", "--timeout=60s")
+	ip := f.kubectl("-n", f.foyerNamespace, "get", "pod", pod, "-o", "jsonpath={.status.podIP}")
+	eventually(ctx, func() (string, error) {
+		return f.probe(ctx, "fixture", "app=probe", "nslookup", "-type=a", release+"-pods."+f.foyerNamespace+".svc.cluster.local")
+	}).Should(ContainSubstring(ip))
+	return ip
+}
+
+// bareOverrides make kubectl run's pod one that runs command, may nothing, and is never ready.
+func bareOverrides(pod string, command []string) string {
+	GinkgoHelper()
+	args, err := json.Marshal(command)
+	Expect(err).NotTo(HaveOccurred())
+	return `{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"` + pod + `","image":"` + busyboxImage +
+		`","args":` + string(args) + `,"readinessProbe":{"exec":{"command":["false"]}},` +
+		`"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
 }
 
 // busyboxImage is start-cluster.sh's busybox.

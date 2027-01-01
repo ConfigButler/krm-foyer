@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -211,6 +212,41 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		Expect(err).To(HaveOccurred(), "the node answers on port %s", port)
 	}, SpecTimeout(4*time.Minute))
 
+	It("answers a logout at once while other pods cannot be told, tells the rest, and counts those it could not", func(ctx SpecContext) {
+		const delivered, failed = `krm_foyer_logout_notices_total{result="delivered"}`, `krm_foyer_logout_notices_total{result="failed"}`
+		ns := fx.namespace()
+		fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
+		doors := each(ctx)
+		leaving := signInWith(ctx, doors[0].browser(), alice)
+		var open []*stream
+		for _, d := range doors {
+			at := leaving
+			at.b = leaving.b.by(d.transport)
+			s := at.open(ctx, configMapStream(ns))
+			s.until("synced")
+			open = append(open, s)
+		}
+		// One that nothing listens in, and one that takes the connection and never answers.
+		refusing := fx.standIn(ctx, "krm-foyer", "sleep", "600")
+		silent := fx.standIn(ctx, "krm-foyer", "nc", "-ll", "-p", "9091", "-e", "sleep", "600")
+		told, missed := fx.metricOn(doors[0].pod, delivered), fx.metricOn(doors[0].pod, failed)
+
+		asked := time.Now()
+		signOut(ctx, leaving)
+		left := time.Now()
+		// Telling a pod may take 3 seconds, and nobody waits for that.
+		Expect(left.Sub(asked)).To(BeNumerically("<", time.Second))
+		inParallel(len(open), len(open), func(i int) {
+			at, err := open[i].end(30 * time.Second)
+			Expect(err).To(HaveOccurred(), "%s ended cleanly; a response cut short is aborted", doors[i].pod)
+			Expect(at.Sub(left)).To(BeNumerically("<=", endsWithin), "at %s", doors[i].pod)
+		})
+		eventually(ctx, func() float64 { return fx.metricOn(doors[0].pod, failed) - missed }).Should(BeNumerically(">=", 2))
+		Expect(fx.metricOn(doors[0].pod, delivered) - told).To(BeNumerically(">=", len(doors)-1))
+		said := fx.kubectl("-n", fx.foyerNamespace, "logs", doors[0].pod, "--tail=-1")
+		Expect(said).To(And(ContainSubstring("pods were not told of a logout"), ContainSubstring(refusing), ContainSubstring(silent)))
+	}, SpecTimeout(4*time.Minute))
+
 	It("keeps tokens, cookies and session IDs out of the logs and the metrics of every pod", func(ctx SpecContext) {
 		doors := each(ctx)
 		secrets := map[string]string{}
@@ -252,12 +288,25 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		fresh := make([]byte, 32)
 		_, _ = rand.Read(fresh)
 		added := base64.StdEncoding.EncodeToString(fresh)
-		// roll makes lines the keys, and replaces the pods.
+		// roll makes lines the keys, and replaces the pods, of which no fewer serve meanwhile.
 		roll := func(ctx context.Context, lines ...string) {
 			GinkgoHelper()
 			patch, err := json.Marshal(map[string]any{"stringData": map[string]string{entry: strings.Join(lines, "\n")}})
 			Expect(err).NotTo(HaveOccurred())
 			fx.kubectl("-n", fx.foyerNamespace, "patch", "secret", secret, "--type=merge", "-p", string(patch))
+			wanted, _ := fx.podsOf("krm-foyer")
+			rolling, done := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				defer GinkgoRecover()
+				for rolling.Err() == nil {
+					serving := fx.kubectl("-n", fx.foyerNamespace, "get", "deployment", "krm-foyer", "-o", "jsonpath={.status.availableReplicas}")
+					Expect(serving).To(Or(Equal(strconv.Itoa(wanted)), Equal(strconv.Itoa(wanted+1))), "pods that serve during a rollout")
+					time.Sleep(200 * time.Millisecond)
+				}
+			})
+			defer wg.Wait()
+			defer done()
 			fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")
 		}
 		DeferCleanup(func(ctx SpecContext) { roll(ctx, original) }, NodeTimeout(3*time.Minute))
