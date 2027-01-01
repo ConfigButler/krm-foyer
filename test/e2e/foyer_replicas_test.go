@@ -22,6 +22,19 @@ import (
 // session check, twice at worst.
 const endsWithin = 10 * time.Second
 
+// newConnections asks krm-foyer over a new connection each time, so that the requests go to
+// every pod there is. Those to Dex share theirs: kubectl port-forward, which leads there,
+// stops for good when one of many is reset.
+type newConnections struct{ next http.RoundTripper }
+
+func (n newConnections) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(r.URL.String(), fx.foyerURL+"/") {
+		r = r.Clone(r.Context())
+		r.Close = true
+	}
+	return n.next.RoundTrip(r)
+}
+
 // What several pods have to do as one (docs/several-replicas.md). The fixture's main
 // krm-foyer runs two, and the specs reach each by a door of its own, so that none depends on
 // where a Service happens to send a request.
@@ -249,9 +262,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		}
 		DeferCleanup(func(ctx SpecContext) { roll(ctx, original) }, NodeTimeout(3*time.Minute))
 
-		// A new connection for each request, so that they go to every pod there is.
-		spread := fx.transportTo(fx.foyerAddr)
-		spread.DisableKeepAlives = true
+		spread := newConnections{fx.transportTo(fx.foyerAddr)}
 		// during asks as each of users, ten times a second, while work runs, and expects answers
 		// that know them. What else can go wrong in a rollout is not this spec's.
 		during := func(users []user, work func()) {
@@ -297,6 +308,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 				defer GinkgoRecover()
 				for rolling.Err() == nil {
 					newer = append(newer, signInWith(ctx, fx.browserVia(spread), bob))
+					time.Sleep(200 * time.Millisecond)
 				}
 			})
 			roll(ctx, added, original)
