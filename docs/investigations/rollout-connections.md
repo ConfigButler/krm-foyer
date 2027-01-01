@@ -4,7 +4,7 @@
 harness. A rollout that swallows no connection is parked:** live rollouts are not part of
 the demo, and it is operator work the project does not need yet. This page records what
 was measured, so the work can start from here rather than from scratch.
-The roadmap keeps the item ("Rolling updates that refuse no connection").
+The roadmap keeps the item ("A rollout that swallows no connection").
 
 ## What failed
 
@@ -79,7 +79,7 @@ behind one NAT address could meet it too. The pending spec
 
 The chart's `Recreate` strategy keeps one pod at a time, so a rollout always has a gap
 in which new connections are refused. "Refuse no connection" needs two pods during an
-update, which in turn needs the multi-replica design the roadmap lists first.
+update, which in turn needs the multi-replica design on the roadmap.
 
 ## When this comes back
 

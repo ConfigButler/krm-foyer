@@ -71,6 +71,7 @@ tasks:
       - task: e2e-deploy
       # Not in e2e-deploy: task demo has no use for a second gateway.
       - test/e2e/cluster/envoy-door.sh
+      - test/e2e/cluster/gateway-guide.sh
       # The suite is behind a build tag so `task test` stays fast. Pending specs are the
       # krm-foyer claims not implemented yet; they are listed, not failed. The specs with kcp
       # have a task of their own.

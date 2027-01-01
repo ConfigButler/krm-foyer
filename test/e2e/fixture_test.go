@@ -72,18 +72,21 @@ type fixture struct {
 	// frontDoorTransport reaches krm-foyer's name through Traefik, the front door, as
 	// a browser does: krm-foyer's routes and the application's, on one origin.
 	frontDoorTransport http.RoundTripper
-	// nginxTransport reaches krm-foyer's name through docs/ingress.md's nginx recipe
+	// nginxTransport reaches krm-foyer's name through docs/auth-check.md's nginx recipe
 	// (nginx-door.conf), in front of the main krm-foyer.
 	nginxTransport http.RoundTripper
 	// envoyTransport reaches krm-foyer's name through docs/ingress.md's Gateway API recipe on
 	// Envoy Gateway (envoy-door.sh), in front of the main krm-foyer.
 	envoyTransport http.RoundTripper
+	// guideTransport reaches the krm-foyer that docs/gateway-api.md leads to
+	// (gateway-guide.sh), a release of its own, under the same name.
+	guideTransport http.RoundTripper
 	// pathTransport reaches the krm-foyer whose API server is at a path
 	// (foyer-path-values.yaml), instead of the main one.
 	pathTransport http.RoundTripper
 	// clustersTransport reaches the krm-foyer that serves both API servers
 	// (foyer-clusters-values.yaml), and clustersNginxTransport the same one through
-	// docs/ingress.md's nginx recipe for several clusters.
+	// docs/auth-check.md's nginx recipe for several clusters.
 	clustersTransport, clustersNginxTransport http.RoundTripper
 	// rehearsalUsers is how many rehearsal users Dex has: rehearsal-001@example.com
 	// and on, with alice's password (start-cluster.sh).
@@ -252,6 +255,7 @@ func loadFixture() *fixture {
 		frontDoorTransport:     transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
 		nginxTransport:         transportTo(env["FOYER_NGINX_ADDR"]),
 		envoyTransport:         transportTo(env["FOYER_ENVOY_ADDR"]),
+		guideTransport:         transportTo(env["FOYER_GUIDE_ADDR"]),
 		pathTransport:          transportTo(env["FOYER_PATH_ADDR"]),
 		clustersTransport:      transportTo(env["FOYER_CLUSTERS_ADDR"]),
 		clustersNginxTransport: transportTo(env["FOYER_CLUSTERS_NGINX_ADDR"]),

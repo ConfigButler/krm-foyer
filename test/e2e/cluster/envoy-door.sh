@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Puts Envoy Gateway in front of the main krm-foyer, with the Gateway API recipe of
-# docs/ingress.md and the one for /auth/check, both as the document has them: only the host
-# name is changed. The suite reaches it
-# on a NodePort, under krm-foyer's public name (FOYER_ENVOY_ADDR in foyer-env). Run after
-# deploy-foyer.sh; safe to rerun.
+# docs/ingress.md and the one for /auth/check of docs/auth-check.md, both as the documents
+# have them: only the host name is changed. The suite reaches it on a NodePort, under
+# krm-foyer's public name (FOYER_ENVOY_ADDR in foyer-env). Run after deploy-foyer.sh; safe to
+# rerun.
 #
 # Envoy, because it is what many gateways are built on, and it treats a long response and an
 # authorization check differently from Traefik and nginx.
@@ -37,29 +37,43 @@ helm upgrade --install eg "$CHART" --namespace envoy-gateway-system --create-nam
 
 echo "== the Gateway API recipe, on Envoy Gateway"
 apply() { kubectl -n krm-foyer "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
-apply create secret tls workspaces-frontend-tls \
-  --cert "$E2E_DIR/tls/workspaces-frontend.crt" --key "$E2E_DIR/tls/workspaces-frontend.key"
 apply create configmap krm-foyer-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
-config_hash="$(cat "$here/envoy-door.yaml" "$E2E_DIR/tls/workspaces-frontend.crt" | sha256sum | cut -c1-16)"
-sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/envoy-door.yaml" \
-  | kubectl apply -f - >/dev/null
-# From the document. The host name is the one thing that is the fixture's.
+# The second API server's (other-api.sh), which signed nothing of krm-foyer's.
+apply create configmap another-ca --from-file=ca.crt="$E2E_DIR/other-ca.crt"
+# The one backend of earlier versions of this script, in place of the two below.
+kubectl -n krm-foyer delete deployment,configmap workspaces --ignore-not-found >/dev/null
+for backend in workspaces-api workspaces-frontend; do
+  apply create secret tls "$backend-tls" --cert "$E2E_DIR/tls/$backend.crt" --key "$E2E_DIR/tls/$backend.key"
+  config_hash="$(cat "$here/envoy-backend.yaml" "$E2E_DIR/tls/$backend.crt" | sha256sum | cut -c1-16)"
+  sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" -e "s|BACKEND|$backend|" \
+    "$here/envoy-backend.yaml" | kubectl apply -f - >/dev/null
+done
+kubectl apply -f "$here/envoy-door.yaml" >/dev/null
+# From the documents. The host name is the one thing that is the fixture's.
 stage="$E2E_DIR/envoy-door-recipe.yaml"
 {
-  recipe yaml "With Gateway API,"
+  recipe ingress.md yaml "With Gateway API,"
   echo ---
-  recipe yaml "Envoy Gateway, with a \`SecurityPolicy\`."
+  recipe auth-check.md yaml "Envoy Gateway, with a \`SecurityPolicy\`."
 } | sed 's/workspaces\.example\.com/foyer.localhost/' > "$stage"
 kubectl -n krm-foyer apply -f "$stage" >/dev/null
 
-if ! kubectl -n krm-foyer rollout status deployment/workspaces --timeout=120s; then
-  kubectl -n krm-foyer describe pods -l app=workspaces >&2
-  exit 1
-fi
-for route in workspaces without-timeouts workspaces-pages workspaces-domain; do
+for backend in workspaces-api workspaces-frontend; do
+  if ! kubectl -n krm-foyer rollout status "deployment/$backend" --timeout=120s; then
+    kubectl -n krm-foyer describe pods -l "app=$backend" >&2
+    exit 1
+  fi
+done
+for route in workspaces workspaces-pages workspaces-domain without-timeouts with-cookie backend-tls; do
   for condition in Accepted ResolvedRefs; do
     kubectl -n krm-foyer wait --for=jsonpath="{.status.parents[0].conditions[?(@.type==\"$condition\")].status}"=True \
       "httproute/$route" --timeout=60s >/dev/null
+  done
+done
+for policy in workspaces-api workspaces-frontend krm-foyer-verified krm-foyer-wrong-name krm-foyer-wrong-ca; do
+  for condition in Accepted ResolvedRefs; do
+    kubectl -n krm-foyer wait --for=jsonpath="{.status.ancestors[0].conditions[?(@.type==\"$condition\")].status}"=True \
+      "backendtlspolicy/$policy" --timeout=60s >/dev/null
   done
 done
 # A policy that is not accepted would leave its route open, or closed for everyone.
@@ -72,22 +86,28 @@ done
 # Programmed is not waited for: it also wants an address, which a NodePort may never give it.
 # The two checks have connections to krm-foyer of their own, which Envoy takes up to 15 seconds
 # more to set up; until then it refuses what is behind them with a 403.
-answers() {
-  local path
-  for path in /auth/session /admin/ /public/; do
-    curl -s -m 5 -o /dev/null -w "$path=%{http_code} " --cacert "$E2E_DIR/ca.crt" \
-      --connect-to "foyer.localhost:8443:$FOYER_ENVOY_ADDR" "$FOYER_URL$path" || true
-  done
-}
-want="/auth/session=401 /admin/=302 /public/=401 "
-got=""
+#
+# The check is the document's own, for the fixture's origin. Its curl reads where that is, and
+# whom to trust, from a .curlrc, so the text needs no change for it.
+check="$E2E_DIR/envoy-door-check"
+mkdir -p "$check"
+printf 'cacert = "%s"\nconnect-to = "foyer.localhost:8443:%s"\n' "$E2E_DIR/ca.crt" "$FOYER_ENVOY_ADDR" > "$check/.curlrc"
+recipe auth-check.md bash "Ask each route once without signing in, before anyone relies on it, and after every change:" \
+  | sed "s|https://workspaces\.example\.com|$FOYER_URL|" > "$check/check.sh"
+# Two of the specs' own, for what it does not ask: the domain backend, which its network policy
+# admits Envoy to, and krm-foyer under another name.
+cat >> "$check/check.sh" <<'EOF'
+[ "$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$origin/api/")" = 200 ]
+[ "$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'X-Fixture-Route: verified' "$origin/k8s/api")" = 401 ]
+EOF
+answered=""
 for _ in $(seq 1 90); do
-  got="$(answers)"
-  [ "$got" = "$want" ] && break
+  if said="$(CURL_HOME="$check" bash -e "$check/check.sh" 2>&1)"; then answered=yes; break; fi
   sleep 1
 done
-if [ "$got" != "$want" ]; then
-  echo "Envoy does not reach krm-foyer, or its check: $got, want $want" >&2
+echo "$said"
+if [ -z "$answered" ]; then
+  echo "Envoy does not reach krm-foyer, or its check" >&2
   kubectl -n krm-foyer describe gateway/public >&2
   kubectl -n krm-foyer describe securitypolicies >&2
   kubectl -n envoy-gateway-system get pods,services >&2

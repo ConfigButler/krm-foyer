@@ -45,7 +45,7 @@ func (f *fixture) briefBrowser() *browser { return f.browserVia(f.briefTransport
 // /auth/check (traefik-routes.yaml) as well as krm-foyer's own.
 func (f *fixture) frontDoorBrowser() *browser { return f.browserVia(f.frontDoorTransport) }
 
-// nginxBrowser reaches the origin through docs/ingress.md's nginx recipe.
+// nginxBrowser reaches the origin through docs/auth-check.md's nginx recipe.
 func (f *fixture) nginxBrowser() *browser { return f.browserVia(f.nginxTransport) }
 
 // envoyBrowser reaches the origin through docs/ingress.md's Gateway API recipe, on Envoy
@@ -67,6 +67,13 @@ func (f *fixture) browserVia(transport http.RoundTripper) *browser {
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+// by is the same browser, its cookies included, whose requests go another way.
+func (b *browser) by(transport http.RoundTripper) *browser {
+	other := fx.browserVia(transport)
+	other.jar, other.client.Jar = b.jar, b.jar
+	return other
 }
 
 // recorder keeps every response krm-foyer sends, whoever asked.

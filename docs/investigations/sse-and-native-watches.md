@@ -1,10 +1,7 @@
 # Does a browser need SSE to watch Kubernetes?
 
-**Investigation, 2026-10-04; direction clarified 2026-10-05.** Written while reviewing
-krm-stream PRs #53–#55, which propose `connectResourceStream` (fetch) as the sole stream
-connector and remove `connectWithEventSource`. Those PRs are still open as of this
-update; krm-foyer pins 0.7.0. References below to the new connector describe that PR
-design, not the released integration.
+This explains why krm-foyer offers both krm-stream's gateway (SSE) and native watches, and
+what each asks of a page. To choose one, read [watches](../watches.md).
 
 ## The short answer
 
@@ -12,110 +9,21 @@ design, not the released integration.
 complete, usable resource view across interruptions and concurrent edits. Changing
 SSE framing does not solve that work.
 
-krm-stream is still useful, but not because of SSE. Its value is in two places that
+krm-stream is useful, but not because of SSE. Its value is in two places that
 have nothing to do with the wire format:
 
 - **In the browser:** a store that stays correct across reconnects and missed deletes,
-  plus the editor (drafts, three-way merge, conflicts, guarded saves).
+  plus the editor (drafts, three-way merge, conflicts, guarded saves). Both of its
+  connectors feed it: `connectResourceStream` for the gateway and `connectNativeWatch` for
+  `/k8s`.
 - **On the server:** named projections, Secret redaction with change revisions,
-  suppression of updates outside the selected view, shared watches with a revocation
-  bound, and recovery for APIs that cannot stream their initial list.
+  suppression of updates outside the selected view, and shared watches with a revocation
+  bound. A native watch has none of these.
 
-## Direction: keep the gateway and add a native option
-
-**krm-foyer brings browser access together; krm-stream supplies reusable live-resource
-behavior.** Keep the reference Go gateway, protocol and browser library in krm-stream.
-foyer integrates them with login, sessions, the native proxy and operational bounds.
-
-Keep SSE on the gateway route. It is a small, conventional framing layer with an
-existing implementation and conformance corpus. It remains useful to consumers that
-already parse SSE; those consumers still need the resource-stream semantics. There
-is no demonstrated benefit to a breaking replacement with newline-delimited JSON.
-
-Support the simpler option by requesting a **native Kubernetes watch connector in
-krm-stream**, feeding its browser store/editor through `/k8s` without gateway
-projection or sharing. Native watches already work in foyer; this convenient browser
-connector does not yet exist. Choosing it must be explicit: never silently fall back
-from a redacted stream to native objects. The [upstream request](krm-stream-native-connector-request.md)
-sets out the lifecycle and tests needed.
-
-For a frontender, the intended choice is the view their page needs. A configuration
-editor may ignore status churn; a progress screen needs status; a native resource
-tool may want the original object. All need clear synchronization state, drafts that
-survive updates, and understandable save conflicts.
-
-The [Pinia and TanStack DB investigation](frontend-integrations-pinia-tanstack-db.md)
-explores how to expose that behavior through familiar frontend stores and live
-queries, while keeping framework dependencies optional and editing ownership clear.
-
-## What "only the things I care about" already means
-
-**Yes, there is a projection for ignoring status: `krm-spec/v1`.** This is implemented
-in the pinned 0.7.0 gateway, independently of the pending connector changes.
-
-| Choice | Existing behavior | Limit |
-| --- | --- | --- |
-| Scope | Select resource, namespace, name and optional label selector | Filters objects, not fields; no general field selectors in gateway v1 |
-| `krm-full/v1` (default) | Keep status; omit Secret values and report their paths and change revisions | Does not recognize arbitrary sensitive fields in CRDs |
-| `krm-spec/v1` | As full, but omit status and suppress status-only updates | No arbitrary list of field interests; use full if the page displays status |
-| `krm-raw/v1` | Keep status and Secret values | Still strips `managedFields` and last-applied configuration; not native passthrough |
-| Change suppression | Emit an object update only when its projected content excluding RV, or its redaction records, changes | Still emits all objects in each complete snapshot; does not reduce upstream watch traffic |
-
-For example, a status-blind editor can request:
-
-```http
-GET /stream/v1?group=apps&version=v1&resource=deployments&namespace=app&projection=krm-spec%2Fv1
-```
-
-Redaction and ignoring have different meanings. An ignored status change produces no
-object event. A hidden Secret value changing advances a `redacted[].rev`, so the UI
-can show that it changed without receiving its contents. Those revisions belong to
-one connection, not a durable history. All built-in projections trim `managedFields`
-and the last-applied-configuration annotation.
-
-This is useful even for one user: less payload, fewer browser updates, and no Secret
-values in the default stream. In foyer it is not a confidentiality boundary against
-the user, who may request the raw projection or `/k8s` if Kubernetes permits it.
-Suppression can also leave a delivered RV stale, so guarded saves need reconciliation.
-krm-stream already explains this in its saving guide and explicitly defers
-version-only notifications and automatic conflict-free retries. The
-[save-progress follow-up](krm-stream-native-connector-request.md#follow-up-3-reduce-save-interruptions-from-suppressed-updates)
-records those sources and asks for an evaluation of bounded save recovery and
-coalesced version delivery for this adopter use case.
-See the [watch guide](../watches.md#choosing-a-projection) and krm-stream's
-[implemented projection design](https://github.com/ConfigButler/krm-stream/blob/a8281c58ac6adcb0b59a4f66ac87bc21828d1e08/docs/proposals/0004-views-and-bytes.md).
-
-krm-foyer already serves native watches through `/k8s`
-([bounds](../bounds.md#native-watches)) and compares the paths in
-[watches](../watches.md); krm-stream's gateway has opened its own upstream watches with
-Kubernetes' streaming list from the start. What changed is that the one argument that
-was about SSE itself, `EventSource`, is removed by the proposed connector change.
-
-## How SSE got here
-
-SSE was never chosen because a cookie could not be sent. It came with a different idea,
-a shared-watch gateway, and the cookie requirement followed from SSE rather than the
-other way round.
-
-| When | Where | What was decided, and why |
-|---|---|---|
-| 2026-03-16 | voter, `docs/kubernetes-api-typescript.md`, `ARCHITECTURE.md` | Sessions are cookies from the first commit (`auth-service/session_cookie.go`). Browser watches are planned as "`fetch` streaming (`ReadableStream`) and parse event lines", but deferred: long-lived watches from a public audience were seen as a load and abuse risk, so poll first. |
-| 2026-05-05 | voter `cc795e0`, `docs/kubernetes-watch-sse-gateway.md` | The SSE decision. Its title problem: "exposing Kubernetes-backed live state to browsers **without opening one Kubernetes watch per browser tab**". Goals: one watch per scope shared by N subscribers, `client-go` informers in the backend instead of "handwritten raw watch loops", "the browser uses simple `EventSource`" and relies on its automatic reconnect, normalized events instead of raw watch frames, authorization in one place. |
-| 2026-07-11 | krm-stream seed `0f5c65b`, spec §7 | Extracted from voter and from a watch-to-SSE loop in gitops-api's console. Spec: SSE framing; "native `EventSource` cannot send custom request headers, **so** a v1 gateway MUST support same-origin session cookies"; bearer tokens optional, through a fetch-based reader. |
-
-So the reasons, and what became of each:
-
-| Original reason | Today |
-|---|---|
-| **One upstream watch for many tabs**: the main one, from voter, where a whole audience's phones watch the same quiz round | Still valid, and it is the gateway's job, not SSE's. It became opt-in: krm-foyer streams per-user by default and shares only configured resources. |
-| **The backend owns watch mechanics** (informers, bookmarks, 410, resume) | Still valid for the server side. The browser side of the same work now lives in krm-stream's connector and store. |
-| **The browser stays simple with `EventSource`** and its free reconnect | Removed in PR #53's design. Gap recovery and the server's retry hints needed a managed connector anyway. |
-| **Normalized events, not raw watch frames** | Still valid: this is projection, plus the `reset`/`synced` vocabulary. Any framing would carry it. |
-| **Cookies, because `EventSource` cannot send headers** | A consequence of choosing `EventSource`, never a limit of the browser: a same-origin `fetch` sends the session cookie by default, and krm-foyer's `/k8s` is cookie-authenticated too. |
-
-SSE was the natural format for "the server pushes normalized events to a simple browser
-client". The argument that carried the weight was sharing, and that argument still holds
-for voter-like pages with one object and a large audience.
+So SSE stays as the gateway's encoding. It is a small, conventional framing layer with an
+existing implementation and conformance corpus, and nothing has shown a benefit from replacing
+it. Choosing the native watch must be explicit: a page must never fall back silently from a
+redacted stream to native objects.
 
 ## The two wires, side by side
 
@@ -170,138 +78,83 @@ They are almost a translation of each other:
 
 The SSE features that would make SSE more than framing are deliberately unused:
 krm-stream's [spec](https://github.com/ConfigButler/krm-stream/blob/main/spec/v1.md)
-forbids `id:` lines and `Last-Event-ID` resume, and no event names are used. In
-krm-stream PR #53's design, `EventSource`'s automatic reconnect is not used either.
+forbids `id:` lines and `Last-Event-ID` resume, and no event names are used.
 
 ## Why it felt as if SSE were needed
 
-Each reason was true for some design; none holds for krm-foyer as built.
+SSE came from Voter, where a whole audience's phones watch one object. The idea that carried
+the weight was one upstream watch for all of them, and that still holds: it is the gateway's
+job, whatever the framing. The other reasons were each true for some design, and none holds
+for krm-foyer as built.
 
 | The reason | What actually holds |
 |---|---|
-| "`EventSource` cannot read a Kubernetes watch." | `fetch` reads either streamed body; PR #53 makes it the sole stream connector. |
+| "`EventSource` cannot read a Kubernetes watch." | `fetch` reads either streamed body, and both of krm-stream's connectors use it. |
 | "`EventSource` cannot send a bearer token." | True, and irrelevant behind a backend: krm-foyer's session cookie goes with every same-origin `fetch`, and `/k8s` attaches the user's token on the server. The token never reaches the browser on either path. |
 | "The API server does not allow cross-origin browser requests." | No API-server CORS configuration is needed for either path: the browser talks to same-origin krm-foyer. |
-| "The browser handles SSE reconnects for you." | Only with `EventSource`; the connector proposed in #53 manages recovery and retry hints itself. |
+| "The browser handles SSE reconnects for you." | Only with `EventSource`, which does it badly ([below](#where-it-lets-a-real-application-down)). The connectors manage recovery and retry hints themselves. |
 | "Proxies and the 6-connections-per-host limit treat SSE better." | The connection limit applies to every long response alike; HTTP/2 lifts it for both. The `text/event-stream` type does help a little: some proxies and compression middleware recognise it and do not buffer. |
 | "Idle connections get cut." | The gateway sends SSE heartbeat comments. Ordinary Kubernetes bookmarks have no guaranteed interval or delivery and are not a reliable heartbeat. Both clients need recovery. |
 
-## Three ways a page can get live state through krm-foyer
-
-All three server paths exist today ([watches](../watches.md)). Shared streams also
-add per-user access reviews and a revocation bound; native browser integration still
-requires a client implementing the watch lifecycle.
-
-```mermaid
-flowchart LR
-  subgraph Browser
-    A["Page + krm-stream store"]
-    B["Page + own watch reader"]
-  end
-  subgraph krm-foyer
-    S["/stream/v1<br/>krm-stream gateway<br/>projection, snapshot framing"]
-    SH["shared watch<br/>+ SubjectAccessReview<br/>per user"]
-    P["/k8s<br/>proxy: session → user's token"]
-  end
-  K[("Kubernetes<br/>API server")]
-  A -- "SSE over fetch (cookie)" --> S
-  S -- "per-user watch,<br/>user's token" --> K
-  S -.-> SH -- "one watch,<br/>shared identity" --> K
-  B -- "native watch over fetch (cookie)" --> P
-  P -- "same request,<br/>user's token" --> K
-```
-
-## What a page must do with a native watch
+## What a native watch asks of its client
 
 The API server gives a correct stream of changes. Keeping a correct copy from it is the
-client's job, which `client-go` calls a reflector. In a browser that job is:
+client's job, which `client-go` calls a reflector. In a browser `connectNativeWatch` does it:
 
 ```mermaid
 sequenceDiagram
-  participant P as Page
+  participant P as Page (connectNativeWatch)
   participant K as API server (via /k8s)
-  P->>K: watch, sendInitialEvents=true
-  K-->>P: ADDED × n
-  K-->>P: BOOKMARK initial-events-end
-  Note over P: snapshot complete: drop anything not seen
-  K-->>P: MODIFIED / DELETED … (remember each resourceVersion)
-  K--xP: connection ends (timeout, network, 30-min bound)
+  P->>K: list
+  K-->>P: items, resourceVersion
+  P->>K: watch, resourceVersion=<the list's>
+  K-->>P: ADDED / MODIFIED / DELETED / BOOKMARK … (each resourceVersion remembered)
+  K--xP: connection ends (timeout, network, krm-foyer's bound)
   P->>K: watch, resourceVersion=<last seen>
-  Note over P: resume after a complete snapshot, while history is retained
+  Note over P: resume, while history is retained
   K-->>P: 410 Gone (history compacted)
-  P->>K: watch, sendInitialEvents=true
-  Note over P: fresh snapshot, pruned only when it completes
+  P->>K: list
+  Note over P: a fresh snapshot, pruned when it is complete
 ```
 
-The rules a correct reader follows:
+The rules a correct reader follows, for anyone who writes another:
 
 1. Split the body into lines, keeping a partial line until the next chunk.
 2. Key objects by `metadata.uid`, never by name, so a recreated object does not inherit
    an old one's state.
-3. Track snapshot completion separately from `resourceVersion`. Initial synthetic
-   `ADDED` events do not establish a complete collection or a safe resume checkpoint.
-4. After a complete snapshot, remember the last applied event or bookmark's
-   `resourceVersion`. Resume from it with bounded backoff when the response ends.
-   If the snapshot ends early, restart the snapshot instead.
+3. Resume only from a complete snapshot. If it ended early, start it again.
+4. After that, remember the `resourceVersion` of the last event or bookmark applied, and
+   resume from it with bounded backoff when the response ends.
 5. On 410 Gone, at opening or as an `ERROR` event, start a fresh snapshot. Keep the old
    objects until it completes, then remove every object it did not send. That is how a
    delete missed during the gap disappears.
 6. Report 401 and 403 as terminal for this connection, both as opening HTTP statuses
    and in-stream `ERROR` events. A later login can start a new connection.
-7. Aggregated APIs may refuse `sendInitialEvents` (krm-stream's observation F6). For
-   them, list first, then watch from the list's `resourceVersion`.
 
-The original untested JavaScript sketch has been removed: it resumed after an
-incomplete initial snapshot and retried in-stream 403 errors. It also lost checkpoint
-progress when a body read threw. A short parser is not evidence of a complete connector.
-PR #53's proposed plain `ResourceStateEvent` input makes reuse of the browser store
-plausible; the [connector request](krm-stream-native-connector-request.md) requires
-tests for the full lifecycle and the raw-object editing contract.
+Resuming avoids a full snapshot while the checkpoint is retained. A browser that reconnects
+to the gateway always receives a new one.
 
-Native resume can avoid a full snapshot while the checkpoint is retained. Reopening
-and replay still cost work, and a 410 requires resynchronization. A browser reconnect
-to the current gateway always receives a new snapshot. The upstream continuation
-design in [PR #59](https://github.com/ConfigButler/krm-stream/pull/59) addresses a
-different boundary: reopening the gateway's Kubernetes watch while the browser stays
-connected. Neither is a reason to change SSE framing.
+### Its limits
 
-## What krm-stream adds, layer by layer
+- **The collection has to fit in one list.** The connector sends no `limit`, and refuses an
+  answer that has a `continue` token, for good. The list is a response like any other, so
+  krm-foyer's [response bound](../bounds.md#response-bytes) applies to it.
+- **It lists, then watches.** It does not use Kubernetes' streaming lists
+  (`sendInitialEvents`), which aggregated APIs may refuse.
+- **The page gets the object as it is**, Secret values and `managedFields` included, and every
+  update to it. Each tab is a watch of its own at the API server.
 
-```mermaid
-flowchart TB
-  subgraph browser["In the browser: needs no gateway"]
-    E["Editor: drafts, three-way merge,<br/>conflicts, guarded save"]
-    ST["Store: uid keying, snapshot pruning,<br/>redaction metadata"]
-    C["Connector: reconnect, backoff,<br/>terminal vs retryable"]
-  end
-  subgraph server["In the reference gateway"]
-    PR["Projection and suppression:<br/>trim machinery, redact Secrets,<br/>ignore status when requested"]
-    SW["Shared watch: N users → 1 watch,<br/>bounded per-user reauthorization"]
-    AG["Aggregated-API fallback:<br/>list, then watch"]
-    EV["One small error vocabulary,<br/>details kept off the wire"]
-  end
-  E --> ST --> C
-  C -- "SSE today, could be any framing" --> server
-```
+### Why `/k8s` does not check a native save
 
-| Feature | Native watch + reader | Per-user stream | Shared stream |
-|---|---|---|---|
-| Access decided by | API server | API server | API server, via SubjectAccessReview |
-| RBAC revocation reaches an open watch | when it ends (≤ 30 min in krm-foyer) | when it ends | within about a minute |
-| Watches at the API server for N users of one scope | N | N | 1 per replica |
-| Browser reconnect cost | reopen and replay; snapshot if history expired | full snapshot | full snapshot |
-| `managedFields` and other noise | sent | removed | removed |
-| Secrets | as RBAC allows | redacted by default | redacted by default |
-| Aggregated API without streaming list | the reader must list, then watch | handled | handled |
-| Status-only update suppression | none on the wire | `krm-spec/v1` | `krm-spec/v1` |
-| Store, editor, conflicts | requested connector; raw-view contract needs validation | krm-stream store | krm-stream store |
-| Extra server component | none | gateway | gateway + shared identity |
-
-The gateway's projection happens before bytes reach the browser, and sharing needs
-a server. List/watch fallback and error classification can also be implemented in a
-native client; their existing implementation is a convenience of the gateway.
-Redaction remains useful for limiting what a page receives even though foyer permits
-authorized raw reads ([design](../design.md#streams-and-editing)).
+krm-stream offers a host `gateway.ValidateNativeMergePatch`, which refuses a merge patch that
+lacks its preconditions or touches Kubernetes' own metadata. krm-foyer does not run it.
+`/k8s` is the Kubernetes API with the user's token and nothing more, and refusing a `PATCH`
+that RBAC allows would be the second set of rules the [design](../design.md#access) avoids. It
+would protect nothing either: the user can send that patch without the store. The preconditions
+are the page's to send: `captureSave` returns the `uid` and `resourceVersion` the user last saw
+beside the patch, and the page puts both in the patch's `metadata`, as `saveNote` in the
+[hello example](../../examples/hello/web/app.js) does. The API server then enforces them. A page
+that sends the patch alone can overwrite a change made in the meantime.
 
 ## Is `EventSource` a nice interface for frontenders?
 
@@ -340,9 +193,7 @@ has the exact rules quoted below.
     "reconnection time": browser-defined, settable by the server with a `retry:` line.
     Backoff is optional for the browser, and the page has no retry budget.
   - So a gateway that refuses in band (a `200` stream carrying an error event, then
-    closed) gets reconnected to, over and over, from every open tab. That is the warning
-    that headed krm-stream's old `sse.ts`, and why its connector closes the
-    `EventSource` itself on a terminal error.
+    closed) gets reconnected to, over and over, from every open tab.
   - `204 No Content` is the explicit stop-reconnecting response; the other failure
     statuses above also fail the connection.
 - **The request is fixed:** `GET` only, no headers, no body. A bearer token cannot be
@@ -352,8 +203,8 @@ has the exact rules quoted below.
   `EventSource` page; HTTP/2 lifts it. (It applies to a streaming `fetch` just the same.)
 - **The popular workaround replaces it.** Microsoft's
   [`fetch-event-source`](https://github.com/Azure/fetch-event-source) is SSE parsing on
-  top of `fetch`, written because of the limits above. krm-stream made the same move in
-  PR #53.
+  top of `fetch`, written because of the limits above. krm-stream's connector reads its
+  streams with `fetch` for the same reasons.
 
 ### The `fetch` version, for comparison
 
@@ -452,19 +303,3 @@ own declared view, suppression, redaction and recovery contract.
 For krm-stream this points to a clear target: its store, wrapped in a framework hook,
 should feel like `onSnapshot`. The Vue example's `useLiveResource` is already shaped
 that way. If TC39 Signals land, the store is a natural thing to expose as one.
-
-## What this means
-
-- **Keep the reference gateway in krm-stream and integrate it in krm-foyer.** It makes
-  the resource-stream contract usable by foyer and other hosts.
-- **Keep SSE as the gateway encoding.** Reconsider only with evidence of a problem
-  that changing framing solves. A native connector is a separate access option.
-- **Make projections and suppression part of the pitch.** They help even a single
-  user, and are already implemented. Explain precisely which objects, fields and
-  updates a page can select.
-- **Request the native connector in krm-stream.** Reuse browser primitives, keep raw
-  semantics explicit, and test recovery and guarded editing before promising parity.
-- **Demonstrate a frontend outcome.** Show controller progress, a status-blind editor,
-  a hidden Secret rotation and recovery from a missed delete. Compare native and
-  projected paths under the same workload, including bytes, browser updates and save
-  conflicts. The [request](krm-stream-native-connector-request.md) defines that work.

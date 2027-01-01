@@ -105,7 +105,7 @@ func New(cfg Config) http.Handler {
 		if cfg.Kubernetes != nil && cfg.API.Owns(r) {
 			// The proxy sets its own response headers, and gets the request before
 			// ServeMux, which would redirect a non-canonical path to a cleaned one.
-			// Rejecting it is the proxy's job: see docs/ingress.md.
+			// Rejecting it is the proxy's job: see docs/ingress-decisions.md.
 			cfg.Kubernetes.ServeHTTP(w, r)
 			return
 		}

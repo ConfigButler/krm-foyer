@@ -1,8 +1,7 @@
 # Frontend integration: Pinia and TanStack DB
 
 **Investigation and recommendation, 2026-10-05. No adapter is implemented by this
-document.** Companion to [SSE and native watches](sse-and-native-watches.md) and the
-[requests for krm-stream](krm-stream-native-connector-request.md).
+document.** Companion to [SSE and native watches](sse-and-native-watches.md).
 
 ## Recommendation
 
@@ -95,7 +94,7 @@ A possible arrangement is:
 flowchart TD
   K[Kubernetes API] --> F[krm-foyer: session and access integration]
   F --> G[krm-stream gateway connector]
-  F -. requested native connector .-> N[Native watch connector]
+  F --> N[krm-stream native connector]
   G --> S[krm-stream resource state]
   N --> S
   S --> E[Drafts, conflicts and guarded saves]
@@ -208,9 +207,10 @@ work remain distinct outcomes.
 
 Do not wait indefinitely for an exact watch echo: suppression, no-op writes or a
 later update can make that echo unavailable. Neither Pinia nor TanStack DB fixes
-stale resourceVersions; the [save-progress request](krm-stream-native-connector-request.md#follow-up-3-reduce-save-interruptions-from-suppressed-updates)
-still applies. A TanStack transaction over several resources also does not create
-an atomic Kubernetes transaction; partial backend success needs explicit handling.
+stale resourceVersions: a status update that `krm-spec/v1` suppresses still makes the next
+guarded save a 409 ([watches](../watches.md#choosing-a-projection)). A TanStack transaction
+over several resources also does not create an atomic Kubernetes transaction; partial backend
+success needs explicit handling.
 
 Durable caching, offline replay and SSR are separate adoption decisions. Their
 availability in TanStack DB does not make Kubernetes write retries safe or grant a
@@ -235,9 +235,8 @@ cached object current authorization. Keep the first experiment in memory and onl
 Measure implementation size, added bundle size, retained memory, per-update work,
 query/component notifications and watch counts against the direct composable. Use
 identical object counts and churn, including irrelevant updates and reconnects.
-Start with the existing gateway connector; the requested native connector is not a
-prerequisite. Do not commit to a writable TanStack adapter before its ownership and
-save contract have an executable demonstration.
+Start with either of krm-stream's connectors, gateway or native. Do not commit to a
+writable TanStack adapter before its ownership and save contract have an executable demonstration.
 
 ## Source trail
 
@@ -249,7 +248,7 @@ pinned so this investigation remains useful without the ignored `external/` clon
 | --- | --- | --- |
 | `external/pinia` | `98587ca465b2c45e4053548261e769cad380ba5a` (manifest 4.0.3) | Setup stores, plugins, external instances and store scope/disposal |
 | `external/db` | `95c3f9ec9745f9f9dc44380e95f7106c46d20e59` (`@tanstack/db` manifest 0.11.3) | Collection adapter guide, public sync types, mutation semantics and Vue hook |
-| `external/krm-stream` | `125e5e34a22a96430aaa20991e6017ffa52ee46e` | Vue composable/guide and public store methods; foyer pins 0.7.0 |
+| `external/krm-stream` | `125e5e34a22a96430aaa20991e6017ffa52ee46e` | Vue composable/guide and public store methods |
 
 [pinia-setup]: https://github.com/vuejs/pinia/blob/98587ca465b2c45e4053548261e769cad380ba5a/packages/docs/core-concepts/index.md#setup-stores
 [db-adapter]: https://github.com/TanStack/db/blob/95c3f9ec9745f9f9dc44380e95f7106c46d20e59/docs/guides/collection-options-creator.md

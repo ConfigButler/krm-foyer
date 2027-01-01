@@ -57,7 +57,7 @@ type CheckIdentity struct {
 type Identify func(w http.ResponseWriter, r *http.Request, cluster kubeapi.Cluster) (authenticationv1.UserInfo, bool)
 
 // Check serves /auth/check for an ingress: is the browser behind this request
-// signed in, and may it make it? See docs/ingress.md, "The check".
+// signed in, and may it make it? See docs/auth-check.md, "The check".
 //
 //   - 200 with no body when it may: the only yes Envoy knows, and nginx and Traefik take
 //     any 2xx. With identity=true, the answer carries IdentityHeader, which

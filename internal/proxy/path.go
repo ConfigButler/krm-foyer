@@ -16,7 +16,7 @@ import (
 //
 // It works on the escaped form only and never decodes into a second form, so the
 // path checked and the path forwarded cannot differ. See "Path hygiene" in
-// docs/design.md and "Why routing by path is safe" in docs/ingress.md.
+// docs/design.md and "Why routing by path is safe" in docs/ingress-decisions.md.
 func CheckPath(api *kubeapi.API, raw string) (kubeapi.Cluster, string, *interruption.Interruption) {
 	cluster, upstream, refused := api.Read(raw)
 	if refused != nil {

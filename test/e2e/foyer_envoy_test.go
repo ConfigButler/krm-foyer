@@ -18,14 +18,10 @@ import (
 // envoyDefaultTimeout is how long Envoy lets a request take when its route says nothing.
 const envoyDefaultTimeout = 15 * time.Second
 
-// withoutTimeouts sends every request by the fixture's control route (envoy-door.yaml): the
-// recipe's routes to krm-foyer, but for their timeouts.
-type withoutTimeouts struct{ next http.RoundTripper }
-
-func (t withoutTimeouts) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("X-Fixture-Route", "without-timeouts")
-	return t.next.RoundTrip(r)
+// envoyRoute sends every request by one of the fixture's own routes through Envoy
+// (envoy-door.yaml), which are the recipe's but for one thing.
+func envoyRoute(name string) http.RoundTripper {
+	return spoofing{next: fx.envoyTransport, header: http.Header{"X-Fixture-Route": {name}}}
 }
 
 // docs/ingress.md's Gateway API recipe, as the document has it (envoy-door.sh copies it out
@@ -56,10 +52,34 @@ var _ = Describe("The Gateway API recipe, on Envoy Gateway", Label("foyer"), fun
 			Expect(string(a.Body)).To(HavePrefix(service+" request="+path+" "), path)
 		}
 
-		By("keeping the session cookie from the file server, which has no use for it")
-		Expect(string(alice.b.get(ctx, "/").Body)).To(HaveSuffix("cookie=no\n"))
-		Expect(string(alice.b.get(ctx, "/api/orders").Body)).To(HaveSuffix("cookie=yes\n"),
-			"the browser did send it: without this, the line above proves nothing")
+		By("keeping the session cookie from the application, which has no use for it")
+		for _, path := range []string{"/", "/api/orders"} {
+			Expect(string(alice.b.get(ctx, path).Body)).To(HaveSuffix("cookie=no\n"), path)
+		}
+		control := alice.b.by(envoyRoute("with-cookie"))
+		Expect(string(control.get(ctx, "/api/orders").Body)).To(HaveSuffix("cookie=yes\n"),
+			"the browser did send it: without this, the lines above prove nothing")
+	})
+
+	It("sends krm-foyer nothing when its certificate is not the one the policy asks for", func(ctx SpecContext) {
+		ns := fx.namespace()
+		fx.grant(ns, aliceK8sName, "configmaps", "list")
+		alice := signInWith(ctx, fx.envoyBrowser(), alice)
+		list := "/k8s/api/v1/namespaces/" + ns + "/configmaps"
+		ask := func(route string) answer {
+			return alice.b.by(envoyRoute(route)).get(ctx, list)
+		}
+
+		By("answering through a Service and a policy like the recipe's")
+		eventually(ctx, func() int { return ask("verified").Code }).Should(Equal(http.StatusOK))
+
+		for _, route := range []string{"wrong-name", "wrong-ca"} {
+			By("refusing the same request, to the same pod, with the " + route)
+			a := ask(route)
+			Expect(a.Code).To(Equal(http.StatusServiceUnavailable), "%s", a.Body)
+			assertNeverAudited(ctx, a.Marker)
+		}
+		Expect(ask("verified").Code).To(Equal(http.StatusOK), "the pod was there all along")
 	})
 
 	It("keeps streams and watches open for longer than Envoy would, which cuts them without the recipe's timeouts",
@@ -68,8 +88,7 @@ var _ = Describe("The Gateway API recipe, on Envoy Gateway", Label("foyer"), fun
 			fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
 			alice := signInWith(ctx, fx.envoyBrowser(), alice)
 			control := alice
-			control.b = fx.browserVia(withoutTimeouts{fx.envoyTransport})
-			control.b.jar = alice.b.jar
+			control.b = alice.b.by(envoyRoute("without-timeouts"))
 			watch := "/api/v1/namespaces/" + ns + "/configmaps?watch=1"
 
 			opened := time.Now()
@@ -98,7 +117,7 @@ var _ = Describe("The Gateway API recipe, on Envoy Gateway", Label("foyer"), fun
 		})
 })
 
-// docs/ingress.md's recipe for /auth/check on Envoy Gateway, as the document has it
+// docs/auth-check.md's recipe on Envoy Gateway, as the document has it
 // (envoy-door.sh copies it out of the text): /admin is behind the login gate, in front of the
 // application's file server, and /public is a domain backend that is told who the user is.
 var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), func() {
@@ -251,6 +270,27 @@ var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), 
 		Expect(out.Code).To(Equal(http.StatusNoContent))
 		a := alice.b.do(ctx, http.MethodGet, "/public/whoami", nil, http.Header{"Krm-Foyer-Identity": {forgedIdentity}})
 		Expect(a.Code).To(Equal(http.StatusUnauthorized), "%s", a.Body)
+	})
+
+	It("lets no one but the gateway reach the backend that believes the identity", func(ctx SpecContext) {
+		alice := signInWith(ctx, fx.envoyBrowser(), alice)
+		through := alice.b.get(ctx, "/public/whoami")
+		Expect(through.Code).To(Equal(http.StatusOK), "%s", through.Body)
+		Expect(string(through.Body)).To(HavePrefix("workspaces-api "))
+
+		// From another pod of the cluster, naming itself whom it likes. curl's exit code is
+		// printed, as a refusal is what this is about.
+		directly := func(service string) string {
+			return fx.kubectl("-n", "fixture", "exec", "deployment/hello-web", "--", "sh", "-c",
+				`curl -sk -m 5 -H "Krm-Foyer-Identity: $2" "https://$1.krm-foyer.svc:8443/whoami"; echo "exit=$?"`,
+				"sh", service, forgedIdentity)
+		}
+		By("reaching the file server, which no policy guards: that pod can ask, and a backend does believe it")
+		Expect(directly("workspaces-frontend")).To(And(HavePrefix("workspaces-frontend "),
+			ContainSubstring("identity="+forgedIdentity+" "), HaveSuffix("\nexit=0")))
+
+		By("and not the domain backend: no connection (7), or no answer to one (28)")
+		Expect(directly("workspaces-api")).To(MatchRegexp(`^exit=(7|28)$`))
 	})
 
 	It("lets nothing through while krm-foyer is down", func(ctx SpecContext) {

@@ -83,8 +83,10 @@ server_cert test-issuer "$ISSUER_HOST"
 # The hello example's file server (front-door.sh): the Gateway verifies it by its
 # Service name.
 server_cert hello-web hello-web.fixture.svc
-# The files of the application behind Envoy Gateway (envoy-door.sh), by its Service name.
+# The application behind Envoy Gateway (envoy-door.sh), its files and its API, by their
+# Service names.
 server_cert workspaces-frontend workspaces-frontend.krm-foyer.svc
+server_cert workspaces-api workspaces-api.krm-foyer.svc
 # The API server at a path (api-path.sh), by its Service name.
 server_cert api-path api-path.fixture.svc
 # Kept across runs: a new key is a new JWKS, which the API server only picks up minutes

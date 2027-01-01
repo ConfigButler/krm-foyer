@@ -72,7 +72,7 @@ applications. That is a negative search result, not a proof.
 - **Many applications need only "signed in, token forwarded":** oauth2-proxy. It is
   generic and widely used. We found no CSRF protection of its own for requests to the
   upstream (only for its login flow), and it does not filter Kubernetes responses, so the
-  application behind it has to handle both. [Ingress design B](ingress.md#b-the-ingress-runs-the-oidc-login-and-passes-the-users-token-to-krm-foyer)
+  application behind it has to handle both. [Ingress design B](ingress-decisions.md#b-the-ingress-runs-the-oidc-login-and-passes-the-users-token-to-krm-foyer)
   weighs putting it in front of krm-foyer.
 - **The clients are kubectl and other CLI tools:** Pinniped, or kube-oidc-proxy when the
   API server cannot trust your issuer and a service account that impersonates is

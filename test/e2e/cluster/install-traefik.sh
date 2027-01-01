@@ -17,7 +17,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 E2E_DIR="${E2E_DIR:-$(cd "$here/../../.." && pwd)/.e2e}"
 export KUBECONFIG="$E2E_DIR/kubeconfig"
 
-# k3s installs the Gateway API CRDs (v1.7.1, standard channel, in the pinned image) with a
+# k3s installs the Gateway API CRDs (v1.7.0, standard channel, in the pinned image) with a
 # job of its own, some seconds after the cluster is up. The chart needs them and does not
 # bring them.
 echo "== Gateway API CRDs, from k3s"

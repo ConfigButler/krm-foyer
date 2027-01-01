@@ -1,6 +1,7 @@
-# What docs/ingress.md's recipes for Gateway API and for /auth/check on Envoy Gateway leave to
-# the deployment, and what the specs around them need (foyer_envoy_test.go). envoy-door.sh
-# applies this with the recipes themselves, which it copies out of the document.
+# What docs/ingress.md's recipe for Gateway API and docs/auth-check.md's for Envoy Gateway leave
+# to the deployment, and what the specs around them need (foyer_envoy_test.go). envoy-door.sh
+# applies this with the recipes themselves, which it copies out of the documents, and with their
+# two backends (envoy-backend.yaml).
 #
 # The Gateway the recipe names as its parent, on Envoy Gateway.
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -74,119 +75,143 @@ spec:
         - name: krm-foyer
           port: 443
 ---
-# The recipes' two backends: an application's API, and its files over TLS. Each says who
-# it is, what it was asked, which identity it was given, and whether it was sent a cookie.
-apiVersion: v1
-kind: ConfigMap
+# The control for the recipe's Cookie: the application's API once more, with the browser's
+# headers as they are.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
-  name: workspaces
-  namespace: krm-foyer
-data:
-  nginx.conf: |
-    worker_processes 1;
-    error_log /dev/stderr warn;
-    pid /tmp/nginx.pid;
-    events {}
-    http {
-      access_log off;
-      client_body_temp_path /tmp/client_body;
-      proxy_temp_path /tmp/proxy;
-      fastcgi_temp_path /tmp/fastcgi;
-      uwsgi_temp_path /tmp/uwsgi;
-      scgi_temp_path /tmp/scgi;
-      server_tokens off;
-      default_type text/plain;
-      map $http_cookie $cookie { "" no; default yes; }
-      server {
-        listen 8080;
-        location / { return 200 "workspaces-api request=$request_uri method=$request_method identity=$http_krm_foyer_identity cookie=$cookie\n"; }
-      }
-      server {
-        listen 8443 ssl;
-        ssl_certificate /etc/workspaces/tls/tls.crt;
-        ssl_certificate_key /etc/workspaces/tls/tls.key;
-        ssl_protocols TLSv1.3;
-        location / { return 200 "workspaces-frontend request=$request_uri method=$request_method identity=$http_krm_foyer_identity cookie=$cookie\n"; }
-      }
-    }
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: workspaces
+  name: with-cookie
   namespace: krm-foyer
 spec:
-  replicas: 1
+  parentRefs:
+    - name: public
+  hostnames: [foyer.localhost]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /api}
+          headers: [{name: X-Fixture-Route, value: with-cookie}]
+      backendRefs:
+        - name: workspaces-api
+          port: 8443
+---
+# krm-foyer under three more names, each with a BackendTLSPolicy of its own: one like the
+# recipe's, one that wants another host name, and one that trusts another CA. Only the first
+# may let a request through.
+apiVersion: v1
+kind: Service
+metadata:
+  name: krm-foyer-verified
+  namespace: krm-foyer
+spec:
   selector:
-    matchLabels:
-      app: workspaces
-  template:
-    metadata:
-      labels:
-        app: workspaces
-      annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
-    spec:
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 101
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: nginx
-          image: NGINX_IMAGE
-          command: [nginx, -c, /etc/workspaces/nginx.conf, -g, "daemon off;"]
-          ports:
-            - containerPort: 8080
-            - containerPort: 8443
-          readinessProbe:
-            tcpSocket:
-              port: 8443
-            periodSeconds: 2
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          volumeMounts:
-            - name: config
-              mountPath: /etc/workspaces/nginx.conf
-              subPath: nginx.conf
-              readOnly: true
-            - name: tls
-              mountPath: /etc/workspaces/tls
-              readOnly: true
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: config
-          configMap:
-            name: workspaces
-        - name: tls
-          secret:
-            secretName: workspaces-frontend-tls
-        - name: tmp
-          emptyDir: {}
+    app.kubernetes.io/name: krm-foyer
+    app.kubernetes.io/instance: krm-foyer
+  ports:
+    - port: 443
+      targetPort: https
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: krm-foyer-verified
+  namespace: krm-foyer
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: krm-foyer-verified
+  validation:
+    hostname: krm-foyer.krm-foyer.svc
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: krm-foyer-ca
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: workspaces-api
+  name: krm-foyer-wrong-name
   namespace: krm-foyer
 spec:
   selector:
-    app: workspaces
+    app.kubernetes.io/name: krm-foyer
+    app.kubernetes.io/instance: krm-foyer
   ports:
-    - port: 8080
+    - port: 443
+      targetPort: https
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: krm-foyer-wrong-name
+  namespace: krm-foyer
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: krm-foyer-wrong-name
+  validation:
+    hostname: another-service.krm-foyer.svc
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: krm-foyer-ca
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: workspaces-frontend
+  name: krm-foyer-wrong-ca
   namespace: krm-foyer
 spec:
   selector:
-    app: workspaces
+    app.kubernetes.io/name: krm-foyer
+    app.kubernetes.io/instance: krm-foyer
   ports:
-    - port: 8443
+    - port: 443
+      targetPort: https
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: krm-foyer-wrong-ca
+  namespace: krm-foyer
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: krm-foyer-wrong-ca
+  validation:
+    hostname: krm-foyer.krm-foyer.svc
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: another-ca
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: backend-tls
+  namespace: krm-foyer
+spec:
+  parentRefs:
+    - name: public
+  hostnames: [foyer.localhost]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /k8s}
+          headers: [{name: X-Fixture-Route, value: verified}]
+      backendRefs:
+        - name: krm-foyer-verified
+          port: 443
+    - matches:
+        - path: {type: PathPrefix, value: /k8s}
+          headers: [{name: X-Fixture-Route, value: wrong-name}]
+      backendRefs:
+        - name: krm-foyer-wrong-name
+          port: 443
+    - matches:
+        - path: {type: PathPrefix, value: /k8s}
+          headers: [{name: X-Fixture-Route, value: wrong-ca}]
+      backendRefs:
+        - name: krm-foyer-wrong-ca
+          port: 443

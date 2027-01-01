@@ -123,7 +123,7 @@ mapping, `/auth/whoami` and `Krm-Foyer-Identity` show the name it produced.
 | `/auth/`, `/k8s/`, `/stream/`, `/_foyer/` | krm-foyer |
 | `/join`, `/bind`, `/logout` (exact) | Room Pass |
 | `/join-room` | The application's join endpoint |
-| `/public/` | The application's domain backend, behind [`/auth/check?identity=true`](ingress.md#identity-for-a-domain-backend) |
+| `/public/` | The application's domain backend, behind [`/auth/check?identity=true`](auth-check.md#identity-for-a-domain-backend) |
 | everything else | The application's files |
 
 Room Pass's issuer host (`login.example.com`) goes to Room Pass entirely; it forwards
@@ -131,7 +131,7 @@ only Dex's protocol paths to Dex, and nothing may expose Dex's Service directly.
 edge strips `X-Remote-*` from every request it sends Room Pass, as Room Pass's own
 `deploy/edge/traefik/middlewares.yaml` does: Dex's `authproxy` connector believes those
 headers. A NetworkPolicy lets only Room Pass's pods reach Dex. In Traefik that is the
-[IngressRoute recipe](ingress.md#recipes) plus Room Pass's routes; the fixture's are in
+[IngressRoute recipe](auth-check.md#traefik) plus Room Pass's routes; the fixture's are in
 [routes.yaml](../test/e2e/cluster/room-pass/routes.yaml). The API server, and krm-foyer,
 fetch the issuer's discovery and keys at the issuer's host too, so it has to resolve
 and be reachable from the control plane and from pods, not only from browsers.

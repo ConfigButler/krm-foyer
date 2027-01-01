@@ -13,15 +13,12 @@ KRM is the [Kubernetes Resource Model](https://github.com/kubernetes/design-prop
 the idea that everything is a declarative resource with a spec and a status. krm-foyer is
 for applications whose domain is modelled that way.
 
-> **Status: a working prototype, not yet for a cluster that matters.** Sign-in through
-> OIDC, sessions and the API proxy work, and e2e specs against a real API
-> server and Dex try to get past each security boundary. `task demo` runs an example
-> application against them in your browser. Request and response bounds, live streams
-> and opt-in shared watches are implemented and tested, and a Helm chart installs it.
-> Sessions survive a restart, but last no longer than their ID token, and logout does not
-> revoke a copied cookie. Run one replica. Token refresh and more replicas remain to be
-> built.
-> The [roadmap](docs/roadmap.md) gives the next priorities and their required evidence.
+> **Status: a working prototype, not yet for a cluster that matters.** Sign-in, sessions, the
+> API proxy, live streams and opt-in shared watches work, and a Helm chart installs them. Specs
+> against a real API server and Dex try to get past each security boundary. What to know before
+> you use it: run one replica; there is no token refresh, so a session lasts no longer than its
+> ID token; and logout does not revoke a copied cookie. The [roadmap](docs/roadmap.md) says what
+> comes next.
 
 ## Try it
 
@@ -31,24 +28,20 @@ In the devcontainer:
 task demo
 ```
 
-This starts a disposable k3d cluster with Dex, krm-foyer and the
-[hello example](examples/hello) in it, and port-forwards the example and Dex into the
-devcontainer, where VS Code forwards them to your machine, also when Docker runs elsewhere. Open <https://foyer.localhost:8443> and
-sign in as `alice@example.com`, who may edit the notes, or `bob@example.com`, who may only
-read them. The password is `password`. The certificates come from the fixture's own CA, so
-import `.e2e/ca.crt` into your browser or accept the warnings. `task e2e-down` removes it
-all. A fixture made by an older version of the scripts is refused with a message saying
-so; run `task e2e-down` once, then `task demo` again.
+This starts a disposable k3d cluster with Dex, krm-foyer and two example applications, and
+forwards them to your machine through VS Code. Open <https://foyer.localhost:8443> and sign in as
+`alice@example.com`, who may edit the notes, or `bob@example.com`, who may only read them. The
+password is `password`. The certificates come from the fixture's own CA, so import `.e2e/ca.crt`
+into your browser or accept the warnings. `task e2e-down` removes it all.
 
-The example is one HTML file and one script with no backend of its own: it follows the
-notes live through `/stream`, one [shared watch](docs/watches.md) for every user that
-RBAC allows, and changes them through `/k8s` as the signed-in user; the 403 and 409 it
-shows are Kubernetes' own answers. Open it in two tabs to see a
-change in one appear in the other, and a conflict when both edit the same note.
-A second example, at [/environments/](https://foyer.localhost:8443/environments/), asks an
-[operator](examples/environments) for something and follows what becomes of it.
-[`/_foyer/access`](docs/design.md#what-may-i-do) on the same origin shows what Kubernetes lets
-you do.
+The [hello example](examples/hello) is one HTML file and one script with no backend of its own. It
+follows the notes live, and changes them through `/k8s` as the signed-in user; the 403 and 409 it
+shows are Kubernetes' own answers. Open it in two tabs to see a change in one appear in the other,
+and a conflict when both edit the same note. The
+[environments example](examples/environments), at
+[/environments/](https://foyer.localhost:8443/environments/), asks an operator for something and
+follows what becomes of it. [`/_foyer/access`](docs/design.md#what-may-i-do) on the same origin
+shows what Kubernetes lets you do.
 
 ## Principles
 
@@ -75,25 +68,45 @@ you do.
 
 ## Documentation
 
+**Start here**
+
 | Document | What it answers |
 | --- | --- |
-| [docs/vision.md](docs/vision.md) | Why krm-foyer exists, who it helps, what it expects from your domain, and what it will not become |
-| [docs/design.md](docs/design.md) | The contract: routes, access, sessions, upstream responses, streams and release criteria |
-| [docs/integration.md](docs/integration.md) | Building a page on krm-foyer: the answers you will get, what they mean, and what to do with them |
-| [docs/application-scope.md](docs/application-scope.md) | Why a browser application might be limited beyond RBAC, what that would block, and how to give the browser its own narrow identity in the cluster |
-| [docs/roadmap.md](docs/roadmap.md) | What exists, what is next, and in what order |
-| [docs/bounds.md](docs/bounds.md) | Limits, defaults, metrics and the scope of the capacity measurements |
-| [docs/watches.md](docs/watches.md) | Choosing per-user streams, shared streams or native watches, and configuring sharing |
-| [docs/bff-choice.md](docs/bff-choice.md) | Whether your application should use a universal BFF like this one, a domain backend, or both |
-| [docs/kcp.md](docs/kcp.md) | krm-foyer in front of kcp, with a workspace per customer: how to set it up, what a person can and cannot reach, and the test that shows each |
-| [docs/ingress.md](docs/ingress.md) | Terminating TLS itself or behind an ingress, sharing one domain with other services, `/auth/check` for a login gate and a domain backend, and recipes for Gateway API, Envoy Gateway, Traefik, nginx and Vite |
-| [docs/room-pass.md](docs/room-pass.md) | Signing an audience in with Room Pass's QR join through krm-foyer |
-| [docs/frontend.md](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
-| [docs/testing.md](docs/testing.md) | How the tests prove krm-foyer invents neither authentication nor authorization, and how to run the e2e fixture |
-| [docs/alternatives.md](docs/alternatives.md) | Nearby tools and the goals each meets: other ways to reach the Kubernetes API, and JavaScript clients in place of the browser helper |
-| [docs/investigations/choosing-an-issuer.md](docs/investigations/choosing-an-issuer.md) | Which OIDC issuers fit krm-foyer (Dex, Pinniped, Keycloak, authentik, Authelia, OpenUnison), and why the tests use Dex |
-| [docs/heritage.md](docs/heritage.md) | Where it comes from: the Voter demo, what broke on stage, and its sibling projects |
-| [docs/name.md](docs/name.md) | Why it is called krm-foyer |
+| [Vision](docs/vision.md) | Why krm-foyer exists, who it helps, what it expects from your domain, and what it will not become |
+| [Choosing a BFF](docs/bff-choice.md) | Whether your application should use a universal BFF like this one, a domain backend, or both |
+| [Application scope](docs/application-scope.md) | What a page may do beyond what it needs, and how to give the browser a narrow identity of its own |
+
+**Deploy it**
+
+| Document | What it answers |
+| --- | --- |
+| [Behind an existing Gateway](docs/gateway-api.md) | Deploying krm-foyer and an application behind a Gateway API Gateway you already have |
+| [Ingress](docs/ingress.md) | Who terminates TLS, how one domain is shared, and the recipes for each ingress |
+| [The check](docs/auth-check.md) | `/auth/check`: a login gate for pages, and the user's identity for a domain backend |
+| [Bounds](docs/bounds.md) | Limits, defaults, metrics and what was measured |
+| [Several clusters](docs/clusters.md) | Serving more than one cluster behind one host, or the API at another path |
+| [kcp](docs/kcp.md) | krm-foyer in front of kcp, with a workspace per customer |
+| [Room Pass](docs/room-pass.md) | Signing an audience in with a QR code |
+
+**Build a page**
+
+| Document | What it answers |
+| --- | --- |
+| [Integration](docs/integration.md) | The answers your page will get, what they mean, and what to do with them |
+| [Watches](docs/watches.md) | Choosing between per-user streams, shared streams and native watches, and setting up sharing |
+
+**Why it is the way it is**
+
+| Document | What it answers |
+| --- | --- |
+| [Design](docs/design.md) | The contract: routes, access, sessions, upstream responses, streams and release criteria |
+| [Testing](docs/testing.md) | How the tests prove krm-foyer invents neither authentication nor authorization, and how to run them |
+| [Roadmap](docs/roadmap.md) | What is left to build, and in what order |
+| [Access that ends, sessions that last](docs/live-access.md) | How open answers are checked again, and the design for refresh |
+| [Ingress decisions](docs/ingress-decisions.md) | The ingress designs that were weighed, and why these were chosen |
+| [Frontend](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
+| [Alternatives](docs/alternatives.md) | Nearby tools, and the goals each meets |
+| [Heritage](docs/heritage.md) and [the name](docs/name.md) | Where it comes from, and why it is called krm-foyer |
 
 ## Run it
 
@@ -112,25 +125,15 @@ proxy and streams come together, and need:
 | `-session-keys-file` | The keys session cookies are sealed with: one to four lines, each `head -c 32 /dev/urandom \| base64`, the first sealing. Keep them across restarts ([sessions](docs/design.md#sessions)) |
 | `-kubernetes-server` | The API server, such as `https://kubernetes.default.svc`, or with the path it is at: `https://api.example.com/clusters/team-a` |
 
-One krm-foyer can serve several clusters behind one host: with `{cluster}` in
-`-kubernetes-server`, the browser names one in the path. `-api-path` puts the API somewhere
-else than `/k8s`. See [several clusters](docs/clusters.md).
+The OIDC redirect URI to register is `<public-url>/auth/callback`. The public URL, issuer and
+Kubernetes server must use HTTPS. `krm-foyer -h` lists every other flag with its default; the
+documents above explain them: [login parameters and session claims](docs/design.md#login-parameters),
+[bounds](docs/bounds.md), [shared watches](docs/watches.md#setting-up-shared-watches) and
+[several clusters](docs/clusters.md).
 
-Optional: `-oidc-ca-file` and `-kubernetes-ca-file` (CAs to trust), `-oidc-scopes`,
-`-login-config-file` ([login parameters](docs/design.md#login-parameters) and
-[session claims](docs/design.md#session-claims)),
-`-session-absolute-timeout` (8h), `-tls-cert-file` and
-`-tls-key-file` to serve TLS, `-listen` (`:8080`) and `-metrics-listen` (`:9090`). The
-[bounds](docs/bounds.md) each have a flag and a documented default: the request rate and
-concurrent requests per session, concurrent requests per replica, how long a response
-may stay open, its size, and how often an open response checks its session. Run one
-replica: logins in progress and logout's reach are each process's own. Shared watches are opt-in; see their
-[configuration and identity requirements](docs/watches.md#setting-up-shared-watches).
-The OIDC redirect URI to register is `<public-url>/auth/callback`. The public URL,
-issuer and Kubernetes server must use HTTPS. A [renewed TLS certificate](docs/ingress.md#a-renewed-certificate)
-is served without a restart. CA bundles, the session keys and the OIDC client secret are read
-at startup; restart after changing them. The explicitly
-configured shared-watch token file is reread by client-go for rotation.
+With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
+[renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the
+session keys and the OIDC client secret are read at startup; restart after changing them.
 
 Or as a container:
 

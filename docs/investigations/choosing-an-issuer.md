@@ -75,20 +75,9 @@ the same boundaries.
 
 ## krm-foyer's own storage
 
-Choosing an issuer with no database does not remove krm-foyer's own **session store**: the
-session, and after refresh lands, the refresh token. That store belongs to krm-foyer
-whatever the issuer is. Today it is in memory, so krm-foyer runs one replica.
-
-Pinniped and OpenUnison show an approach worth copying: keep sessions in the cluster.
-Pinniped's Supervisor keeps them as Secrets and removes expired ones with a garbage
-collector (`internal/fositestorage` in its source). A store like that could let krm-foyer
-run several replicas with no Redis or database. Two things need care: how often it writes
-to etcd (not on every request), and who can read Secrets in its namespace. Keying sessions
-by a hash of the ID, as krm-foyer already does, prevents recovery of usable session
-IDs. It does not protect the raw ID tokens, or future refresh tokens, held in each
-record. Store access and encryption still need their own design. The current manager
-touches the store per request and reads it per open response every check interval; a
-Kubernetes-backed store is an option to measure, not a storage decision already made.
+An issuer with no database leaves nothing else to store. krm-foyer keeps no session store: a
+session is sealed in the browser's own cookie ([sessions](../design.md#sessions)), and the
+[design for refresh](../live-access.md#still-no-session-store) keeps it that way.
 
 ## Notes per issuer
 
@@ -174,7 +163,7 @@ Its tokens are short-lived, so it needs refresh, as Pinniped does.
 
 None of these is scheduled. They would follow refresh:
 
-- [ ] Refresh and shared session storage ([roadmap](../roadmap.md#order-of-work))
+- [ ] Refresh ([roadmap](../roadmap.md#order-of-work))
 - [ ] An e2e fixture for the issuer, running the login, refresh and logout journeys with
   its default token lifetimes. For Pinniped or OpenUnison, Dex can be the upstream
 - [ ] The disablement bound measured for that issuer: disable the user, then time how long

@@ -82,7 +82,7 @@ What it has to get right:
   grants, never add to it.
 - **One parser.** The path krm-foyer checks is byte-for-byte the path it forwards, and
   non-canonical paths are rejected rather than normalized. See the
-  [one-parser rule](ingress.md#why-routing-by-path-is-safe-when-forward-auth-is-not).
+  [one-parser rule](ingress-decisions.md#why-routing-by-path-is-safe-when-forward-auth-is-not).
 - **Verbs from the request, not the method alone.** `watch=true` on a collection is
   watch, not list; deleting a collection is not deleting an object.
 - **Alternate versions are separate entries.** `v1` does not cover `v1beta1`.

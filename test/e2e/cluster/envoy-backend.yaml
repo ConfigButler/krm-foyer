@@ -1,0 +1,102 @@
+# One of the two backends of envoy-door.sh's recipes, in docs/: workspaces-api, an
+# application's API, or workspaces-frontend, its files. envoy-door.sh applies this once for
+# each, with its name for BACKEND. It says who it is, what it was asked, which identity it was
+# given, and whether it was sent a cookie.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: BACKEND
+  namespace: krm-foyer
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr warn;
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      access_log off;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      server_tokens off;
+      default_type text/plain;
+      map $http_cookie $cookie { "" no; default yes; }
+      server {
+        listen 8443 ssl;
+        ssl_certificate /etc/workspaces/tls/tls.crt;
+        ssl_certificate_key /etc/workspaces/tls/tls.key;
+        ssl_protocols TLSv1.3;
+        location / { return 200 "BACKEND request=$request_uri method=$request_method identity=$http_krm_foyer_identity cookie=$cookie\n"; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: BACKEND
+  namespace: krm-foyer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: BACKEND
+  template:
+    metadata:
+      labels:
+        app: BACKEND
+      annotations:
+        krm-foyer.test/config-hash: CONFIG_HASH
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: NGINX_IMAGE
+          command: [nginx, -c, /etc/workspaces/nginx.conf, -g, "daemon off;"]
+          ports:
+            - containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/workspaces/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: tls
+              mountPath: /etc/workspaces/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: BACKEND
+        - name: tls
+          secret:
+            secretName: BACKEND-tls
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: BACKEND
+  namespace: krm-foyer
+spec:
+  selector:
+    app: BACKEND
+  ports:
+    - port: 8443

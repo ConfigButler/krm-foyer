@@ -97,7 +97,7 @@ kubernetes:
 The ingress must route the new path to krm-foyer instead of `/k8s`. Route the part before
 `{cluster}`: `/data`, `/k8s/clusters` or `/workspaces` above. An ingress that already routes
 `/k8s` needs no change for the default. Everything under the path's first segment belongs to
-krm-foyer, so an application page cannot be there. The [recipes](ingress.md) otherwise stay the same.
+krm-foyer, so an application page cannot be there. The [recipes](auth-check.md#recipes) otherwise stay the same.
 
 ### In the page
 
@@ -135,7 +135,7 @@ its own configuration, a domain backend, or a resource in one of the clusters.
 
 ## The check, per cluster
 
-[`/auth/check`](ingress.md#the-check) answers an ingress two different questions, and only
+[`/auth/check`](auth-check.md#the-check) answers an ingress two different questions, and only
 one of them has to do with a cluster:
 
 | The ingress asks | Depends on the cluster? | With several clusters |
@@ -144,7 +144,7 @@ one of them has to do with a cluster:
 | Who is this user? `/auth/check?identity=true` | Yes: each cluster maps the token to a username and groups of its own | `/auth/check?identity=true&cluster=team-a`, one check per cluster |
 
 The second asks `team-a` itself, with the user's own token. A yes carries the
-[same identity](ingress.md#identity-for-a-domain-backend) as with one cluster, and says which
+[same identity](auth-check.md#identity-for-a-domain-backend) as with one cluster, and says which
 cluster answered:
 
 ```json
@@ -180,7 +180,7 @@ Kubernetes does by default; a cluster behind another front may not.
 
 How the ingress gets a name that varies depends on the ingress. nginx can take it from the address of
 the page and put it in the check's. Traefik's ForwardAuth has a fixed address, so it needs
-a middleware, and a route, for each cluster ([both recipes](ingress.md#recipes-for-several-clusters)). That is fine for a few known clusters, and not
+a middleware, and a route, for each cluster ([both recipes](auth-check.md#recipes-for-several-clusters)). That is fine for a few known clusters, and not
 for clusters that come and go. For those, krm-foyer could read the name from the page's
 address, which Traefik already sends, with a template like the one for the API path. Build
 that when an adopter needs it.

@@ -554,14 +554,4 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 			}
 		})
 	})
-
-	// docs/ingress.md: krm-foyer terminates TLS itself by default, or sits behind a
-	// transparent ingress. The fixture has both kinds in front of it: Traefik (the
-	// Gateway, and the check's routes in foyer_check_test.go) and the nginx recipe
-	// (foyer_nginx_test.go), which also prove the shared origin, the login gate and its
-	// return path. These two remain.
-	Context("behind an ingress", func() {
-		PIt("takes its redirect URI and CSRF origin from configuration, whatever Host or X-Forwarded-Host says")
-		PIt("delivers watch events without the ingress buffering them")
-	})
 })
