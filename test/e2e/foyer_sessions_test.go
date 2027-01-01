@@ -577,6 +577,7 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		Expect(as("SET", own, "x", "EX", "60")).To(Equal("OK"))
 		Expect(as("GETRANGE", own, "0", "9")).To(Equal("x"))
 		other := "other-" + randomID()
+		DeferCleanup(func() { fx.valkey("DEL", other) }) // a later spec looks at every key there is
 		fx.valkey("SET", other, "kept", "EX", "60")
 		for _, command := range [][]string{
 			{"GETRANGE", other, "0", "9"}, {"SET", other, "x"}, {"DEL", other}, {"EXPIRE", other, "1"},
