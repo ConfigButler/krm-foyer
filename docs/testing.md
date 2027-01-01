@@ -65,10 +65,11 @@ response, in any other response, or in a log line still fails the run.
 | Unit | `task test` (`go test -race ./...`) | Path checking, header handling, upstream response rules, session and cookie rules, page rendering. Fast and exhaustive |
 | e2e | `task test-e2e` | A real API server trusting a real Dex, and krm-foyer deployed in the cluster in front of it. The fixture's own specs validate the fixture; the `foyer` specs prove the claims above |
 | kcp | `task test-e2e-kcp` (label `kcp`) | krm-foyer in front of a real kcp: many customers' workspaces at one address, and nothing from the ones a person may not enter. [Its scenarios](kcp.md#the-scenarios) |
+| Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people on one krm-foyer, and what they [measured](bounds.md#measured-the-rehearsal) |
 | Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
 
-All of them run in `task verify` and in CI. The kcp specs are a CI job of their own, on a
-cluster of its own.
+All of them run in `task verify` and in CI. The kcp specs and the rehearsal are each a CI job
+of their own, on a cluster of its own.
 
 ### Unit tests
 
@@ -284,7 +285,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   aborted when its session logs out and when it expires, and the audit log shows the API
   server completed it within a minute although it asked for `timeoutSeconds=600`: the
   cancellation reached the API server. The same is shown for a watch open longer than
-  its duration. Each was seen to fail against a build that did not cut the response. A
+  its duration, early in the session that then expires. Each was seen to fail against a build that did not cut the response. A
   session's third request while two watches are open gets krm-foyer's own 429 and never
   reaches the API server, which a build without the per-session check failed. So does a
   session sending faster than its rate, with `Retry-After`, which a build whose rate
@@ -591,6 +592,7 @@ task e2e-up     # start or reuse the fixture, with its gateways
 task e2e-deploy # build the images, and deploy everything the suite uses
 task demo       # only what the hello example needs, then how to sign in from your browser
 task test-e2e   # run the suite; brings the fixture up and deploys krm-foyer first
+task test-e2e-rehearsal # the load rehearsal, on the same fixture
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```
 

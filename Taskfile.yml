@@ -33,6 +33,7 @@ tasks:
       - task: test
       - task: image-smoke
       - task: test-e2e
+      - task: test-e2e-rehearsal
       - task: test-e2e-kcp
 
   test:
@@ -73,13 +74,26 @@ tasks:
 
   test-e2e:
     desc: "End-to-end suite against a real API server, a real Dex and krm-foyer in the cluster. Brings the fixture up if needed."
+    # At once: the images and the suite compile while the cluster starts.
+    deps: [e2e-up, e2e-images, e2e-compile]
     cmds:
-      - task: e2e-up
       - task: e2e-deploy
       # The suite is behind a build tag so `task test` stays fast. Pending specs are the
-      # krm-foyer claims not implemented yet; they are listed, not failed. The specs with kcp
-      # have a task of their own.
-      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ -ginkgo.label-filter='!kcp' {{.CLI_ARGS}}
+      # krm-foyer claims not implemented yet; they are listed, not failed. The rehearsal
+      # and the specs with kcp have tasks of their own.
+      - go test -tags e2e -count=1 -timeout 15m ./test/e2e/ -ginkgo.label-filter='!kcp && !rehearsal' {{.CLI_ARGS}}
+
+  test-e2e-rehearsal:
+    desc: "The load rehearsal of docs/bounds.md: 1800 streams of 200 identities on one krm-foyer. Brings the fixture up if needed."
+    deps: [image, e2e-compile]
+    cmds:
+      # The fixture without its gateways. Of the examples it needs only the notes' CRD.
+      - test/e2e/cluster/start-cluster.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
+      - kubectl --kubeconfig "${E2E_DIR:-.e2e}/kubeconfig" apply -f examples/hello/manifests.yaml
+      - kubectl --kubeconfig "${E2E_DIR:-.e2e}/kubeconfig" wait --for=condition=Established crd/notes.hello.krm-foyer.example --timeout=60s
+      - test/e2e/cluster/port-forward.sh dex
+      - go test -tags e2e -count=1 -timeout 10m ./test/e2e/ -ginkgo.label-filter=rehearsal {{.CLI_ARGS}}
 
   test-e2e-kcp:
     desc: "End-to-end suite of krm-foyer in front of a real kcp (docs/kcp.md). Brings the fixture up, and kcp in it, if needed."
@@ -99,9 +113,21 @@ tasks:
       - test/e2e/cluster/install-envoy-gateway.sh
       - test/e2e/cluster/install-traefik.sh
 
+  e2e-images:
+    # One after the other: the second finds the Kubernetes libraries compiled by the first.
+    run: once
+    cmds:
+      - task: image
+      - task: environments-image
+
+  e2e-compile:
+    # Only fills Go's build cache, which `go test` then links from.
+    cmds:
+      - go test -tags e2e -c -o /dev/null ./test/e2e/
+
   e2e-deploy:
     desc: "Build the images and deploy everything the e2e suite uses: krm-foyer (as cluster-admin bait), the examples, every ingress of the documents, and Room Pass."
-    deps: [image, environments-image]
+    deps: [e2e-images]
     cmds:
       - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
       - IMAGE=krm-foyer-environments-operator:{{.VERSION}} test/e2e/cluster/environments.sh
