@@ -37,7 +37,6 @@ apply() { kubectl "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null;
 
 echo "== docs/gateway-api.md: the platform team"
 apply create namespace platform
-apply create namespace workspaces
 # The public certificate, which the document leaves to the platform team.
 apply -n platform create secret tls workspaces-example-com \
   --cert "$E2E_DIR/foyer/tls.crt" --key "$E2E_DIR/foyer/tls.key"
@@ -60,6 +59,8 @@ kubectl -n platform patch gateway public --type merge \
   -p '{"spec":{"infrastructure":{"parametersRef":{"group":"gateway.envoyproxy.io","kind":"EnvoyProxy","name":"public"}}}}' >/dev/null
 
 echo "== docs/gateway-api.md: the application team"
+guide bash "## The application team" > namespace.sh
+kubectl get namespace workspaces >/dev/null 2>&1 || bash -e namespace.sh >/dev/null
 guide yaml "### Certificates" > certificates.yaml
 guide bash "### Certificates" > certificates.sh
 guide yaml "### krm-foyer" > values.yaml

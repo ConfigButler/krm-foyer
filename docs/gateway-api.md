@@ -97,6 +97,12 @@ the application's users.
 
 ## The application team
 
+Everything from here on is in the application's own namespace:
+
+```bash
+kubectl create namespace workspaces
+```
+
 ### Certificates
 
 A CA of the namespace's own, and a certificate for each Service, under the name the gateway will
