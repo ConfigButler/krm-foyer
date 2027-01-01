@@ -220,6 +220,9 @@ func TestUsedNeverBringsASessionBack(t *testing.T) {
 	// It lasts no longer for it.
 	f.wait(20 * time.Minute)
 	wantEnded(t, s, id)
+	if left := f.server.Keys(); len(left) != 0 {
+		t.Errorf("%q outlive the session", left)
+	}
 
 	f.mustRecord(s, id, f.record(time.Hour))
 	if err := s.End(t.Context(), id); err != nil {
