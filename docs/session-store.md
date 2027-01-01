@@ -67,7 +67,7 @@ records. So somebody who signs in at an old pod may have to do so again, and a l
 reach copies. It ends with the rollout. Scale to zero first to rule it out.
 
 The same happens when `valkey.keyPrefix` changes, or the address of another, empty Valkey is set. Turning it
-off signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
+off takes one replica, signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
 ends. Remove [the session key](design.md#rotating-the-session-keys) then too, if that matters.
 
 **The password** is read at the start, and is in two Secrets: Valkey's (`valkey-users` above) and

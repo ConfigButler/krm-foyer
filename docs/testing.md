@@ -111,9 +111,7 @@ bugs are here, where they are cheap to find:
   whole session. A restart with the same keys keeps the session, its CSRF token and its
   end; rotation keeps it in every step and ends it when its key goes. Logout and a
   new login end the open responses of that session, and of no other, while a copy of
-  the cookie stays a session: the tests record that limit rather than hide it. With two
-  processes, real listeners between them and a stand-in for DNS, either one does that for
-  both. A session
+  the cookie stays a session: the tests record that limit rather than hide it. A session
   too large for its cookie is refused before a cookie is set.
 - **Sessions in Valkey** ([internal/sessionstore](../internal/sessionstore),
   [internal/session](../internal/session/records_test.go)), against
@@ -140,21 +138,6 @@ bugs are here, where they are cheap to find:
   or in. Nothing stored holds the token, the cookie, the session's ID, the CSRF token,
   the email address, the subject or the `User-Agent`. miniredis knows no users, no persistence, and
   not how Valkey treats a command it may not run; the e2e suite covers those on the real one.
-- **What pods tell each other** ([internal/peers](../internal/peers)): over real connections,
-  nothing but a genuine notice ends anything. Tried are one that is not sealed, sealed with
-  another deployment's key or for a cookie, a real session cookie, an old one, one from the
-  future, one too large, one changed at every byte, a sealed payload that is not a whole
-  notice, every other method and path, and a body that comes slowly; each gets the same empty
-  answer. A fuzz target states the same from the attacker's side. A replay ends that session's
-  responses alone. For the sender the clock is the test's, so the 30 seconds are checked
-  exactly: a pod the first lookup missed gets the second notice; one that is gone, one that
-  never answers and DNS that fails are counted and logged, and delay neither the logout nor the
-  other pods. 200 logouts at once all arrive, a storm stays within its bounds, and nothing is
-  left running. No notice, log line or metric holds the token, the cookie, the session's ID or
-  handle, or the key. The binary's own wiring ([cmd/krm-foyer](../cmd/krm-foyer)) is tested
-  with two of them: a logout at one aborts a native watch at the other and cancels it at the
-  API server, and the origin has no route for notices. The same end to end, on two pods, is
-  under [several replicas](#e2e-tests).
 - **Login parameters and identity** ([internal/auth](../internal/auth),
   [internal/stream](../internal/stream)): the same code forwards two issuers'
   differently named parameters, defaults and values with spaces, `&`, `=`, `%` and
@@ -455,20 +438,15 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   metrics for email addresses and subjects too. A log line about a refusal does
   [name the user](design.md#interruptions).
 - **Several replicas** (in the `foyer` label), on the same two pods, each reached
-  through a Service of its own. A login started at one pod is finished at the other. Port 9091 is not reachable through the origin, nor from
-  another pod, in krm-foyer's namespace or outside it, while a pod with krm-foyer's labels gets
-  through: the refusal is the policy's. Neither pod's log or metrics hold a token, a cookie or a
-  session ID. The session keys are rotated in their three steps, a rollout each, and a signed-in
-  user's requests get no 401 throughout. With two more pods in the headless Service that cannot be
-  told, one that refuses the connection and one that never answers, a logout still answers within a
-  second, the real pods end their streams in time, and both failures are counted and logged.
+  through a Service of its own. A login started at one pod is finished at the other. Neither pod's
+  log or metrics hold a token, a cookie or a session ID. The session keys are rotated in their three
+  steps, a rollout each, and a signed-in user's requests get no 401 throughout.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
   identities on one pod, twice: streams of ConfigMaps, each a watch of its user's
   own, and streams of shared notes, one watch for all of them. It fails unless one
   change reaches all of them, every stream is aborted within the session-check interval
   of its logout, and streams, watches at the API server and goroutines all return to
-  where they were. With a second pod, one goroutine for each logout waits 30 seconds to tell it
-  again, so those go last, and the other pod was told of every logout twice. Both runs also hold
+  where they were. Both runs also hold
   every stream past a recheck interval and
   count the access checks, and per-user streams cost none while opening. What it
   measured is in [bounds](bounds.md#measured-the-rehearsal). Dex has its 200 users from

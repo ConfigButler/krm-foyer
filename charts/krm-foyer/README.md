@@ -164,38 +164,28 @@ their own.
 
 ## Several replicas
 
-`replicaCount` is 1 by default. With two or more, any pod can serve any user, and no sticky
-sessions are needed ([how that works](../../docs/several-replicas.md)). It needs Kubernetes 1.30 or
-later, and adds:
+`replicaCount` is 1 by default. More than one needs [`valkey.address`](#sessions-in-valkey), and the
+chart refuses it without: that is where a pod finds out that a session ended at another. Any pod can
+then serve any user, and no sticky sessions are needed
+([how that works](../../docs/several-replicas.md)).
 
-- **A rolling update.** The new pod is ready before an old one stops, and the old one serves on for
-  10 seconds while the cluster stops sending it connections. Its streams then end, and open again at
-  the other pods.
-- **A way for the pods to tell each other of a logout:** port 9091, and the headless Service
-  `<fullname>-pods`. The NetworkPolicy admits no pods to it but this release's own, and no setting
-  changes that. A NetworkPolicy does not stop the nodes, nor pods on a node's own network
-  (`hostNetwork`). For those, and for anyone with `networkPolicy.enabled: false`, only the seal on
-  each notice is left: without the session keys they can connect, and end nothing.
+**How an update goes depends on Valkey, not on the number.**
+
+| | |
+| --- | --- |
+| With Valkey, one replica or more | The new pod is ready before an old one stops, and the old one serves on for 10 seconds while the cluster stops sending it connections. Its streams then end, and open again at the other pods. Needs Kubernetes 1.30 or later |
+| Without | The pod is stopped before the next one starts. Nobody is signed out, but for some seconds nothing answers. Two pods side by side would be worse: after a logout at one, streams at the other go on |
+
+Two or more replicas add:
+
 - **A disruption budget,** so that a node drain takes one pod at a time
   (`podDisruptionBudget.enabled`).
 - **A preference for different nodes** (`topologySpreadConstraints`). It does not insist. Your own
   list replaces it, and a constraint without a `labelSelector` counts this release's pods.
   `helm upgrade --reuse-values` from a chart version without this value leaves it out.
 
-With one replica there is none of this, and an update stops the pod before it starts the next.
-Nobody is signed out, but for some seconds nothing answers. Two pods side by side would need the
-port above: without it, a logout at one pod leaves the streams at the other open.
-
-**Going from one replica to several starts with pods that have no such port.** Kubernetes first brings
-the old version up to the new number, and then replaces it. Until that is done, a logout may not reach
-every pod, and a stream open at another goes on, for up to `maxResponseDuration`. To rule that out,
-scale the Deployment to zero first. For the same reason,
-change `replicaCount` and do not use `kubectl scale`: the pods of a single replica have no such port.
-
 Before you raise it:
 
-- **8 is the most.** A pod tells 15 others of a logout, and during a rollout old and new pods are
-  there together.
 - **Size for one pod less.** When a pod stops, all its streams open again on the others. Two pods
   with a `maxStreams` of 2000 are good for 2000 streams in all.
 - **Every limit in `bounds` is per pod,** so a session gets at most that many times as much.
@@ -219,7 +209,6 @@ What the chart will not do:
   to nothing.
 - **Create the session keys.** They must outlive every upgrade.
 - **Install Valkey,** or take its password as a value. It comes from a Secret.
-- **Put the port between the pods anywhere else.** It is on no Service but the headless one.
 
 The tests are in [cmd/krm-foyer/chart_test.go](../../cmd/krm-foyer/chart_test.go): the
 rendered arguments parsed by the binary's own flag parsing, the schema's refusals, who

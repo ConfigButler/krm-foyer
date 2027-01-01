@@ -3,16 +3,15 @@
 How krm-foyer runs as more than one pod, so that losing one, or upgrading, is not an outage.
 
 **Status (2027-01-01): three of [four steps](#the-order-of-work) are built.** Any pod finishes a login, a
-logout [reaches every pod](design.md#telling-the-other-pods), and the chart runs several replicas when
-`replicaCount` says so. The default is one until a rollout and a lost pod have been measured under load.
+logout ends the session on every pod, and the chart runs several replicas when `replicaCount` says so and
+there is a [Valkey](session-store.md). A rollout and a lost pod have not been measured under load yet.
 
 ## In short
 
-krm-foyer needs no database for this, unless a logout must also end a session for
-[a copy of its cookie](session-store.md). A session is [in its cookie](design.md#sessions), so any pod with
-the same keys serves it, and finishes a login that another pod started. A logout, or a new login in the
-same browser, has to end the streams that are open on every pod, so the pods tell each other. No sticky
-sessions are needed. What is left is to measure.
+A session is [in its cookie](design.md#sessions), so any pod with the same keys serves it, and finishes a
+login that another pod started. What a pod cannot know by itself is that a session has ended at another.
+So every pod [asks Valkey](design.md#sessions-in-valkey), and the chart refuses more than one replica
+without it. No sticky sessions are needed. What is left is to measure.
 
 ## What works on any pod
 
@@ -26,7 +25,7 @@ sessions are needed. What is left is to measure.
 | Lost access | Each pod [asks the API server again](bounds.md#the-recheck) about the answers it has open |
 | `/auth/check` and `/auth/whoami` | Each pod asks the API server, and reuses an answer for its own callers |
 | A renewed certificate | Each pod reads the mounted files again |
-| Logout, or a new login in the same browser | With `-notice-listen` and `-notice-peers`, the pods [tell each other](design.md#telling-the-other-pods), and the streams end on all of them |
+| Logout, or a new login in the same browser | It removes the session's [record in Valkey](design.md#sessions-in-valkey). Every pod asks for that record at every request, and for what is open at every [session check](bounds.md#the-session-check) |
 
 ## What each pod does for itself
 
@@ -39,30 +38,17 @@ With two pods and requests spread evenly, a session gets up to twice its limits.
 
 Built: see [the login cookie's key](design.md#login) in the design.
 
-### Logout: the pods tell each other
+### Logout: every pod asks Valkey
 
-Built: [the design](design.md#telling-the-other-pods) says what is sent, when, and what happens when it
-does not arrive. Three things about it matter here:
-
-- **The promise is for pods that are reached at once:** their streams end within the
-  [session check](bounds.md#the-session-check). A pod that only the second notice reaches ends them
-  about 30 seconds later.
-- **A repeated or replayed notice** can also end streams that a copy of the cookie opened since the
-  logout. It only ever ends streams of that one session.
-- **The chart adds** a headless Service, which lists the pods that are not ready too, since they may
-  still have streams open, and a NetworkPolicy rule that admits no pods to the listener but
-  krm-foyer's own. Nodes, and pods on a node's own network, get past any NetworkPolicy; for them
-  there is the seal.
-
-**That is about streams.** Only with [Valkey](design.md#sessions-in-valkey) is the session itself over,
-on every pod and for a copied cookie. Every pod then also finds out by itself, so a notice that is lost
-costs one session check at most, or [10 minutes](design.md#sessions-in-valkey) at a pod that cannot reach
-Valkey.
+Built: see [sessions in Valkey](design.md#sessions-in-valkey). A pod that asks does not depend on being
+reached by another, and a pod that starts later gets the same answer. Streams on other pods end within one
+session check, or 10 minutes at a pod that cannot reach Valkey. It also ends the session itself, so that a
+copy of the cookie is worth nothing. Without Valkey, not even a single pod can do that.
 
 ### Limits stay per pod
 
-Sharing counters would put a network call in front of every request, and something that must be up for
-krm-foyer to work. The limits [are not a defense](bounds.md) against a determined user, and the ones that
+Sharing counters would mean a write to Valkey for every request, and limits that stop working when it is
+down. The limits [are not a defense](bounds.md) against a determined user, and the ones that
 protect a pod's memory are per pod by nature. With N pods, a session gets at most N times its limits.
 
 Dividing the limits by N is worse: connections are not spread evenly, so users would get 429s well
@@ -79,7 +65,7 @@ the release before it.** A change of format takes two releases, or says that it 
 
 ### Rollouts
 
-With two or more replicas, the chart has:
+With Valkey, the chart has, for one replica as for several:
 
 - **The new pod ready before an old one stops:** `RollingUpdate`, with `maxUnavailable: 0` and
   `maxSurge: 1`.
@@ -88,16 +74,10 @@ With two or more replicas, the chart has:
   The grace period is 45 seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
 - **Streams that then end, and reconnect** to the other pods.
 
-**With one replica, the pod is stopped before the next one starts** (`Recreate`), and for some seconds
-nothing answers. A rolling update would have two pods side by side, and a single replica has no
-listener to be told of a logout on: signing out at the old pod would leave a stream at the new one
-open for up to `-max-response-duration`. Giving a single replica the listener too would open a port that
-nobody needs.
-
-**Going from one replica to several is the one rollout where that can happen.** Kubernetes first brings
-the old version up to the new number, and then replaces it, so for a while there are several pods that
-have no listener and tell nobody. To rule it out, scale to zero first; that is the outage an upgrade of
-one replica is anyway.
+**Without Valkey, the pod is stopped before the next one starts** (`Recreate`), and for some seconds
+nothing answers. Two pods side by side would not know of each other's logouts: signing out at the old one
+would leave a stream at the new one open for up to `-max-response-duration`. So do not use `kubectl scale`
+there, which the chart cannot refuse.
 
 An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
 connections unanswered in about half of the rollouts, and the cause was not found. So this is to be
@@ -107,18 +87,12 @@ measured, through a gateway as well as the NodePort, not assumed.
 
 | Value | Default | What for |
 | --- | --- | --- |
-| `replicaCount` | `1`, until step 4 below has passed; at most 8 | How many pods |
+| `replicaCount` | `1`. More needs `valkey.address` | How many pods |
 | `podDisruptionBudget.enabled` | on with two or more, never with one, where it would stop every drain | A node drain takes one pod at a time |
 | `topologySpreadConstraints` | prefer different nodes, counting pods of the same version | One lost node is not an outage |
 
-The rolling update, the headless Service (`<fullname>-pods`), the listener on port 9091 and its
-NetworkPolicy rule come with two or more replicas and have no settings. The rule admits the release's
-own pods, in its own namespace.
-
-**At most 8 replicas,** because a pod [tells 15 others](design.md#telling-the-other-pods) of a logout. New
-pods can be ready before the old ones have stopped, so a rollout of 8 can have 16 at once.
-
-More than one replica needs Kubernetes 1.30, and the chart says so on an older one.
+The rolling update comes with Valkey and has no settings. It needs Kubernetes 1.30, and the chart says so
+on an older one.
 
 ## What it costs
 
@@ -137,6 +111,7 @@ More than one replica needs Kubernetes 1.30, and the chart says so on an older o
 | Option | Why not |
 | --- | --- |
 | **Valkey for the limits too** | krm-foyer uses it for [one question](design.md#sessions-in-valkey): is this session still open. Shared counters would write on every request, for limits that [need no sharing](#limits-stay-per-pod) |
+| **Pods that tell each other of a logout,** without Valkey | It ends streams, and not the session: a copy of the cookie opens new ones. A pod that is not reached goes on, and nobody finds out. It takes a port between the pods, and a bound on how many there are |
 | **Kubernetes objects** (Leases, ConfigMaps) | The pod would need permissions, and that its account [has none](design.md) is a promise of krm-foyer's |
 | **Sticky sessions alone** | Each ingress has its own way to do it, and it fails when a pod goes away, which is when it matters. It is allowed, and never needed |
 | **Leaving logout as it is** | Someone who signs out on a shared computer would leave another tab showing live data for up to 30 minutes. Today that is seconds |
@@ -147,9 +122,9 @@ Each test is seen to fail first. Those marked *attack* try to get past a boundar
 
 **Logins:** built, and [tested](testing.md#unit-tests) that way.
 
-**Logout, and rotating the keys:** built, and [tested](testing.md#e2e-tests) end to end on two pods:
-streams and native watches that end on both, also [with Valkey](testing.md#e2e-tests), the port between the pods tried from elsewhere, a pod that
-cannot be told, and the three steps of a rotation.
+**Logout, and rotating the keys:** built, and [tested](testing.md#e2e-tests) end to end on two pods: the
+session and a copy of its cookie refused on both, streams and native watches that end on both, and the
+three steps of a rotation.
 
 **Rollout and loss,** which is left:
 - A rolling upgrade under load, through Envoy Gateway and the NodePort: no failed login, and no
@@ -167,12 +142,12 @@ Each step is a pull request, and useful without the next:
 
 1. **Logins finish on any pod.** Built: the derived key, the counter for unknown keys, and the three-step
    rotation. With one replica, a login in progress survives a restart.
-2. **Logout reaches every pod.** Built: the notice, its listener, and the tests against forged ones.
-3. **The chart runs several replicas.** Built: `replicaCount`, the rolling update, the disruption budget
-   and the headless Service, with the e2e suite on two.
+2. **Logout reaches every pod.** Built: the records in Valkey, which every pod asks for.
+3. **The chart runs several replicas.** Built: `replicaCount`, the rolling update and the disruption
+   budget, with the e2e suite on two.
 4. **Measure, then promise.** The rehearsal over two pods, the lost pod and the rollout. Put the numbers
-   in [bounds](bounds.md), make two replicas the default, and take "one replica" out of the README, the
-   design and the chart.
+   in [bounds](bounds.md), recommend two replicas and Valkey for production, and take "not yet measured"
+   out of the README.
 
 ## Left out
 
