@@ -247,7 +247,7 @@ test('after signing out, the page is for nobody', async () => {
 
 // While krm-foyer cannot reach its record, /auth/session is a 503 and gives no proof. The page
 // /auth/sessions has one of its own, and a button.
-test('logout without a proof goes to the page that can, when krm-foyer cannot say who is signed in', async () => {
+test('logout without a proof goes to the page that can, when krm-foyer cannot say who is signed in', { timeout: 5000 }, async () => {
   for (const asked of [false, true]) {
     let who = asked ? 'alice' : 503;
     const sent = foyer(staleProof, () => who);
