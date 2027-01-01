@@ -557,7 +557,7 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		host, port, _ := strings.Cut(valkeyAddress, ":")
 		connects := fmt.Sprintf("nc -z -w 5 %s %s", host, port)
 		const own = "app.kubernetes.io/name=krm-foyer"
-		run(fx.foyerNamespace, own, connects) // it is there
+		run(fx.foyerNamespace, own, oncePolicyKnows(connects)) // it is there
 		for _, from := range []struct{ ns, labels string }{
 			{fx.foyerNamespace, "app=not-krm-foyer"},
 			{"fixture", own},

@@ -93,7 +93,7 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 
 		By("a pod that is one of them, by its labels: the policy's one way in, and the port is there")
 		for _, ip := range ips {
-			run(fx.foyerNamespace, own, fmt.Sprintf(connects, ip))
+			run(fx.foyerNamespace, own, oncePolicyKnows(fmt.Sprintf(connects, ip)))
 		}
 
 		By("any other pod: in this namespace, of another release, or in another namespace whatever its labels")

@@ -238,7 +238,7 @@ var _ = Describe("Room Pass's Dex", Label("room-pass"), func() {
 		dex := "http://dex." + room.namespace + ".svc:5556/.well-known/openid-configuration"
 
 		By("from a pod labelled as Room Pass, in its namespace: the policy's one way in")
-		out, err := fx.probe(ctx, room.namespace, "app=room-pass", "wget", "-q", "-T", "5", "-O", "-", dex)
+		out, err := fx.probe(ctx, room.namespace, "app=room-pass", "sh", "-c", oncePolicyKnows("wget -q -T 5 -O - "+dex))
 		Expect(err).NotTo(HaveOccurred(), "%s", out)
 		Expect(out).To(MatchRegexp(`"issuer":\s*"` + regexp.QuoteMeta(room.issuer) + `"`))
 

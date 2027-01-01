@@ -285,6 +285,13 @@ func (f *fixture) probe(ctx context.Context, ns, labels string, command ...strin
 	return string(out), err
 }
 
+// oncePolicyKnows is a probe's script that tries connects until it works, for a pod that a
+// NetworkPolicy lets in. k3s refuses a new pod's connections until its policy controller has
+// heard of the pod, which takes a moment, and some seconds on a busy machine.
+func oncePolicyKnows(connects string) string {
+	return "for i in $(seq 20); do " + connects + " && exit 0; sleep 1; done; exit 1"
+}
+
 // standIn starts a pod that runs command and has the labels of release's own, until the spec
 // ends, and returns its address. The release's headless Service lists it, as it does a pod
 // that is not ready, and no other Service does.
