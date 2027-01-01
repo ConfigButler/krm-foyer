@@ -273,7 +273,10 @@ func startBrowser(ctx context.Context, more ...string) context.Context {
 	Expect(err).NotTo(HaveOccurred())
 	name := "krm-foyer-e2e-browser-" + randomID()
 	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name,
-		"--network", "container:"+self, headlessShell,
+		"--network", "container:"+self,
+		// The browser itself, not the image's script, which splits an argument at its spaces.
+		"--entrypoint", "/headless-shell/headless-shell", headlessShell,
+		"--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--remote-debugging-port=9222",
 		"--user-data-dir=/tmp/profile",
 		"--ignore-certificate-errors-spki-list="+strings.Join(trusted, ","),
 		"--host-resolver-rules=MAP room.localhost:8443 "+fx.traefikAddr+", MAP room-pass.localhost:8443 "+fx.traefikAddr,
