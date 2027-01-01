@@ -150,8 +150,11 @@ krm-stream offers a host `gateway.ValidateNativeMergePatch`, which refuses a mer
 lacks its preconditions or touches Kubernetes' own metadata. krm-foyer does not run it.
 `/k8s` is the Kubernetes API with the user's token and nothing more, and refusing a `PATCH`
 that RBAC allows would be the second set of rules the [design](../design.md#access) avoids. It
-would protect nothing either: the user can send that patch without the store. The store writes
-the preconditions, and the API server enforces them.
+would protect nothing either: the user can send that patch without the store. The preconditions
+are the page's to send: `captureSave` returns the `uid` and `resourceVersion` the user last saw
+beside the patch, and the page puts both in the patch's `metadata`, as `saveNote` in the
+[hello example](../../examples/hello/web/app.js) does. The API server then enforces them. A page
+that sends the patch alone can overwrite a change made in the meantime.
 
 ## Is `EventSource` a nice interface for frontenders?
 
