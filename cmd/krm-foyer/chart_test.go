@@ -697,6 +697,8 @@ func TestChartWithOneReplica(t *testing.T) {
 	for name, set := range map[string][]string{
 		"by default": nil,
 		"asked for":  {"replicaCount=1", "podDisruptionBudget.enabled=true"},
+		// helm upgrade --reuse-values, from a chart that did not have them
+		"without the values": {"replicaCount=null", "podDisruptionBudget=null", "topologySpreadConstraints=null"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helmTemplate(t, nil, set...)
@@ -725,7 +727,7 @@ func TestChartWithOneReplica(t *testing.T) {
 }
 
 // With two or more, a new pod is ready before an old one stops, which serves on for 10
-// seconds and then has krm-foyer's own 20 to stop in; a drain takes one pod at a time, and
+// seconds and then has krm-foyer's own 25 to stop in; a drain takes one pod at a time, and
 // the pods prefer different nodes.
 func TestChartWithSeveralReplicas(t *testing.T) {
 	for _, n := range []string{"2", "5"} {
