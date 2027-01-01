@@ -134,8 +134,15 @@ With one replica there is none of this, and an update stops the pod before it st
 Nobody is signed out, but for some seconds nothing answers. Two pods side by side would need the
 port above: without it, a logout at one pod leaves the streams at the other open.
 
+**Going from one replica to several is a rollout with such a pod in it.** Until the new pods are ready, a
+logout that the old pod handles does not reach them, and a stream open there goes on, for up to
+`maxResponseDuration`. To rule that out, scale the Deployment to zero first. For the same reason,
+change `replicaCount` and do not use `kubectl scale`: the pods of a single replica have no such port.
+
 Before you raise it:
 
+- **8 is the most.** A pod tells 15 others of a logout, and during a rollout old and new pods are
+  there together.
 - **Size for one pod less.** When a pod stops, all its streams open again on the others. Two pods
   with a `maxStreams` of 2000 are good for 2000 streams in all.
 - **Every limit in `bounds` is per pod,** so a session gets at most that many times as much.

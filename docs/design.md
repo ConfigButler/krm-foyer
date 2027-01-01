@@ -5,7 +5,7 @@ APIs. It owns OIDC login and sessions sealed into the browser's cookie, proxies 
 the user's own credential, and hosts krm-stream resource
 streams on the frontend's origin.
 
-This document is the contract: what krm-foyer must do. Login, single-replica sessions,
+This document is the contract: what krm-foyer must do. Login, sessions,
 the API proxy, bounds, streams and opt-in shared watches have implementation and tests.
 Planned lifecycle requirements are marked below; the [roadmap](roadmap.md)
 tracks the evidence still missing. A requirement is not a delivered guarantee until
@@ -612,9 +612,9 @@ would succeed without the link its sender relies on.
   after logout, after another login, after a restart, and on any process with the key.
   A request already in flight when the logout arrives may complete. The frontend closes
   its streams and forgets its session and CSRF token on logout.
-- **One replica**, replaced on update. Sessions and logins in progress survive it; the
-  per-session [bounds](bounds.md) are each process's own. What more replicas still need is
-  [planned](several-replicas.md).
+- **One replica or several.** The chart installs one, and [more](several-replicas.md) when
+  asked. Any pod serves any session and finishes any login, so both survive a rollout. The
+  per-session [bounds](bounds.md) are each pod's own.
 
 Use a maintained OIDC library. Bind login transactions to the browser; validate issuer,
 audience and callback state; accept only validated local return paths. Issue a new
@@ -653,8 +653,9 @@ from making requests as the user.
 
 With `-notice-listen` and `-notice-peers`, the pod that handles a logout, or a new login in
 the same browser, sends a notice to every other pod, which ends what it has open of that
-session. Both flags go together. With neither, which is how the chart installs its one
-replica, nothing listens and nothing is sent.
+session. Both flags go together. The chart sets them with two or more replicas. A single
+replica has neither, so nothing listens and nothing is sent: it is stopped before its
+successor starts, and there is no other pod to tell.
 
 - **What is sent** is the session's handle and the time. The handle is a hash of the
   session's ID: nobody can sign in with it. The notice is sealed with a key derived from the
@@ -681,7 +682,8 @@ replica, nothing listens and nothing is sent.
   often one session's logout is repeated, it causes one round of notices a second at most, and
   one second notice. One request tells of 4 sessions; a browser holds one. A pod tells of 1000
   sessions at once, 500 of them waiting for their second notice, and tells 15 other addresses.
-  What is past that is not sent, and is counted as failed.
+  What is past that is not sent, and is counted as failed. The chart runs at most 8
+  replicas, since a rollout can have twice as many pods.
 - **Those bounds are not shared out fairly.** Somebody who signs in a thousand times, and keeps
   signing out of all of those sessions, can keep others' notices from being sent meanwhile. The
   streams of those others then go on as when a notice never arrives. Their own pod still ends
@@ -717,9 +719,8 @@ its unexpired cookies good again, so a rollback to an old key is a decision, not
 
 A session is its cookie, so what ends one is its expiry; logout ends what the browser
 holds and what is open here. The table includes future requirements: refresh does not
-exist yet. Logout, expiry, restart and open-response cancellation are tested on one
-replica, in unit tests and end to end, and a logout that reaches another process in unit
-tests. The [roadmap](roadmap.md#login-and-sessions)
+exist yet. Logout, expiry, restart and open-response cancellation are tested in unit tests
+and end to end, on two pods. The [roadmap](roadmap.md#login-and-sessions)
 tracks the rest.
 
 | Event | Required behavior |

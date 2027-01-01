@@ -127,8 +127,8 @@ bugs are here, where they are cheap to find:
   left running. No notice, log line or metric holds the token, the cookie, the session's ID or
   handle, or the key. The binary's own wiring ([cmd/krm-foyer](../cmd/krm-foyer)) is tested
   with two of them: a logout at one aborts a native watch at the other and cancels it at the
-  API server, and the origin has no route for notices. There is no end-to-end spec: the chart
-  runs one pod.
+  API server, and the origin has no route for notices. The same end to end, on two pods, is
+  under [several replicas](#e2e-tests).
 - **Login parameters and identity** ([internal/auth](../internal/auth),
   [internal/stream](../internal/stream)): the same code forwards two issuers'
   differently named parameters, defaults and values with spaces, `&`, `=`, `%` and
@@ -412,7 +412,9 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   another pod, in krm-foyer's namespace or outside it, while a pod with krm-foyer's labels gets
   through: the refusal is the policy's. Neither pod's log or metrics hold a token, a cookie or a
   session ID. The session keys are rotated in their three steps, a rollout each, and a signed-in
-  user's requests get no 401 throughout.
+  user's requests get no 401 throughout. With two more pods in the headless Service that cannot be
+  told, one that refuses the connection and one that never answers, a logout still answers within a
+  second, the real pods end their streams in time, and both failures are counted and logged.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
   identities on one pod, twice: streams of ConfigMaps, each a watch of its user's
   own, and streams of shared notes, one watch for all of them. It fails unless one
