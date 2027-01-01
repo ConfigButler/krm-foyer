@@ -28,6 +28,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/session"
+	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 )
 
 const alice = "alice@example.com"
@@ -62,6 +63,8 @@ type harness struct {
 	// absolute is the session timeout of the pods started from here on.
 	absolute time.Duration
 	login    LoginConfig
+	// store records the sessions of the pods started from here on. Nil records none.
+	store    *sessionstore.Store
 	handler  atomic.Pointer[http.Handler]
 	foyer    *httptest.Server
 	// logs is everything krm-foyer logged, for the leak scan.
@@ -166,6 +169,7 @@ func (h *harness) newPod(keys *session.Keys) *pod {
 	var err error
 	p.sessions, err = session.New(session.Config{
 		Keys: keys, Origin: h.foyer.URL, AbsoluteTimeout: h.absolute, Now: h.clock.Now, Metrics: p.metrics,
+		Store: h.store,
 	})
 	if err != nil {
 		h.t.Fatal(err)

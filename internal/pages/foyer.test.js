@@ -89,6 +89,36 @@ test('logout is resent after a stale-proof refusal too', async () => {
   ]);
 });
 
+// krm-foyer answers 202 when it could not reach its record of who is signed in. This browser is
+// signed out all the same, and the default page says what is not certain. A page of the
+// application's own gets its address unchanged, and the answer to act on.
+test('logout says whether it is confirmed everywhere', async () => {
+  for (const [code, next, want, confirmed] of [
+    [204, undefined, '/auth/logged-out', true],
+    [202, undefined, '/auth/logged-out?confirmed=false', false],
+    [204, '/bye?from=app', '/bye?from=app', true],
+    [202, '/bye?from=app', '/bye?from=app', false],
+  ]) {
+    foyer(() => (code === 202 ? json(202, { confirmed: false }) : new Response(null, { status: 204 })));
+    const went = [];
+    globalThis.location.assign = (to) => went.push(to);
+    const { logout } = await helper();
+    assert.deepEqual(await logout(next), { confirmed });
+    assert.deepEqual(went, [want]);
+  }
+});
+
+test('a logout that failed is an error, and the page stays', async () => {
+  for (const code of [200, 403, 500, 503]) {
+    foyer(() => json(code, status(code, 'Refused')));
+    let left = false;
+    globalThis.location.assign = () => { left = true; };
+    const { logout } = await helper();
+    await assert.rejects(logout(), new RegExp(`answered ${code}`));
+    assert.equal(left, false);
+  }
+});
+
 // From the attacker's side: an upstream answers however it likes, but cannot set the
 // header. Whatever the status and body, the helper sends the change exactly once.
 test('an upstream answer is never resent, whatever it says', async () => {
