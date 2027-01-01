@@ -287,7 +287,7 @@ func TestLookupWithoutAValidCookie(t *testing.T) {
 		"header and nonce": {reencode(raw[:1+keyIDSize+12])},
 		"padded":           {presented(valid.Value + "=")},
 		"standard base64":  {presented(base64.RawStdEncoding.EncodeToString(raw))},
-		"other version":    {reencode(append([]byte{cookieVersion + 1}, raw[1:]...))},
+		"other version":    {reencode(append([]byte{sealVersion + 1}, raw[1:]...))},
 		"other key ID":     {reencode(append(append([]byte{raw[0]}, bytes.Repeat([]byte{0}, keyIDSize)...), raw[1+keyIDSize:]...))},
 		"other name":       {{Name: "krm-foyer-session", Value: valid.Value}}, //nolint:gosec // a request cookie has no attributes
 		"two cookies":      {valid, other},
@@ -341,14 +341,10 @@ func TestEveryBitIsAuthenticated(t *testing.T) {
 	}
 }
 
-// seal seals any plaintext as a cookie of this version with the active key, as
-// krm-foyer would: what a key holder could make, to check what unseal accepts.
-func seal(m *Manager, version byte, plain []byte) *http.Cookie {
-	k := m.keys.sealing()
-	header := append([]byte{version}, k.id[:]...)
-	nonce := make([]byte, k.aead.NonceSize())
-	_, _ = rand.Read(nonce)
-	return presented(base64.RawURLEncoding.EncodeToString(k.aead.Seal(append(header, nonce...), nonce, plain, additionalData(header))))
+// seal seals any plaintext as a session cookie with the active key, as krm-foyer would:
+// what a key holder could make, to check what unseal accepts.
+func seal(m *Manager, plain []byte) *http.Cookie {
+	return presented(base64.RawURLEncoding.EncodeToString(m.sealer.Seal(plain, CookieName)))
 }
 
 // Even sealed with the right key, a cookie must hold a whole session of this
@@ -367,7 +363,7 @@ func TestSealedPayloadIsValidated(t *testing.T) {
 		}
 		return b
 	}
-	if _, err := h.lookup(seal(h.m, cookieVersion, marshal(good))); err != nil {
+	if _, err := h.lookup(seal(h.m, marshal(good))); err != nil {
 		t.Fatalf("the payload as krm-foyer seals it: %v", err)
 	}
 	for name, plain := range map[string][]byte{
@@ -381,13 +377,10 @@ func TestSealedPayloadIsValidated(t *testing.T) {
 		"ends as it starts": marshal(with(good, func(p *payload) { p.Expires = p.Issued })),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := h.lookup(seal(h.m, cookieVersion, plain))
+			_, err := h.lookup(seal(h.m, plain))
 			assertNoSession(t, err)
 		})
 	}
-	// A good payload under another version's header is no session either.
-	_, err := h.lookup(seal(h.m, cookieVersion+1, marshal(good)))
-	assertNoSession(t, err)
 }
 
 func with(p payload, edit func(*payload)) payload {
@@ -404,11 +397,7 @@ func TestCookieIsBoundToItsName(t *testing.T) {
 		Version: cookieVersion, ID: s.ID, CSRFToken: s.CSRFToken, Issued: s.Issued.Unix(), Expires: s.Expires.Unix(),
 		IDToken: s.IDToken,
 	})
-	k := h.m.keys.sealing()
-	header := append([]byte{cookieVersion}, k.id[:]...)
-	nonce := make([]byte, k.aead.NonceSize())
-	other := append([]byte("krm-foyer session cookie\x00__Host-krm-foyer-login-x\x00"), header...)
-	value := base64.RawURLEncoding.EncodeToString(k.aead.Seal(append(header, nonce...), nonce, plain, other))
+	value := base64.RawURLEncoding.EncodeToString(h.m.sealer.Seal(plain, "__Host-krm-foyer-login-x"))
 	_, err := h.lookup(presented(value))
 	assertNoSession(t, err)
 }

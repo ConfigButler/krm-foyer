@@ -34,8 +34,8 @@ const CookieName = "__Host-krm-foyer-session"
 // cookies or kept on the server instead.
 const MaxCookieValue = 3800
 
-// cookieVersion is the format of the cookie's value. A cookie of another version is
-// no session.
+// cookieVersion is the format of the session in the cookie. A cookie with another
+// version is no session.
 const cookieVersion = 1
 
 // ErrNoSession means the request has no live session: no cookie, more than one, or
@@ -88,7 +88,7 @@ type Config struct {
 
 // Manager issues, opens and ends sessions.
 type Manager struct {
-	keys     *Keys
+	sealer   *Sealer
 	origin   string
 	absolute time.Duration
 	now      func() time.Time
@@ -97,7 +97,7 @@ type Manager struct {
 
 // New returns a Manager for cfg.
 func New(cfg Config) (*Manager, error) {
-	if cfg.Keys == nil || len(cfg.Keys.keys) == 0 {
+	if cfg.Keys == nil || len(cfg.Keys.sealers) == 0 {
 		return nil, errors.New("no session keys")
 	}
 	origin, err := serializeOrigin(cfg.Origin)
@@ -111,7 +111,7 @@ func New(cfg Config) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{keys: cfg.Keys, origin: origin, absolute: cfg.AbsoluteTimeout, now: now}, nil
+	return &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now}, nil
 }
 
 // serializeOrigin turns the configured public URL into the string a browser sends
@@ -228,9 +228,7 @@ type payload struct {
 	IDToken   string `json:"idt"`
 }
 
-// seal turns s into a cookie value: its version, the ID of the key that sealed it, a
-// random nonce, and the session, encrypted and authenticated together with the
-// version, the key's ID and the cookie's name.
+// seal turns s into a cookie value, sealed for the cookie's name.
 func (m *Manager) seal(s Session) (string, error) {
 	plain, err := json.Marshal(payload{
 		Version: cookieVersion, ID: s.ID, CSRFToken: s.CSRFToken,
@@ -240,12 +238,7 @@ func (m *Manager) seal(s Session) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	k := m.keys.sealing()
-	header := append([]byte{cookieVersion}, k.id[:]...)
-	nonce := make([]byte, k.aead.NonceSize())
-	_, _ = rand.Read(nonce)
-	sealed := k.aead.Seal(append(header, nonce...), nonce, plain, additionalData(header))
-	value := base64.RawURLEncoding.EncodeToString(sealed)
+	value := base64.RawURLEncoding.EncodeToString(m.sealer.Seal(plain, CookieName))
 	if len(value) > MaxCookieValue {
 		return "", fmt.Errorf("%w: %d bytes, at most %d", ErrTooLarge, len(value), MaxCookieValue)
 	}
@@ -259,16 +252,10 @@ func (m *Manager) unseal(value string) (Session, bool) {
 		return Session{}, false
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
-	if err != nil || len(raw) < 1+keyIDSize || raw[0] != cookieVersion {
+	if err != nil {
 		return Session{}, false
 	}
-	header := raw[:1+keyIDSize]
-	k, ok := m.keys.byID(header[1:])
-	if !ok || len(raw) < len(header)+k.aead.NonceSize() {
-		return Session{}, false
-	}
-	nonce := raw[len(header) : len(header)+k.aead.NonceSize()]
-	plain, err := k.aead.Open(nil, nonce, raw[len(header)+len(nonce):], additionalData(header))
+	plain, err := m.sealer.Open(raw, CookieName)
 	if err != nil {
 		return Session{}, false
 	}
@@ -288,12 +275,6 @@ func (m *Manager) unseal(value string) (Session, bool) {
 		s.Expires = end
 	}
 	return s, true
-}
-
-// additionalData binds a cookie's ciphertext to what it is: a krm-foyer session
-// cookie of this name, version and key.
-func additionalData(header []byte) []byte {
-	return append([]byte("krm-foyer session cookie\x00"+CookieName+"\x00"), header...)
 }
 
 func cookie(value string, maxAge int) *http.Cookie {
