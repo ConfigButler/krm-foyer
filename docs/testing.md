@@ -420,7 +420,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   own, and streams of shared notes, one watch for all of them. It fails unless one
   change reaches all of them, every stream is aborted within the session-check interval
   of its logout, and streams, watches at the API server and goroutines all return to
-  where they were; both runs also hold every stream past a recheck interval and
+  where they were. With a second pod, one goroutine for each logout waits 30 seconds to tell it
+  again, so those go last, and the other pod was told of every logout twice. Both runs also hold every stream past a recheck interval and
   count the access checks, and per-user streams cost none while opening. What it
   measured is in [bounds](bounds.md#measured-the-rehearsal). Dex has its 200 users from
   `start-cluster.sh`, which `task demo` uses too.
