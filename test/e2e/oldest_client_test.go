@@ -98,6 +98,8 @@ var _ = Describe("The oldest krm-stream library supported", Label("browser"), Or
 			chromedp.Navigate(page),
 			chromedp.WaitVisible(chromedp.ID("logout")),
 			chromedp.Click(chromedp.ID("logout")),
+			chromedp.WaitVisible(chromedp.ID("here")),
+			chromedp.Click(chromedp.ID("here")),
 		)
 		expectStatus(tab, "signed-out", "signed out")
 		expectLive(tab, "terminal")

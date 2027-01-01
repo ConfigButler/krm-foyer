@@ -322,6 +322,8 @@ var _ = Describe("The environments example", Label("browser"), Ordered, func() {
 				chromedp.Navigate(fx.foyerURL+"/environments/"),
 				chromedp.WaitVisible(chromedp.ID("logout")),
 				chromedp.Click(chromedp.ID("logout")),
+				chromedp.WaitVisible(chromedp.ID("sign-out-here")),
+				chromedp.Click(chromedp.ID("sign-out-here")),
 			)
 			expectStatus(tab, "signed-out", "signed out")
 		}

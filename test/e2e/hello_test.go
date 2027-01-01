@@ -233,7 +233,7 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	}, SpecTimeout(2*time.Minute))
 
 	// Signing in again starts a new session with a new CSRF token, and a page loaded before
-	// still holds the old one. Its changes and its logout must still work.
+	// still holds the old one. Its changes must still work, and its way out.
 	It("keeps saving and signs out after alice signs in again in another tab", func() {
 		other, closeOther := chromedp.NewContext(tab)
 		DeferCleanup(closeOther)
@@ -257,10 +257,10 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	})
 
 	It("signs alice out", func() {
-		run(tab, chromedp.Click(chromedp.ID("logout")))
-		Eventually(func() string {
-			return read(tab, chromedp.Location())
-		}).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + "/auth/logged-out"))
+		// To krm-foyer's own page, which asks where: see foyer_own_sessions_test.go.
+		run(tab, chromedp.Click(chromedp.ID("logout")), chromedp.WaitVisible(chromedp.ID("here")), chromedp.Click(chromedp.ID("here")),
+			chromedp.WaitVisible(chromedp.CSS(`a[href="/auth/login"]`)))
+		Expect(read(tab, chromedp.Text(chromedp.CSS("h1")))).To(Equal("You are signed out"))
 
 		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns), chromedp.WaitVisible(chromedp.ID("sign-in")))
 	})
@@ -292,6 +292,8 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 			chromedp.Navigate(fx.foyerURL+"/?namespace="+ns),
 			chromedp.WaitVisible(chromedp.ID("logout")),
 			chromedp.Click(chromedp.ID("logout")),
+			chromedp.WaitVisible(chromedp.ID("here")),
+			chromedp.Click(chromedp.ID("here")),
 		)
 		expectStatus(tab, "signed-out", "signed out")
 		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")))

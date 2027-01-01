@@ -49,8 +49,12 @@ var _ = Describe("Attack: another site", Label("browser", "foyer"), Ordered, fun
 		run(tab, chromedp.WaitVisible(chromedp.ID("signed-in")))
 	}, NodeTimeout(2*time.Minute))
 
-	for _, form := range []struct{ path, fields string }{
-		{"/auth/logout", ""},
+	for _, form := range []struct{ path, fields, says string }{
+		{"/auth/logout", "", "CrossOriginRequest"},
+		{"/auth/sessions", "end=here&csrf=x", "CrossOriginRequest"},
+		{"/auth/sessions", "end=everywhere&csrf=x", "CrossOriginRequest"},
+		// This one needs a session before anything else.
+		{"/auth/logout/everywhere", "", "Unauthorized"},
 	} {
 		It("signs nobody out with a form to "+form.path+" "+form.fields, func() {
 			at := func(page, referrer string) string {
@@ -69,7 +73,7 @@ var _ = Describe("Attack: another site", Label("browser", "foyer"), Ordered, fun
 				Eventually(func() string { return read(tab, chromedp.Location()) }).WithTimeout(10 * time.Second).
 					Should(Equal(fx.foyerURL + form.path))
 				Eventually(func() string { return read(tab, chromedp.Text(chromedp.CSS("body"))) }).WithTimeout(10 * time.Second).
-					Should(ContainSubstring("CrossOriginRequest"))
+					Should(ContainSubstring(form.says))
 				run(tab, chromedp.Navigate(fx.foyerURL+"/auth/session"))
 				Expect(read(tab, chromedp.Text(chromedp.CSS("body")))).To(ContainSubstring(`"authenticated":true`), "alice was signed out")
 			}
