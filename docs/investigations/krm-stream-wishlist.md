@@ -64,8 +64,10 @@ puts a target in a URL needs the same rule on both sides. We want `gateway.Valid
 
 ## 23: recognise a review that could not be evaluated
 
-The `Cause` of that `StreamError` is a plain formatted error. krm-foyer does not log what an
-authorizer wrote, so for a shared stream it can only say `cause=other`; for its own reviews it says
+When the API server cannot evaluate the access review for a shared stream, because a webhook
+authorizer timed out for example, krm-stream's `SubjectAccessReview` authorizers (`gateway/kube`)
+return a `StreamError` whose `Cause` is a plain formatted error. krm-foyer does not log what an
+authorizer wrote, so there it can only say `cause=other`; for its own reviews it says
 `not_evaluated`, which sends an operator straight to their webhook. We want an exported error in that
 cause, such as `kube.ErrNotEvaluated`, as `kube.ErrRedirectRefused` is for a refused redirect.
 
