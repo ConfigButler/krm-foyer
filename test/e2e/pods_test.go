@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -230,14 +232,19 @@ func (f *fixture) metricEach(release, series string) map[string]float64 {
 	return each
 }
 
+// metricsOn is everything the metrics of the pod named pod say. It asks the pod itself,
+// through the API server's pod proxy, as admin: a monitoring system scrapes each pod too.
+func (f *fixture) metricsOn(pod string) string {
+	GinkgoHelper()
+	return f.kubectl("get", "--raw", "/api/v1/namespaces/"+f.foyerNamespace+"/pods/http:"+pod+":9090/proxy/metrics")
+}
+
 // metricOn reads one sample from the metrics of the pod named pod: series is the name with
 // its labels as scraped, such as krm_foyer_interruptions_total{reason="BadRequest"}. A
-// series not yet recorded is 0. It asks the pod itself, through the API server's pod proxy,
-// as admin: a monitoring system scrapes each pod too.
+// series not yet recorded is 0.
 func (f *fixture) metricOn(pod, series string) float64 {
 	GinkgoHelper()
-	out := f.kubectl("get", "--raw", "/api/v1/namespaces/"+f.foyerNamespace+"/pods/http:"+pod+":9090/proxy/metrics")
-	scanner := bufio.NewScanner(strings.NewReader(out))
+	scanner := bufio.NewScanner(strings.NewReader(f.metricsOn(pod)))
 	for scanner.Scan() {
 		if value, ok := strings.CutPrefix(scanner.Text(), series+" "); ok {
 			v, err := strconv.ParseFloat(value, 64)
@@ -247,6 +254,28 @@ func (f *fixture) metricOn(pod, series string) float64 {
 	}
 	return 0
 }
+
+// probe runs command in a pod of its own, with labels, in ns, and returns what it printed,
+// and an error when it failed. The pod is never ready, so that no Service which selects
+// those labels sends it anything.
+func (f *fixture) probe(ctx context.Context, ns, labels string, command ...string) (string, error) {
+	GinkgoHelper()
+	pod := "probe-" + randomID()
+	args, err := json.Marshal(command)
+	Expect(err).NotTo(HaveOccurred())
+	overrides := `{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"` + pod + `","image":"` + busyboxImage +
+		`","args":` + string(args) + `,"readinessProbe":{"exec":{"command":["false"]}},` +
+		`"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", filepath.Join(f.dir, "kubeconfig"),
+		"-n", ns, "run", pod, "--rm", "-i", "--quiet", "--restart=Never",
+		"--image="+busyboxImage, "--labels="+labels, "--overrides="+overrides).CombinedOutput()
+	return string(out), err
+}
+
+// busyboxImage is start-cluster.sh's busybox.
+const busyboxImage = "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
 // logsOf is everything the pods of a deployment have logged, the pods that are gone left out.
 func (f *fixture) logsOf(namespace, deployment string, args ...string) string {

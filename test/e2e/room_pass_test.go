@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -238,7 +237,7 @@ var _ = Describe("Room Pass's Dex", Label("room-pass"), func() {
 		dex := "http://dex." + room.namespace + ".svc:5556/.well-known/openid-configuration"
 
 		By("from a pod labelled as Room Pass, in its namespace: the policy's one way in")
-		out, err := room.probe(ctx, room.namespace, "app=room-pass", dex)
+		out, err := fx.probe(ctx, room.namespace, "app=room-pass", "wget", "-q", "-T", "5", "-O", "-", dex)
 		Expect(err).NotTo(HaveOccurred(), "%s", out)
 		Expect(out).To(MatchRegexp(`"issuer":\s*"` + regexp.QuoteMeta(room.issuer) + `"`))
 
@@ -248,7 +247,7 @@ var _ = Describe("Room Pass's Dex", Label("room-pass"), func() {
 		for _, from := range []struct{ ns, labels string }{
 			{room.namespace, "app=not-room-pass"}, {"fixture", "app=room-pass"},
 		} {
-			out, err := room.probe(ctx, from.ns, from.labels, dex)
+			out, err := fx.probe(ctx, from.ns, from.labels, "wget", "-q", "-T", "5", "-O", "-", dex)
 			Expect(err).To(HaveOccurred(), "a pod in %s with %s reached Dex: %s", from.ns, from.labels, out)
 			Expect(out).To(ContainSubstring("can't connect to remote host"), "%s", out)
 		}
@@ -369,27 +368,6 @@ func (r roomFixture) sessionWith(cookie string) int {
 	_ = resp.Body.Close()
 	return resp.StatusCode
 }
-
-// probe fetches target from a short-lived pod in ns with labels, waiting at most five
-// seconds, and returns what it printed. The pod is never ready, so no Service selecting
-// its labels sends it traffic.
-func (r roomFixture) probe(ctx context.Context, ns, labels, target string) (string, error) {
-	GinkgoHelper()
-	pod := "probe-" + randomID()
-	overrides := `{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"` + pod + `","image":"` + busyboxImage +
-		`","args":["wget","-q","-T","5","-O","-",` + strconv.Quote(target) + `],` +
-		`"readinessProbe":{"exec":{"command":["false"]}},` +
-		`"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", filepath.Join(fx.dir, "kubeconfig"),
-		"-n", ns, "run", pod, "--rm", "-i", "--quiet", "--restart=Never",
-		"--image="+busyboxImage, "--labels="+labels, "--overrides="+overrides).CombinedOutput()
-	return string(out), err
-}
-
-// busyboxImage is start-cluster.sh's busybox.
-const busyboxImage = "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
 // follow opens page, then a link on it to target: a navigation that another site
 // started.
