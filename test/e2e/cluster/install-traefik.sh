@@ -9,9 +9,9 @@
 set -euo pipefail
 
 CHART="oci://ghcr.io/traefik/helm/traefik"
-# https://github.com/traefik/traefik-helm-chart/releases/tag/v43.3.1; pinned by digest too.
-CHART_VERSION="43.3.1"
-CHART_DIGEST="sha256:efd10ce6ddca62bc94c947769229f10b880071e0130592e75d5ce087b5b2c37e"
+# https://github.com/traefik/traefik-helm-chart/releases/tag/v43.4.0; pinned by digest too.
+CHART_VERSION="43.4.0"
+CHART_DIGEST="sha256:c3c9be48ef522fe06d82ae4c00556c8702be4a7149c6be2e0530f884358bbba0"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 E2E_DIR="${E2E_DIR:-$(cd "$here/../../.." && pwd)/.e2e}"

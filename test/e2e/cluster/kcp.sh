@@ -18,7 +18,7 @@ KCP_OPERATOR_CHART_SHA256="801bf463b502487d1f612b44b897e91fe84fe102da70cf47ece2b
 KCP_OPERATOR_TAG="v0.11.1@sha256:2b23c3e1bcb59d1adf22cb1d20d61e5f4c1cdf637826b9b5bd789b00b064da9b"
 KCP_REPOSITORY="ghcr.io/kcp-dev/kcp"
 KCP_TAG="v0.34.1@sha256:88541ff096e3252350ea1a663d092ae09460a4a6f47c0dd15d19345835e3d1fe"
-ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.6.17@sha256:f84fa13db51b1458a5a51d7eb3fa303c179dd28f5d337935418a5bae4a305e5f"
+ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.6.18@sha256:476376559da943bafe3b507f7066837a7d8e056bac011e81ccea36b1629055e3"
 
 KCP_HOST="frontproxy-front-proxy.kcp.svc.cluster.local"
 KCP_NODE_PORT=30450  # kcp/instance.yaml

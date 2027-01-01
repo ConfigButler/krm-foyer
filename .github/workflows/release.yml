@@ -160,7 +160,7 @@ jobs:
       - name: rename the provenance bundle to the suffix Scorecard recognises
         run: cp "${{ steps.attest-sbom-asset.outputs.bundle-path }}" sbom.spdx.json.intoto.jsonl
       - name: attach the SBOM and the release notes to the draft release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ env.TAG_NAME }}
           # Still a draft: an immutable release rejects assets once published, and
