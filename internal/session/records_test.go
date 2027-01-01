@@ -130,8 +130,10 @@ type way struct {
 	broken bool
 	// held is closed when answers may pass again. Nil passes them. Questions always pass:
 	// what is held has been answered by the store.
-	held  chan struct{}
-	conns map[net.Conn]struct{}
+	held chan struct{}
+	// holding is how many answers wait for that.
+	holding int
+	conns   map[net.Conn]struct{}
 }
 
 func newWay(t *testing.T, to string) *way {
@@ -185,11 +187,15 @@ func (w *way) answers(client, up net.Conn) {
 		}
 		w.mu.Lock()
 		held := w.held
-		w.mu.Unlock()
 		// The first is the greeting of a new connection, and not an answer.
 		if held != nil && !first {
+			w.holding++
+			w.mu.Unlock()
 			<-held
+			w.mu.Lock()
+			w.holding--
 		}
+		w.mu.Unlock()
 		if _, err := client.Write(buf[:n]); err != nil {
 			return
 		}
@@ -222,11 +228,22 @@ func (w *way) hold() {
 	w.held = make(chan struct{})
 }
 
-func (w *way) release() {
+func (w *way) release() { w.part()() }
+
+// part lets new answers pass, and returns what releases those that are held.
+func (w *way) part() (release func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	close(w.held)
+	held := w.held
 	w.held = nil
+	return func() { close(held) }
+}
+
+// holds is how many answers are held.
+func (w *way) holds() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.holding
 }
 
 // syncBuffer is a log several goroutines write to.
@@ -319,32 +336,47 @@ func TestALoginEndsTheSessionItReplaces(t *testing.T) {
 // Requests never share a question: one that begins after a logout is answered must not get
 // the answer to a question from before it. Here that answer is "open", and still under way.
 func TestARequestAsksItsOwnQuestion(t *testing.T) {
-	f := newRecorded(t)
-	one, two := f.pod(), f.pod()
-	cookie := one.start(t, one.user())
-	before := make(chan error, 1)
-	asked := f.asked("GET")
-	two.way.hold()
-	go func() { _, err := two.lookup(cookie); before <- err }()
-	eventually(t, "the first question has been answered", func() bool { return asked() == 1 })
-
-	if confirmed, _ := one.end(cookie); !confirmed {
-		t.Fatal("the logout is not confirmed")
+	for _, earlierFirst := range []bool{true, false} {
+		f := newRecorded(t)
+		one, two := f.pod(), f.pod()
+		cookie := one.start(t, one.user())
+		asked := f.asked("GET")
+		ask := func() (answer chan error, release func()) {
+			answer = make(chan error, 1)
+			two.way.hold()
+			n, h := asked(), two.way.holds()
+			go func() { _, err := two.lookup(cookie); answer <- err }()
+			eventually(t, "the request asked for itself, and its answer is held", func() bool {
+				return asked() == n+1 && two.way.holds() == h+1
+			})
+			return answer, two.way.part()
+		}
+		before, releaseBefore := ask()
+		if confirmed, _ := one.end(cookie); !confirmed {
+			t.Fatal("the logout is not confirmed")
+		}
+		after, releaseAfter := ask()
+		wantBefore := func() {
+			releaseBefore()
+			if err := <-before; err != nil && !errors.Is(err, ErrNoSession) {
+				t.Errorf("the request before the logout: %v", err)
+			}
+		}
+		if earlierFirst {
+			wantBefore()
+		}
+		releaseAfter()
+		if err := <-after; !errors.Is(err, ErrNoSession) {
+			t.Errorf("the request after the logout: %v, want ErrNoSession", err)
+		}
+		if !earlierFirst {
+			wantBefore()
+		}
+		// The earlier answer is no news, in whatever order the two came in. So the session does
+		// not go on here when the store goes down.
+		two.way.breakIt()
+		wantSession(t, "once the store is down", two, cookie, ErrUnavailable)
 	}
-	after := make(chan error, 1)
-	go func() { _, err := two.lookup(cookie); after <- err }()
-	eventually(t, "the second request asked for itself", func() bool { return asked() == 2 })
-	two.way.release()
-	if err := <-after; !errors.Is(err, ErrNoSession) {
-		t.Errorf("the request after the logout: %v, want ErrNoSession", err)
-	}
-	if err := <-before; err != nil && !errors.Is(err, ErrNoSession) {
-		t.Errorf("the request before the logout: %v", err)
-	}
-	// The earlier answer is no news, in whatever order the two came in. So the session does
-	// not go on here when the store goes down.
-	two.way.breakIt()
-	wantSession(t, "once the store is down", two, cookie, ErrUnavailable)
 }
 
 // asked counts a command the store has run, from now on.
