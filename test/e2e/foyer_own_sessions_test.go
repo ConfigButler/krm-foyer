@@ -389,7 +389,8 @@ var _ = Describe("The page of people's own sessions", Label("browser", "foyer", 
 		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns), chromedp.WaitVisible(chromedp.ID("signed-in")))
 		expectLive(tab, "live")
 	}
-	signInHere := func() {
+	// signInAt waits for the page the login ends at: to go elsewhere before that aborts one of the two.
+	signInAt := func(tab context.Context) {
 		GinkgoHelper()
 		run(tab, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to=%2F"))
 		signInAtDex(tab, alice)
@@ -413,15 +414,14 @@ var _ = Describe("The page of people's own sessions", Label("browser", "foyer", 
 
 	It("lists alice's browsers, and signs out the one she is at; a live view in another tab stops, and her phone goes on", func(ctx SpecContext) {
 		phone := signInAs(ctx, fx.browser(), alice, iphoneAgent)
-		signInHere()
+		signInAt(tab)
 		openNotes(other)
 		run(tab, chromedp.Click(chromedp.ID("logout")), chromedp.WaitVisible(chromedp.ID("everywhere")))
 		Expect(read(tab, chromedp.Location())).To(Equal(fx.foyerURL + "/auth/sessions"))
 		Expect(text()).To(MatchRegexp(`(?s)Chrome on Linux\s+This browser.*UTC.*Safari on iPhone`))
 
 		By("with a page from before she signed in again, which does nothing and says so")
-		run(other, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to=%2F"))
-		signInAtDex(other, alice)
+		signInAt(other)
 		openNotes(other)
 		run(tab, chromedp.Click(chromedp.ID("here")), chromedp.WaitVisible(chromedp.CSS(`[role="alert"]`)))
 		Expect(text()).To(ContainSubstring("Nothing was ended"))
@@ -435,7 +435,7 @@ var _ = Describe("The page of people's own sessions", Label("browser", "foyer", 
 
 	It("signs alice out everywhere, her phone too", func(ctx SpecContext) {
 		phone := signInAs(ctx, fx.browser(), alice, iphoneAgent)
-		signInHere()
+		signInAt(tab)
 		openNotes(other)
 		run(tab, chromedp.Navigate(fx.foyerURL+"/auth/sessions"), chromedp.Click(chromedp.ID("everywhere")), chromedp.WaitVisible(chromedp.CSS(`a[href="/auth/login"]`)))
 		Expect(text()).To(HavePrefix("You are signed out everywhere\n"))
@@ -445,7 +445,7 @@ var _ = Describe("The page of people's own sessions", Label("browser", "foyer", 
 
 	It("has an application's own counterpart: the environments example asks, and signs alice out everywhere", func(ctx SpecContext) {
 		phone := signInAs(ctx, fx.browser(), alice, iphoneAgent)
-		signInHere()
+		signInAt(tab)
 		run(tab, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("logout")), chromedp.Click(chromedp.ID("logout")), chromedp.WaitVisible(chromedp.ID("sign-out-everywhere")))
 		Expect(read(tab, chromedp.Text(chromedp.ID("elsewhere")))).To(Equal("You are signed in 2 times."))
 		run(tab, chromedp.Click(chromedp.ID("sign-out-everywhere")))
