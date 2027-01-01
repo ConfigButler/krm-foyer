@@ -89,6 +89,8 @@ type fixture struct {
 	// (foyer-clusters-values.yaml), and clustersNginxTransport the same one through
 	// docs/auth-check.md's nginx recipe for several clusters.
 	clustersTransport, clustersNginxTransport http.RoundTripper
+	// transportTo makes a way to krm-foyer's name at another address, such as one pod's (doorTo).
+	transportTo func(foyerAddr string) *http.Transport
 	// rehearsalUsers is how many rehearsal users Dex has: rehearsal-001@example.com
 	// and on, with alice's password (start-cluster.sh).
 	rehearsalUsers int
@@ -259,6 +261,7 @@ func loadFixture() *fixture {
 		pathTransport:          transportTo(env["FOYER_PATH_ADDR"]),
 		clustersTransport:      transportTo(env["FOYER_CLUSTERS_ADDR"]),
 		clustersNginxTransport: transportTo(env["FOYER_CLUSTERS_NGINX_ADDR"]),
+		transportTo:            transportTo,
 		rehearsalUsers:         rehearsalUsers,
 		client: &http.Client{
 			Transport: transport,
@@ -523,27 +526,12 @@ func (c *cluster) grantGroup(ns, group, resource string, verbs ...string) {
 	c.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--group="+group)
 }
 
-// replaceFoyer replaces the main krm-foyer's pod by running kubectl with args in its
-// namespace (a rollout restart, or a forced delete), and returns once the new pod is
-// the only one and answers. Sessions are in their cookies, so they survive this.
-func (f *fixture) replaceFoyer(ctx context.Context, args ...string) {
+// replaceFoyer replaces the main krm-foyer's pods by running kubectl with args in its
+// namespace (a rollout restart, or a forced delete), and returns the new ones once they are
+// the only ones and answer. Sessions are in their cookies, so they survive this.
+func (f *fixture) replaceFoyer(ctx context.Context, args ...string) []foyerPod {
 	GinkgoHelper()
-	pods := func() string {
-		return f.kubectl("-n", f.foyerNamespace, "get", "pods", "-l", "app.kubernetes.io/instance=krm-foyer",
-			"-o", `jsonpath={range .items[*]}{.metadata.name}={.status.phase}{" "}{end}`)
-	}
-	old := pods()
-	f.kubectl(append([]string{"-n", f.foyerNamespace}, args...)...)
-	f.kubectl("-n", f.foyerNamespace, "rollout", "status", "deployment/krm-foyer", "--timeout=120s")
-	// The old pod stops listening as soon as it is told to stop, and may still be
-	// routed to for a moment: wait until it is gone, and the new one answers.
-	eventually(ctx, func() error {
-		now := strings.Fields(pods())
-		if len(now) != 1 || !strings.HasSuffix(now[0], "=Running") || strings.Contains(old, now[0]) {
-			return fmt.Errorf("pods %q, before %q", now, old)
-		}
-		return nil
-	}).WithTimeout(2 * time.Minute).Should(Succeed())
+	pods := f.replacePods(ctx, "krm-foyer", args...)
 	eventually(ctx, func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.foyerURL+"/auth/session", nil)
 		if err != nil {
@@ -560,6 +548,7 @@ func (f *fixture) replaceFoyer(ctx context.Context, args ...string) {
 		return nil
 	}).Should(Succeed())
 	f.forgetGonePods()
+	return pods
 }
 
 // forgetGonePods removes the node's connection tracking for krm-foyer's NodePort that

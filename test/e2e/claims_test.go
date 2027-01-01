@@ -275,7 +275,7 @@ func (f *fixture) credentialLeaks() (leaks []string, responses int) {
 		releases = append(releases, "krm-foyer-kcp-site", "krm-foyer-kcp")
 	}
 	for _, release := range releases {
-		check(release+"'s log", fx.kubectl("-n", f.foyerNamespace, "logs", "deployment/"+release, "--tail=-1"))
+		check(release+"'s log", f.logsOf(f.foyerNamespace, release))
 	}
 	return leaks, len(seen)
 }

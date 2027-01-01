@@ -43,25 +43,31 @@ var _ = Describe("krm-foyer's shared watches", Label("foyer"), func() {
 		}
 		baseAPIWatches := fx.apiServerWatches("notes")
 
-		By("three streams each for alice and bob")
+		By("three streams each for alice and bob, at every pod")
+		doors := fx.doorsTo(ctx, "krm-foyer")
 		var streams []*stream
-		for _, u := range []user{alice, alice, alice, bob, bob, bob} {
-			s := u.open(ctx, noteStream(ns))
-			Expect(s.resp.StatusCode).To(Equal(http.StatusOK))
-			s.until("synced")
-			streams = append(streams, s)
+		for _, d := range doors {
+			for _, u := range []user{alice, alice, alice, bob, bob, bob} {
+				u.b = u.b.by(d.transport)
+				s := u.open(ctx, noteStream(ns))
+				Expect(s.resp.StatusCode).To(Equal(http.StatusOK))
+				s.until("synced")
+				streams = append(streams, s)
+			}
 		}
+		// Each pod has shared watches of its own, and remembers its own decisions.
+		pods := len(doors)
 
-		By("are one watch at the API server, and six subscriptions to it")
-		Expect(fx.metric(sharedWatches)).To(Equal(before[sharedWatches] + 1))
+		By("are one watch of each pod at the API server, and six subscriptions to it")
+		Expect(fx.metric(sharedWatches)).To(Equal(before[sharedWatches] + float64(pods)))
 		Expect(fx.metric(userWatches)).To(Equal(before[userWatches]))
-		Expect(fx.metric(sharedSubscriptions)).To(Equal(before[sharedSubscriptions] + 6))
-		Expect(fx.apiServerWatches("notes")).To(BeNumerically("<=", baseAPIWatches+1),
-			"the API server serves more than one new watch of notes for six streams of one scope")
+		Expect(fx.metric(sharedSubscriptions)).To(Equal(before[sharedSubscriptions] + float64(6*pods)))
+		Expect(fx.apiServerWatches("notes")).To(BeNumerically("<=", baseAPIWatches+float64(pods)),
+			"the API server serves more than one new watch of notes for the six streams of one scope at a pod")
 
-		By("each user found by the API server once a stream, and asked about about once, not once a stream")
-		Expect(fx.metric(subjectsResolved)).To(Equal(before[subjectsResolved] + 6))
-		Expect(fx.metric(checksReused) - before[checksReused]).To(BeNumerically(">=", 4))
+		By("each user found by the API server once a stream, and asked about about once a pod, not once a stream")
+		Expect(fx.metric(subjectsResolved)).To(Equal(before[subjectsResolved] + float64(6*pods)))
+		Expect(fx.metric(checksReused) - before[checksReused]).To(BeNumerically(">=", 4*pods))
 
 		By("one change reaching every stream")
 		fx.kubectl("-n", ns, "patch", "notes.hello.krm-foyer.example", "first", "--type=merge",
@@ -93,7 +99,7 @@ var _ = Describe("krm-foyer's shared watches", Label("foyer"), func() {
 				watches++
 			}
 		}
-		Expect(watches).To(Equal(1), "watches of notes in the namespace, for six streams")
+		Expect(watches).To(Equal(pods), "watches of notes in the namespace, for six streams at each pod")
 	})
 
 	It("refuses a user RBAC does not allow, with nothing from the shared watch the identity may read", func(ctx SpecContext) {
@@ -130,7 +136,9 @@ var _ = Describe("krm-foyer's shared watches", Label("foyer"), func() {
 		fx.grant(ns, aliceK8sName, "notes.hello.krm-foyer.example", "get", "list", "watch")
 		fx.grant(ns, bobK8sName, "notes.hello.krm-foyer.example", "get", "list", "watch")
 		createNotes(ns, "first")
-		alice, bob := signIn(ctx, alice), signIn(ctx, bob)
+		// At one pod: each has shared watches of its own.
+		one := fx.doorTo(ctx, fx.settled(ctx, "krm-foyer")[0].name)
+		alice, bob := signInWith(ctx, one.browser(), alice), signInWith(ctx, one.browser(), bob)
 		before := fx.metric(sharedWatches)
 		staying := alice.open(ctx, noteStream(ns))
 		staying.until("synced")

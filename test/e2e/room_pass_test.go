@@ -155,7 +155,7 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 	})
 
 	It("keeps the session when krm-foyer's pod is replaced", func(ctx SpecContext) {
-		room.replaceFoyer(ctx)
+		fx.replacePods(ctx, room.foyerRelease, "rollout", "restart", "deployment/"+room.foyerRelease)
 		Eventually(func() int {
 			return inPageStatus(tab, "/auth/whoami")
 		}).WithTimeout(time.Minute).WithPolling(time.Second).Should(Equal(http.StatusOK))
@@ -218,8 +218,7 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 			{fx.foyerNamespace, room.foyerRelease}, {room.namespace, "room-pass"}, {"fixture", "room-app"},
 			{"traefik-system", "traefik"},
 		} {
-			text := fx.kubectl("-n", logs.ns, "logs", "deployment/"+logs.deployment,
-				"--since-time="+started.UTC().Format(time.RFC3339), "--tail=-1")
+			text := fx.logsOf(logs.ns, logs.deployment, "--since-time="+started.UTC().Format(time.RFC3339))
 			Expect(text).NotTo(ContainSubstring("/join-room?code="), "the QR URL in the log of %s", logs.deployment)
 			Expect(text).NotTo(MatchRegexp(jwtShape), "the log of %s", logs.deployment)
 			Expect(text).NotTo(ContainSubstring(code), "the join code in the log of %s", logs.deployment)
@@ -336,26 +335,6 @@ func (r roomFixture) currentCode() string {
 		return a.IssuedAt.Compare(b.IssuedAt)
 	})
 	return newest.Code
-}
-
-// replaceFoyer restarts krm-foyer-room and returns once its new pod is the only one.
-func (r roomFixture) replaceFoyer(ctx context.Context) {
-	GinkgoHelper()
-	selector := "app.kubernetes.io/instance=" + r.foyerRelease
-	pods := func() string {
-		return fx.kubectl("-n", fx.foyerNamespace, "get", "pods", "-l", selector,
-			"-o", `jsonpath={range .items[*]}{.metadata.name}={.status.phase}{" "}{end}`)
-	}
-	old := pods()
-	fx.kubectl("-n", fx.foyerNamespace, "rollout", "restart", "deployment/"+r.foyerRelease)
-	fx.kubectl("-n", fx.foyerNamespace, "rollout", "status", "deployment/"+r.foyerRelease, "--timeout=120s")
-	eventually(ctx, func() error {
-		now := strings.Fields(pods())
-		if len(now) != 1 || !strings.HasSuffix(now[0], "=Running") || strings.Contains(old, now[0]) {
-			return fmt.Errorf("pods %q, before %q", now, old)
-		}
-		return nil
-	}).WithTimeout(2 * time.Minute).Should(Succeed())
 }
 
 // client reaches both of the Room's hosts through Traefik, as the browser does, and follows

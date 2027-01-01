@@ -23,14 +23,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// servedCertificate opens a new connection to the main krm-foyer and returns the certificate
-// it is given, verified against the fixture's CAs under krm-foyer's name.
-func (f *fixture) servedCertificate(ctx context.Context) (*x509.Certificate, error) {
+// servedCertificate opens a new connection to the krm-foyer at addr and returns the
+// certificate it is given, verified against the fixture's CAs under krm-foyer's name.
+func (f *fixture) servedCertificate(ctx context.Context, addr string) (*x509.Certificate, error) {
 	config := f.client.Transport.(*http.Transport).TLSClientConfig.Clone()
 	config.ServerName = "foyer.localhost"
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, err := (&tls.Dialer{Config: config}).DialContext(ctx, "tcp", f.foyerAddr)
+	conn, err := (&tls.Dialer{Config: config}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +61,8 @@ func (f *fixture) renewedCertificate(old *x509.Certificate, notAfter time.Time) 
 
 var _ = Describe("krm-foyer's certificate", Label("foyer"), func() {
 	const secret = "krm-foyer-tls"
-	pod := func() string {
-		return fx.kubectl("-n", fx.foyerNamespace, "get", "pods", "-l", "app.kubernetes.io/instance=krm-foyer", "-o",
-			`jsonpath={range .items[*]}{.metadata.name} {.metadata.uid} restarts={.status.containerStatuses[0].restartCount}{"\n"}{end}`)
-	}
-	// put replaces the Secret's pair, and waits until a new connection is given it.
-	put := func(ctx context.Context, certPEM, keyPEM []byte) *x509.Certificate {
+	// put replaces the Secret's pair, and waits until every pod gives it to a new connection.
+	put := func(ctx context.Context, doors []door, certPEM, keyPEM []byte) *x509.Certificate {
 		GinkgoHelper()
 		block, _ := pem.Decode(certPEM)
 		Expect(block).NotTo(BeNil())
@@ -81,19 +77,21 @@ var _ = Describe("krm-foyer's certificate", Label("foyer"), func() {
 		fx.kubectl("-n", fx.foyerNamespace, "annotate", "pods", "-l", "app.kubernetes.io/instance=krm-foyer",
 			"--overwrite", "krm-foyer.test/look-at-volumes="+randomID())
 		eventually(ctx, func() error {
-			got, err := fx.servedCertificate(ctx)
-			if err != nil {
-				return err
-			}
-			if !got.Equal(want) {
-				return fmt.Errorf("a new connection is given the certificate that ends %s, want %s", got.NotAfter, want.NotAfter)
+			for _, d := range doors {
+				got, err := fx.servedCertificate(ctx, d.addr)
+				if err != nil {
+					return fmt.Errorf("%s: %w", d.pod, err)
+				}
+				if !got.Equal(want) {
+					return fmt.Errorf("%s gives a new connection the certificate that ends %s, want %s", d.pod, got.NotAfter, want.NotAfter)
+				}
 			}
 			return nil
 		}).WithTimeout(3 * time.Minute).Should(Succeed())
 		return want
 	}
 
-	It("is renewed for new connections by the same pod, while a stream and a watch opened before it go on", func(ctx SpecContext) {
+	It("is renewed for new connections by the same pods, while a stream and a watch opened before it go on", func(ctx SpecContext) {
 		ns := fx.namespace()
 		fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
 		alice := signInWith(ctx, fx.browser(), alice)
@@ -101,22 +99,25 @@ var _ = Describe("krm-foyer's certificate", Label("foyer"), func() {
 		stream.until("synced")
 		// The namespace's own, which a watch starts with.
 		Expect(watch.event()).To(ContainSubstring("kube-root-ca.crt"))
-		before := pod()
+		// Made before the cleanup below, and so gone after it.
+		doors := fx.doorsTo(ctx, "krm-foyer")
+		_, before := fx.podsOf("krm-foyer")
 
 		By("replacing the Secret, and putting the fixture's own back afterwards")
-		old, err := fx.servedCertificate(ctx)
+		old, err := fx.servedCertificate(ctx, fx.foyerAddr)
 		Expect(err).NotTo(HaveOccurred())
 		originalCert, err := os.ReadFile(filepath.Join(fx.dir, "foyer", "tls.crt"))
 		Expect(err).NotTo(HaveOccurred())
 		originalKey, err := os.ReadFile(filepath.Join(fx.dir, "foyer", "tls.key"))
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func(ctx SpecContext) { put(ctx, originalCert, originalKey) }, NodeTimeout(4*time.Minute))
+		DeferCleanup(func(ctx SpecContext) { put(ctx, doors, originalCert, originalKey) }, NodeTimeout(4*time.Minute))
 		certPEM, keyPEM := fx.renewedCertificate(old, time.Now().Add(47*time.Hour))
-		renewed := put(ctx, certPEM, keyPEM)
+		renewed := put(ctx, doors, certPEM, keyPEM)
 
-		By("being the same process, which says when the new certificate ends")
-		Expect(pod()).To(Equal(before))
-		Expect(fx.metric("krm_foyer_tls_certificate_expiry_timestamp_seconds")).To(BeEquivalentTo(renewed.NotAfter.Unix()))
+		By("being the same processes, which say when the new certificate ends")
+		_, now := fx.podsOf("krm-foyer")
+		Expect(now).To(Equal(before))
+		Expect(fx.metricAlike("krm-foyer", "krm_foyer_tls_certificate_expiry_timestamp_seconds")).To(BeEquivalentTo(renewed.NotAfter.Unix()))
 
 		By("delivering a change on what was opened before")
 		createConfigMaps(ns, "after-the-renewal")

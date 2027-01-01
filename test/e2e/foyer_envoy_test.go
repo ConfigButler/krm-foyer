@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -304,10 +305,11 @@ var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), 
 		}
 
 		By("stopping krm-foyer, and asking from before it is gone until well after")
+		wanted, _ := fx.podsOf("krm-foyer")
 		back := false
 		start := func(ctx context.Context) {
 			if !back {
-				fx.replaceFoyer(ctx, "scale", "--replicas=1", "deployment/krm-foyer")
+				fx.replaceFoyer(ctx, "scale", "--replicas="+strconv.Itoa(wanted), "deployment/krm-foyer")
 				back = true
 			}
 		}

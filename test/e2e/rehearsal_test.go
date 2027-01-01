@@ -57,9 +57,9 @@ func quantile(ds []time.Duration, q float64) time.Duration {
 }
 
 // The rehearsal: as many signed-in identities as the fixture has rehearsal users (200),
-// each with streamsEach live streams, on one replica of krm-foyer: 1800 in all, near
-// the 2000 a replica allows by default, so the cost of a stream stands out of the noise
-// of the garbage collector. It measures what the per-replica bounds in docs/bounds.md
+// each with streamsEach live streams, on one pod of krm-foyer: 1800 in all, near
+// the 2000 a pod allows by default, so the cost of a stream stands out of the noise
+// of the garbage collector. It measures what the bounds of a pod in docs/bounds.md
 // otherwise only assume, and checks what must hold at that scale: one change reaching
 // every stream, and every stream ended, and its watch released, when its session ends.
 //
@@ -105,7 +105,7 @@ var rehearsals = map[string]rehearsal{
 
 var _ = Describe("The rehearsal", Label("foyer", "rehearsal"), func() {
 	for name, r := range rehearsals {
-		It("holds 9 live streams for each of 200 identities on one replica, and lets them all go, "+name, func(ctx SpecContext) {
+		It("holds 9 live streams for each of 200 identities on one pod, and lets them all go, "+name, func(ctx SpecContext) {
 			rehearse(ctx, r, name)
 		}, SpecTimeout(10*time.Minute))
 	}
@@ -129,22 +129,24 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	fx.kubectl(args...)
 
 	By("starting from a fresh krm-foyer, whose resident memory only grows while this runs")
-	fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")
-	idleResident := fx.metric("process_resident_memory_bytes")
-	baseStreams := fx.metric("krm_foyer_streams_open")
-	baseUser, baseShared := fx.metric(userWatches), fx.metric(sharedWatches)
+	// Everything goes to one pod, however many there are, and is read from that pod.
+	one := fx.doorTo(ctx, fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")[0].name)
+	metric := func(series string) float64 { return fx.metricOn(one.pod, series) }
+	idleResident := metric("process_resident_memory_bytes")
+	baseStreams := metric("krm_foyer_streams_open")
+	baseUser, baseShared := metric(userWatches), metric(sharedWatches)
 	baseAPIWatches := fx.apiServerWatches(r.resource)
 
 	By(fmt.Sprintf("signing in %d identities through Dex's login form, 20 at a time", n))
 	users := make([]user, n)
 	start := time.Now()
-	inParallel(n, 20, func(i int) { users[i] = signIn(ctx, fmt.Sprintf("rehearsal-%03d@example.com", i+1)) })
+	inParallel(n, 20, func(i int) { users[i] = signInWith(ctx, one.browser(), fmt.Sprintf("rehearsal-%03d@example.com", i+1)) })
 	signInAll := time.Since(start)
 
 	By(fmt.Sprintf("opening %d streams for each, all at once, until every snapshot is complete", streamsEach))
-	baseGoroutines := fx.metric("go_goroutines")
-	signedInResident := fx.metric("process_resident_memory_bytes")
-	baseAsked, baseReused, baseSubjects := fx.metric(asked), fx.metric(reused), fx.metric(subjectsResolved)
+	baseGoroutines := metric("go_goroutines")
+	signedInResident := metric("process_resident_memory_bytes")
+	baseAsked, baseReused, baseSubjects := metric(asked), metric(reused), metric(subjectsResolved)
 	streams := make([]*stream, total)
 	start = time.Now()
 	inParallel(total, total, func(i int) {
@@ -153,26 +155,26 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 		streams[i].until("synced")
 	})
 	openAll := time.Since(start)
-	askedOpening, reusedOpening := fx.metric(asked)-baseAsked, fx.metric(reused)-baseReused
+	askedOpening, reusedOpening := metric(asked)-baseAsked, metric(reused)-baseReused
 
 	// Past an interval, the first streams are rightly asked about again.
 	if !r.shared && openAll < recheckInterval {
 		Expect(askedOpening+reusedOpening).To(BeZero(), "krm-foyer asked about streams the API server had just allowed")
 	}
 
-	goroutines := fx.metric("go_goroutines")
-	resident := fx.metric("process_resident_memory_bytes")
-	Expect(fx.metric("krm_foyer_streams_open")).To(Equal(baseStreams + float64(total)))
+	goroutines := metric("go_goroutines")
+	resident := metric("process_resident_memory_bytes")
+	Expect(metric("krm_foyer_streams_open")).To(Equal(baseStreams + float64(total)))
 	apiWatches := fx.apiServerWatches(r.resource)
 	if r.shared {
-		Expect(fx.metric(sharedWatches)).To(Equal(baseShared+1), "one shared watch for every stream")
-		Expect(fx.metric(userWatches)).To(Equal(baseUser))
-		Expect(fx.metric(sharedSubscriptions)).To(Equal(float64(total)))
+		Expect(metric(sharedWatches)).To(Equal(baseShared+1), "one shared watch for every stream")
+		Expect(metric(userWatches)).To(Equal(baseUser))
+		Expect(metric(sharedSubscriptions)).To(Equal(float64(total)))
 		Expect(apiWatches-baseAPIWatches).To(BeNumerically("<=", 1),
 			"the API server serves more than one new watch of notes for streams of one scope")
-		Expect(fx.metric(subjectsResolved) - baseSubjects).To(Equal(float64(total)))
+		Expect(metric(subjectsResolved) - baseSubjects).To(Equal(float64(total)))
 	} else {
-		Expect(fx.metric(userWatches)).To(Equal(baseUser + float64(total)))
+		Expect(metric(userWatches)).To(Equal(baseUser + float64(total)))
 		Expect(apiWatches-baseAPIWatches).To(BeNumerically(">=", float64(total)),
 			"the API server serves fewer watches than there are streams")
 	}
@@ -209,22 +211,22 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 		reviews = 2
 	}
 	By("holding every stream open past a recheck interval, counting the API server's reviews")
-	askedBefore, reusedBefore := fx.metric(asked), fx.metric(reused)
-	busyBefore, tookBefore := fx.metric("process_cpu_seconds_total"), fx.metric(took)
+	askedBefore, reusedBefore := metric(asked), metric(reused)
+	busyBefore, tookBefore := metric("process_cpu_seconds_total"), metric(took)
 	hold := recheckInterval + time.Second
 	select {
 	case <-time.After(hold):
 	case <-ctx.Done():
 		Fail("interrupted")
 	}
-	askedHold, reusedHold := fx.metric(asked)-askedBefore, fx.metric(reused)-reusedBefore
+	askedHold, reusedHold := metric(asked)-askedBefore, metric(reused)-reusedBefore
 	Expect(askedHold).To(BeNumerically(">", 0), "no stream was authorized again in a recheck interval")
-	Expect(fx.metric("krm_foyer_streams_open")).To(Equal(baseStreams+float64(total)), "a stream ended while held")
+	Expect(metric("krm_foyer_streams_open")).To(Equal(baseStreams+float64(total)), "a stream ended while held")
 	steady := fmt.Sprintf(`
   access checks, opening:         %.0f asked the API server (%.0f reviews each), %.0f reused
   access checks, held %v:        %.0f asked (%.1f reviews a second, %.1f ms a check), %.0f reused; krm-foyer used %.2f CPU`,
 		askedOpening, reviews, reusedOpening, hold, askedHold, reviews*askedHold/hold.Seconds(),
-		1000*(fx.metric(took)-tookBefore)/askedHold, reusedHold, (fx.metric("process_cpu_seconds_total")-busyBefore)/hold.Seconds())
+		1000*(metric(took)-tookBefore)/askedHold, reusedHold, (metric("process_cpu_seconds_total")-busyBefore)/hold.Seconds())
 
 	By("measuring the session cookies: the user's token, sealed, is the whole session")
 	var cookieBytes []int
@@ -234,7 +236,10 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	slices.Sort(cookieBytes)
 
 	By("replacing krm-foyer with every stream open, and every identity reconnecting with the cookie it had")
-	fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")
+	one = fx.doorTo(ctx, fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")[0].name)
+	for i := range users {
+		users[i].b = users[i].b.by(one.transport)
+	}
 	replaced := time.Now()
 	// Each ended when its pod stopped, by now: end fails the spec if one is open.
 	inParallel(total, total, func(i int) { _, _ = streams[i].end(time.Minute) })
@@ -246,7 +251,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 		streams[i].until("synced")
 	})
 	reconnectAll := time.Since(replaced)
-	Expect(fx.metric("krm_foyer_streams_open")).To(Equal(float64(total)))
+	Expect(metric("krm_foyer_streams_open")).To(Equal(float64(total)))
 
 	By("every identity signing out: each stream ends within the session-check interval")
 	ended := make([]time.Duration, total)
@@ -264,13 +269,13 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	Expect(endSlowest).To(BeNumerically("<", 12*time.Second))
 
 	By("and nothing is left behind: streams, watches and goroutines back where they were")
-	eventually(ctx, func() float64 { return fx.metric("krm_foyer_streams_open") }).Should(Equal(baseStreams))
-	eventually(ctx, func() float64 { return fx.metric(userWatches) }).Should(Equal(baseUser))
-	eventually(ctx, func() float64 { return fx.metric(sharedWatches) }).Should(Equal(baseShared))
+	eventually(ctx, func() float64 { return metric("krm_foyer_streams_open") }).Should(Equal(baseStreams))
+	eventually(ctx, func() float64 { return metric(userWatches) }).Should(Equal(baseUser))
+	eventually(ctx, func() float64 { return metric(sharedWatches) }).Should(Equal(baseShared))
 	eventually(ctx, func() float64 { return fx.apiServerWatches(r.resource) }).Should(BeNumerically("<=", baseAPIWatches))
-	eventually(ctx, func() float64 { return fx.metric("go_goroutines") }).Should(BeNumerically("<", baseGoroutines+50))
+	eventually(ctx, func() float64 { return metric("go_goroutines") }).Should(BeNumerically("<", baseGoroutines+50))
 
-	report := fmt.Sprintf(`%s: %d identities, %d streams each, %d streams on one replica
+	report := fmt.Sprintf(`%s: %d identities, %d streams each, %d streams on one pod
   sign-in, 20 at a time:          %v
   opening every stream, at once:  %v until every snapshot was complete
   one change reaching all:        first %v, p50 %v, p99 %v, slowest %v (from kubectl's start)
