@@ -733,7 +733,7 @@ func run(cfg config, logger *slog.Logger) error {
 
 	if webhookSrv != nil {
 		go func() {
-			if err := webhookSrv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+			if err := listenAndServe(webhookSrv, true); !errors.Is(err, http.ErrServerClosed) {
 				errs <- fmt.Errorf("the token webhook: %w", err)
 			}
 		}()
@@ -741,7 +741,7 @@ func run(cfg config, logger *slog.Logger) error {
 
 	if callsSrv != nil {
 		go func() {
-			if err := callsSrv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+			if err := listenAndServe(callsSrv, true); !errors.Is(err, http.ErrServerClosed) {
 				errs <- fmt.Errorf("the calls to check now: %w", err)
 			}
 		}()
@@ -750,12 +750,7 @@ func run(cfg config, logger *slog.Logger) error {
 	go func() {
 		logger.Info("krm-foyer listening", "addr", cfg.listen, "version", version,
 			"tls", cfg.tlsCert != "", "login", cfg.login != nil, "token_webhook", cfg.webhook != nil, "recheck_calls", cfg.calls != nil)
-		if cfg.tlsCert != "" {
-			// No files: GetCertificate has them.
-			errs <- srv.ListenAndServeTLS("", "")
-		} else {
-			errs <- srv.ListenAndServe()
-		}
+		errs <- listenAndServe(srv, cfg.tlsCert != "")
 	}()
 
 	select {
@@ -814,6 +809,50 @@ func newServer(addr string, h http.Handler, logger *slog.Logger) (srv *http.Serv
 		BaseContext: func(net.Listener) context.Context { return requests },
 		ErrorLog:    slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}, endRequests
+}
+
+// listenAndServe is srv's own, or ListenAndServeTLS with the certificate that srv has, on connections
+// that end with a FIN.
+func listenAndServe(srv *http.Server, withTLS bool) error {
+	ln, err := listen(srv.Addr)
+	if err != nil {
+		return err
+	}
+	if withTLS {
+		return srv.ServeTLS(ln, "", "")
+	}
+	return srv.Serve(ln)
+}
+
+// listen listens on addr, for connections that end with a FIN.
+func listen(addr string) (net.Listener, error) {
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return finListener{ln}, nil
+}
+
+type finListener struct{ net.Listener }
+
+func (l finListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		return finConn{tcp}, err
+	}
+	return conn, err
+}
+
+// finConn sends a FIN before it closes. Closing alone sends a reset in its place when the
+// client has sent something that was not read yet, such as a request that arrives just as
+// its connection is closed. kube-proxy's NAT forgets a connection that had a FIN as soon as
+// the client uses its port again. One that had only a reset it remembers for 10 seconds, and
+// until then sends whatever comes from that port to this pod, also when the pod is gone.
+type finConn struct{ *net.TCPConn }
+
+func (c finConn) Close() error {
+	_ = c.CloseWrite()
+	return c.TCPConn.Close()
 }
 
 // shutdown stops srv: no new connections, drain for the requests in flight to

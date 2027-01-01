@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -752,7 +753,7 @@ func serveForShutdown(t *testing.T, h http.Handler) *shutdownFixture {
 	f := &shutdownFixture{}
 	f.logger = slog.New(slog.NewTextHandler(&f.logs, nil))
 	f.srv, f.endRequests = newServer("", h, f.logger)
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	ln, err := listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -854,5 +855,35 @@ func TestShutdownLetsRequestsInFlightFinish(t *testing.T) {
 	f.shutdown(2*time.Second, 5*time.Second)
 	if body := <-got; body != "done" {
 		t.Errorf("the request in flight got %q, want it to finish", body)
+	}
+}
+
+// A connection with bytes on it that krm-foyer never read still ends with a FIN. Linux tells
+// its client the difference: an end of file, or "connection reset by peer" if a reset was
+// the first thing to arrive.
+func TestShutdownEndsConnectionsWithAFIN(t *testing.T) {
+	f := serveForShutdown(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(f.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: foyer\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// More than the server reads ahead while it answers.
+	if _, err := conn.Write(bytes.Repeat([]byte("x"), 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	f.shutdown(100*time.Millisecond, 5*time.Second)
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Errorf("the connection ended with %v, want a FIN", err)
 	}
 }
