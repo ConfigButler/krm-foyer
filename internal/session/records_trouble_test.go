@@ -648,9 +648,16 @@ func TestAStoreThatStopsUnderACrowd(t *testing.T) {
 	for range 500 {
 		cookies = append(cookies, p.start(t, p.user()))
 	}
+	// Enough connections are open, so that what is held below is answers, and not greetings.
+	var wg sync.WaitGroup
+	f.slow(50 * time.Millisecond)
+	for i := range cap(p.m.records.asking) {
+		wg.Go(func() { wantSession(t, "before", p, cookies[i], nil) })
+	}
+	wg.Wait()
+	f.server.Server().SetPreHook(nil)
 	// Somebody new comes every 20 ms, whether the others have their answer or not.
 	ctx, leave := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
 	wg.Go(func() {
 		for next := 0; sleep(ctx, 20*time.Millisecond); next++ {
 			wg.Go(func() { _, _ = p.lookup(cookies[next%len(cookies)]) })
@@ -663,7 +670,8 @@ func TestAStoreThatStopsUnderACrowd(t *testing.T) {
 	p.way.hold()
 	eventually(t, "some answers are late", func() bool { return p.way.holds() >= 5 })
 	late := p.way.holdAnew()
-	stopped := time.Now()
+	const answers = `krm_foyer_session_store_questions_total{result="open"}`
+	stopped, before := time.Now(), p.value(t, answers)
 	defer p.way.release()
 	time.AfterFunc(8*askTimeout/10, late)
 	eventually(t, "the store is down", func() bool {
@@ -673,6 +681,9 @@ func TestAStoreThatStopsUnderACrowd(t *testing.T) {
 	})
 	if took := time.Since(stopped); took > askTimeout+300*time.Millisecond {
 		t.Errorf("that took %v", took)
+	}
+	if n := p.value(t, answers) - before; n < 5 {
+		t.Errorf("%v late answers came, so this does not show what they change", n)
 	}
 	if !p.metric(t, "krm_foyer_session_store_reachable 0") {
 		t.Error("the metric does not show it")

@@ -214,6 +214,11 @@ func (w *way) answers(client, up net.Conn) {
 		if held != nil && !first && string(buf[:n]) != "+OK\r\n" {
 			w.holding++
 			w.mu.Unlock()
+			// The rest of this answer with it: otherwise whoever holds the next ones has it.
+			_ = up.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+			more, _ := up.Read(buf[n:])
+			n += more
+			_ = up.SetReadDeadline(time.Time{})
 			<-held
 			w.mu.Lock()
 			w.holding--
