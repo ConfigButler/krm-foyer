@@ -511,12 +511,12 @@ func (c *cluster) createNamespace(ns string) {
 }
 
 // grant binds a Role allowing verbs on core resources in ns to a Kubernetes username.
-// The returned function removes the binding again.
+// The returned function removes the binding again, and may be called twice.
 func (c *cluster) grant(ns, username, resource string, verbs ...string) (revoke func()) {
 	name := "e2e-" + randomID()
 	c.kubectl("-n", ns, "create", "role", name, "--resource="+resource, "--verb="+strings.Join(verbs, ","))
 	c.kubectl("-n", ns, "create", "rolebinding", name, "--role="+name, "--user="+username)
-	return func() { c.kubectl("-n", ns, "delete", "rolebinding", name) }
+	return func() { c.kubectl("-n", ns, "delete", "rolebinding", name, "--ignore-not-found") }
 }
 
 // grantGroup is grant, to a Kubernetes group instead of a username.

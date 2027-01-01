@@ -38,6 +38,7 @@ var _ = Describe("krm-foyer's rechecks", Label("foyer"), func() {
 		createConfigMaps(ns, "first")
 		revoke := fx.grant(ns, bobK8sName, "configmaps", "get", "list", "watch")
 		revokeLog := fx.grant("fixture", bobK8sName, "pods/log", "get")
+		DeferCleanup(revokeLog) // That namespace stays, and so would a grant of a spec that failed.
 		pod := strings.TrimSpace(fx.kubectl("-n", "fixture", "get", "pods", "-l", "app=hello-web", "-o", "jsonpath={.items[0].metadata.name}"))
 		Expect(pod).NotTo(BeEmpty())
 
