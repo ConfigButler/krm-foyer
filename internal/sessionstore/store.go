@@ -1,0 +1,362 @@
+// Package sessionstore records open sessions in Valkey, so that every krm-foyer pod knows
+// which sessions are still there. A session without a record has ended. The session itself
+// stays sealed in the browser's cookie: nothing in the store signs anybody in, and a record
+// written by somebody without the session keys does not open.
+//
+// A person has one index, and one record for each open session:
+//
+//	<prefix>:{<person>}:sessions          the handles of the open sessions, by when they end
+//	<prefix>:{<person>}:session:<handle>  one Record, sealed for this name
+//
+// Both expire by themselves. The braces put the keys of one person in one slot of a
+// cluster, so that they can change in one step. docs/design.md, "Sessions in Valkey", is
+// the contract.
+package sessionstore
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
+	"github.com/redis/go-redis/v9/maintnotifications"
+)
+
+// ErrEnded means that the store answered, and the session is not open: it was ended, it
+// expired, it never had a record, or what stands under its name is not a record krm-foyer
+// wrote there. Any other error means that the store could not be asked.
+var ErrEnded = errors.New("the session has ended")
+
+// Person names whose session it is: a hash, so that the store holds no name. Somebody who
+// knows a person's issuer and subject can compute it, and find how many sessions they have.
+type Person string
+
+// PersonOf is the Person with this issuer and subject. It depends on those two alone, so
+// that anything that reads a verified token can find the person's sessions.
+func PersonOf(issuer, subject string) Person {
+	h := sha256.New()
+	h.Write([]byte("krm-foyer person\x00"))
+	// The length first, so that no other issuer and subject run together to the same text.
+	_ = binary.Write(h, binary.BigEndian, uint64(len(issuer))) // a hash never fails to write
+	h.Write([]byte(issuer))
+	h.Write([]byte(subject))
+	return Person(base64.RawURLEncoding.EncodeToString(h.Sum(nil)))
+}
+
+// ID names one session.
+type ID struct {
+	Person Person
+	// Handle is the session's own opaque name (session.Session.Handle), never its ID.
+	Handle string
+}
+
+// Record is what the store holds about an open session.
+type Record struct {
+	// Began and Ends are when the session began, and when it ends however busy it is.
+	Began, Ends time.Time
+	// Used is when a request last used the session, give or take a few minutes.
+	Used time.Time
+	// Device is the browser and the system, as DeviceOf names them.
+	Device string
+}
+
+// Open is an open session, as List returns it.
+type Open struct {
+	Handle string
+	Record
+}
+
+// Sealer seals and opens the records. session.Keys gives one.
+type Sealer interface {
+	Seal(plain []byte, context string) []byte
+	Open(sealed []byte, context string) ([]byte, error)
+}
+
+// Config is what a Store needs.
+type Config struct {
+	// Address is the host and port of Valkey.
+	Address string
+	// Username and Password are krm-foyer's own user there. An empty Username is the
+	// default user.
+	Username, Password string
+	// TLS is how the server is checked. Nil means a connection without TLS.
+	TLS *tls.Config
+	// KeyPrefix starts the name of every key.
+	KeyPrefix string
+	// Sealer seals the records.
+	Sealer Sealer
+	// Now is the clock. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Store is the sessions recorded in one Valkey. Its methods wait no longer than their
+// context does, and can be called at the same time.
+type Store struct {
+	client *redis.Client
+	prefix string
+	sealer Sealer
+	now    func() time.Time
+}
+
+// keyPrefix is what a key prefix may be. Braces would move the part of a name that
+// decides its slot.
+var keyPrefix = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+
+// idleConnections is how many connections stay open while nothing is asked.
+const idleConnections = 8
+
+// New returns the Store for cfg. It does not connect yet: Check does.
+func New(cfg Config) (*Store, error) {
+	if cfg.Address == "" {
+		return nil, errors.New("no address")
+	}
+	if !keyPrefix.MatchString(cfg.KeyPrefix) {
+		return nil, fmt.Errorf("the key prefix must be 1 to 64 letters, digits, or any of _ . : -, got %q", cfg.KeyPrefix)
+	}
+	if cfg.Sealer == nil {
+		return nil, errors.New("nothing to seal records with")
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	// The library writes its own lines to stderr. Whoever calls the Store reports its errors.
+	logging.Disable()
+	return &Store{
+		client: redis.NewClient(&redis.Options{
+			Addr: cfg.Address, Username: cfg.Username, Password: cfg.Password, TLSConfig: cfg.TLS,
+			// A context bounds every call, the wait for a connection included.
+			ContextTimeoutEnabled: true,
+			DialerRetries:         1,
+			// A restart of Valkey breaks every connection that was idle, and each is found
+			// out when it is used. So there are more attempts than idle connections.
+			PoolSize: 2 * idleConnections, MaxIdleConns: idleConnections, PipelinePoolSize: -1,
+			MaxRetries: idleConnections + 1, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: 50 * time.Millisecond,
+			ReadBufferSize: 4096, WriteBufferSize: 4096,
+			// Two things the library does on a new connection that krm-foyer has no use for,
+			// and that its user would need more commands for.
+			DisableIdentity:          true,
+			MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
+		}),
+		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
+	}, nil
+}
+
+// Close closes the connections.
+func (s *Store) Close() error { return s.client.Close() }
+
+// recordKey and indexKey are the only names krm-foyer uses. Another kind of record about a
+// person would stand beside them: <prefix>:{<person>}:<kind>.
+func (s *Store) recordKey(id ID) string {
+	return s.personKey(id.Person) + "session:" + id.Handle
+}
+
+func (s *Store) indexKey(p Person) string {
+	return s.personKey(p) + "sessions"
+}
+
+func (s *Store) personKey(p Person) string {
+	return s.prefix + ":{" + string(p) + "}:"
+}
+
+// Record adds an open session, or replaces its record. The record removes itself at
+// rec.Ends, and the index when the last session in it ends.
+func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
+	now := s.now()
+	left := rec.Ends.Sub(now)
+	if left <= 0 {
+		return errors.New("the session ends before it can be recorded")
+	}
+	// Whole seconds, rounded up: a record never goes before its session.
+	expire := (left + time.Second - 1).Truncate(time.Second)
+	index := s.indexKey(id.Person)
+	_, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		tx.Set(ctx, s.recordKey(id), s.seal(id, rec), expire)
+		tx.ZAdd(ctx, index, redis.Z{Score: float64(rec.Ends.Unix()), Member: id.Handle})
+		tx.ZRemRangeByScore(ctx, index, "-inf", "("+strconv.FormatInt(now.Unix(), 10))
+		// The first sets an expiry on an index without one, the second moves it only later.
+		tx.ExpireNX(ctx, index, expire)
+		tx.ExpireGT(ctx, index, expire)
+		return nil
+	})
+	return err
+}
+
+// Ask returns the record of a session that is open, and ErrEnded for one that is not. A
+// session is open only if both its record and its place in the index are there, so
+// whichever of them gets lost, the session ends.
+func (s *Store) Ask(ctx context.Context, id ID) (Record, error) {
+	pipe := s.client.Pipeline()
+	get := pipe.Get(ctx, s.recordKey(id))
+	place := pipe.ZScore(ctx, s.indexKey(id.Person), id.Handle)
+	_, _ = pipe.Exec(ctx) // each answer has its own error
+	sealed, err := get.Bytes()
+	if err := answer(err); err != nil {
+		return Record{}, err
+	}
+	if err := answer(place.Err()); err != nil {
+		return Record{}, err
+	}
+	return s.open(id, sealed)
+}
+
+// answer tells an answer that means "not there" from a question that failed. A value of
+// another type is not a record of ours, so it is not there either.
+func answer(err error) error {
+	if errors.Is(err, redis.Nil) || redis.HasErrorPrefix(err, "WRONGTYPE") {
+		return ErrEnded
+	}
+	return err
+}
+
+// Used replaces the record of a session that is still open, to say when it was last used.
+// It never brings one back that has ended, and never makes one last longer.
+func (s *Store) Used(ctx context.Context, id ID, rec Record) error {
+	err := s.client.SetArgs(ctx, s.recordKey(id), s.seal(id, rec), redis.SetArgs{Mode: "XX", KeepTTL: true}).Err()
+	return answer(err)
+}
+
+// End ends one session. Ending one that is not open is no error.
+func (s *Store) End(ctx context.Context, id ID) error {
+	_, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		tx.Del(ctx, s.recordKey(id))
+		tx.ZRem(ctx, s.indexKey(id.Person), id.Handle)
+		return nil
+	})
+	return err
+}
+
+// endAllTries is how often EndAll starts again because the person signed in meanwhile.
+const endAllTries = 10
+
+// EndAll ends every session of a person in one step, and returns their handles. A login
+// that is recorded after that step is a new session, and stays.
+func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
+	index := s.indexKey(p)
+	var handles []string
+	for range endAllTries {
+		err := s.client.Watch(ctx, func(tx *redis.Tx) error {
+			var err error
+			if handles, err = tx.ZRange(ctx, index, 0, -1).Result(); err != nil {
+				return err
+			}
+			keys := []string{index}
+			for _, h := range handles {
+				keys = append(keys, s.recordKey(ID{Person: p, Handle: h}))
+			}
+			// Fails if the index changed since Watch: a session would be missed.
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Del(ctx, keys...)
+				return nil
+			})
+			return err
+		}, index)
+		if !errors.Is(err, redis.TxFailedErr) {
+			return handles, err
+		}
+	}
+	return nil, errors.New("the person's sessions kept changing")
+}
+
+// List returns a person's open sessions, the one that ends first at the front.
+func (s *Store) List(ctx context.Context, p Person) ([]Open, error) {
+	handles, err := s.client.ZRange(ctx, s.indexKey(p), 0, -1).Result()
+	if err := answer(err); err != nil && !errors.Is(err, ErrEnded) {
+		return nil, err
+	}
+	if len(handles) == 0 {
+		return nil, nil
+	}
+	pipe := s.client.Pipeline()
+	gets := make([]*redis.StringCmd, len(handles))
+	for i, h := range handles {
+		gets[i] = pipe.Get(ctx, s.recordKey(ID{Person: p, Handle: h}))
+	}
+	_, _ = pipe.Exec(ctx) // each answer has its own error
+	var open []Open
+	now := s.now()
+	for i, h := range handles {
+		sealed, err := gets[i].Bytes()
+		err = answer(err)
+		var rec Record
+		if err == nil {
+			rec, err = s.open(ID{Person: p, Handle: h}, sealed)
+		}
+		switch {
+		case errors.Is(err, ErrEnded):
+		case err != nil:
+			return nil, err
+		case now.Before(rec.Ends):
+			open = append(open, Open{Handle: h, Record: rec})
+		}
+	}
+	return open, nil
+}
+
+// Check does everything a Store does, on a person who does not exist, and returns what
+// went wrong first. So a user who may not do one of them, a full server or a read-only
+// replica is found out before krm-foyer serves, and not at the first logout.
+func (s *Store) Check(ctx context.Context) error {
+	p := PersonOf("", rand.Text()) // an issuer is never empty
+	now := s.now()
+	rec := Record{Began: now, Ends: now.Add(time.Minute), Used: now}
+	one, other := ID{Person: p, Handle: "one"}, ID{Person: p, Handle: "other"}
+	for _, step := range []struct {
+		name string
+		do   func() error
+	}{
+		{"record a session", func() error { return errors.Join(s.Record(ctx, one, rec), s.Record(ctx, other, rec)) }},
+		{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
+		{"change it", func() error { return s.Used(ctx, one, rec) }},
+		{"remove it", func() error { return s.End(ctx, one) }},
+		{"list sessions", func() error { _, err := s.List(ctx, p); return err }},
+		{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }},
+	} {
+		if err := step.do(); err != nil {
+			return fmt.Errorf("could not %s: %w", step.name, err)
+		}
+	}
+	return nil
+}
+
+// content is a Record as it is sealed. Times are Unix seconds. A record of a newer
+// krm-foyer may hold more, and still opens: pods of two versions share the store while one
+// replaces the other.
+type content struct {
+	Began  int64  `json:"iat"`
+	Ends   int64  `json:"exp"`
+	Used   int64  `json:"used"`
+	Device string `json:"device,omitempty"`
+}
+
+// seal seals rec for the name it is stored under, so it opens under no other.
+func (s *Store) seal(id ID, rec Record) []byte {
+	plain, err := json.Marshal(content{Began: rec.Began.Unix(), Ends: rec.Ends.Unix(), Used: rec.Used.Unix(), Device: rec.Device})
+	if err != nil {
+		panic(err) // three numbers and a string always marshal
+	}
+	return s.sealer.Seal(plain, s.recordKey(id))
+}
+
+// open returns what seal sealed for the same name, or ErrEnded.
+func (s *Store) open(id ID, sealed []byte) (Record, error) {
+	plain, err := s.sealer.Open(sealed, s.recordKey(id))
+	if err != nil {
+		return Record{}, ErrEnded
+	}
+	var c content
+	if json.Unmarshal(plain, &c) != nil || c.Ends == 0 {
+		return Record{}, ErrEnded
+	}
+	return Record{Began: time.Unix(c.Began, 0), Ends: time.Unix(c.Ends, 0), Used: time.Unix(c.Used, 0), Device: c.Device}, nil
+}
