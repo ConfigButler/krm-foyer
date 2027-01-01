@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.6.0](https://github.com/ConfigButler/krm-foyer/compare/v0.5.0...v0.6.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* tell a cluster's 401 from a session that ended, and test the oldest krm-stream library ([#72](https://github.com/ConfigButler/krm-foyer/issues/72))
+* renew the certificate without a restart, and answer /auth/check behind Envoy ([#68](https://github.com/ConfigButler/krm-foyer/issues/68))
+* check every open answer again ([#56](https://github.com/ConfigButler/krm-foyer/issues/56))
+
+### Features
+
+* a page that says what you may do ([#59](https://github.com/ConfigButler/krm-foyer/issues/59)) ([1bea2b8](https://github.com/ConfigButler/krm-foyer/commit/1bea2b8df4e775559c1626b2cc5dffddf4699c6e))
+* a second example, answered by an operator, and an integration guide ([#61](https://github.com/ConfigButler/krm-foyer/issues/61)) ([b17e294](https://github.com/ConfigButler/krm-foyer/commit/b17e294dc7d02c8e144938cd6317a6ca484a212a))
+* check every open answer again ([#56](https://github.com/ConfigButler/krm-foyer/issues/56)) ([316a589](https://github.com/ConfigButler/krm-foyer/commit/316a58978ed86b896b1949567eeb26af3a96e8d5))
+* renew the certificate without a restart, and answer /auth/check behind Envoy ([#68](https://github.com/ConfigButler/krm-foyer/issues/68)) ([06c5841](https://github.com/ConfigButler/krm-foyer/commit/06c5841a0288e4467b137d2dcf514a28b6432c44))
+* several clusters and a configurable API path ([#57](https://github.com/ConfigButler/krm-foyer/issues/57)) ([7c620bd](https://github.com/ConfigButler/krm-foyer/commit/7c620bd4c7ff4f1f47aab0071e4d23827a219fab))
+* tell a cluster's 401 from a session that ended, and test the oldest krm-stream library ([#72](https://github.com/ConfigButler/krm-foyer/issues/72)) ([272801f](https://github.com/ConfigButler/krm-foyer/commit/272801f081b417d079f2e68e0cc3219a8be6abea))
+
+
+### Bug Fixes
+
+* build on krm-stream 0.12, and take a failed review for no answer ([#64](https://github.com/ConfigButler/krm-foyer/issues/64)) ([83c3028](https://github.com/ConfigButler/krm-foyer/commit/83c3028c4a28920fb5ea5138cb4c93d5f384b2f6))
+
+
+### Documentation
+
+* a guide to an existing Gateway, with every hop verified and tested ([#69](https://github.com/ConfigButler/krm-foyer/issues/69)) ([9e7bf9c](https://github.com/ConfigButler/krm-foyer/commit/9e7bf9c574238f81de257cdb6a7800a3cf1a6c06))
+* create the namespace in the gateway guide, and leave no bait in the demo ([#74](https://github.com/ConfigButler/krm-foyer/issues/74)) ([091e102](https://github.com/ConfigButler/krm-foyer/commit/091e1025b4792fe1bc655b2f5f89520f8e4830de))
+* design the next step: several clusters, and access checked while open ([#54](https://github.com/ConfigButler/krm-foyer/issues/54)) ([b5c1c97](https://github.com/ConfigButler/krm-foyer/commit/b5c1c975401258b14af9373289ad65368fd191ef))
+* say what to do with each ingress, and run what the documents say ([#67](https://github.com/ConfigButler/krm-foyer/issues/67)) ([f4b1451](https://github.com/ConfigButler/krm-foyer/commit/f4b1451a4be5c1f3619fc2743b5f817ee1cf4a7c))
+
 ## [0.5.0](https://github.com/ConfigButler/krm-foyer/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
