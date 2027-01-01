@@ -148,8 +148,13 @@ auth:
 `~krm-foyer:*` is `valkey.keyPrefix`. Two krm-foyers that share a Valkey each need a prefix and a user of
 their own.
 
+- **Valkey must write to disk at once, and never make room by removing keys:** `appendonly yes`,
+  `appendfsync always` and `maxmemory-policy noeviction`. Otherwise a crash can bring back a session that
+  has ended, or people are signed out. krm-foyer may not read Valkey's configuration, so it cannot warn you
+  ([why each](../../docs/session-store.md#what-krm-foyer-needs-of-valkey)).
 - **Pods are not ready until they have reached Valkey once** and done there all they will have to do. A
-  wrong password, certificate or permission shows in the log, and a rollout waits: the old pods go on.
+  wrong password, certificate or permission shows in the log. With several replicas a rollout then waits,
+  and the old pods go on.
 - **TLS is on, and the certificate and its name are checked.** `tls.enabled: false` sends the password in
   the clear, and whoever is between the two can undo a logout.
 - **This chart's NetworkPolicy does not limit what krm-foyer connects to.** If one of your own does, admit

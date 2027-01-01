@@ -77,8 +77,8 @@ Secret, restart krm-foyer, and then remove the first.
 
 - **Do not replace krm-foyer's pods while Valkey is down.** New ones do not become ready, and a pod that
   stops loses what it still had to write: with `krm_foyer_logouts_waiting` above 0, those are logouts, and a
-  copy of those cookies works again until its session ends. A rollout waits by itself, as a new pod has to be
-  ready first.
+  copy of those cookies works again until its session ends. With several replicas a rollout waits by itself,
+  as a new pod has to be ready first.
 - **Nothing has to be done afterwards.** krm-foyer finds out within about a second, and writes what waited.
 - **If the data is lost,** everyone signs in again. A backup that is older than a logout brings that session
   back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
