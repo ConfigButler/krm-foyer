@@ -263,6 +263,16 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 			t.Fatalf("login %+v", l.Login)
 		}
 	})
+	t.Run("several replicas", func(t *testing.T) {
+		for _, set := range [][]string{
+			{"replicaCount=2"},
+			{"replicaCount=3", "metrics.enabled=false", "tls.secretName=tls", "fullnameOverride=edge"},
+		} {
+			if cfg := parseRendered(t, render(t, nil, set...)); cfg.login == nil {
+				t.Fatalf("%q: no login", set)
+			}
+		}
+	})
 	t.Run("every value set", func(t *testing.T) {
 		values := filepath.Join(t.TempDir(), "values.yaml")
 		// Large numbers, which Helm reads from a file as floats, and a fraction.
