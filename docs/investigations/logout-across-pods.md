@@ -7,6 +7,7 @@ can see where they are signed in, and choose between signing out here and signin
 Before this, signing out at one pod did nothing at the others, and a copied cookie went on working. The
 notices between pods from [#85](https://github.com/ConfigButler/krm-foyer/pull/85) solved only the first
 of those, and go away again. The rest of this page is the design, and then the options it was chosen from.
+What it has to do, and why no existing project does it for us, is in [the requirements](session-requirements.md).
 
 ## A list of open sessions, not of ended ones
 
@@ -29,13 +30,15 @@ One record per session, which removes itself when the session ends:
 - **Never in it:** a token, a cookie, a session ID, a CSRF token, a name or an email address.
 
 The cookie still holds the session itself. So whoever can read the store cannot sign in with what is
-there, and whoever can write to it cannot make a session: that takes the session keys.
+there, and whoever can write to it cannot make a session: that takes the session keys. What a reader can
+see is how many sessions a person has, if they already know that person's issuer and subject.
 
 ## The rules
 
 1. **Signing in** writes the record before the cookie is set. If that fails, the login fails.
 2. **Every request** asks Valkey whether its session is still there. So once a logout is answered, no pod
-   accepts a new request with that cookie, or with a copy of it.
+   accepts a new request with that cookie, or with a copy of it. Requests never share one question, since
+   the answer could then be from before the logout. Only the checks of open streams may.
 3. **Open streams** ask again at each session check, and end within 5 seconds, 10 at worst.
 4. **Signing out here** removes one record. **Signing out everywhere** removes all records of that person
    in one step. A login that comes after it is a new session, and stays.
@@ -49,8 +52,12 @@ there, and whoever can write to it cannot make a session: that takes the session
 | Any other session | 503, "try again later". The cookie stays, so it works again once Valkey is back |
 | Signing in | Refused, with a page that says why |
 | Signing out here | The browser's cookie is cleared, this pod refuses the session at once, and keeps trying to remove the record |
-| Signing out everywhere | Refused with a message, and nothing changes. It never says "done" when it is not |
+| Signing out everywhere | Answered with "not confirmed, try again". It never says "done" when it is not |
 | A pod that starts | Is not ready until it has reached Valkey once, so a rollout waits and the old pods go on serving |
+
+**One case stays open:** Valkey is down when someone signs out, and that pod stops before Valkey is back.
+Then the record stays, and a copy of the cookie works again until the session ends. So while Valkey is
+down, the answer to a sign-out says that it holds in this browser, and is not yet confirmed everywhere.
 
 The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer leaves a
 session usable for longer, if it was ended on another pod just before Valkey went down.
@@ -61,6 +68,8 @@ session usable for longer, if it was ended on another pod just before Valkey wen
   that exists already. krm-foyer's chart takes an address and that Secret; it does not install Valkey.
 - **Stricter in three ways,** because sign-outs depend on it: TLS unless it is turned off by name, a Valkey
   user that can reach only krm-foyer's own keys and only the commands it needs, and data on disk.
+- **Full memory must be an error** (`maxmemory-policy noeviction`, Valkey's default). A Valkey that throws out
+  keys to make room would sign people out at random.
 - **For production,** the same chart runs a primary with replicas, Sentinel and a proxy in front, still
   behind one address. A failover can lose the last moment of writes, and a logout may be one of them.
 
@@ -74,7 +83,10 @@ of sessions. **More than one replica needs Valkey**: the chart refuses to instal
 
 - One short question to Valkey for each request.
 - Valkey is one more thing to run, secure and update.
-- The first rollout that turns it on signs everyone out once, since their sessions have no record.
+- The first rollout that turns it on signs everyone out once, since their sessions have no record. Until
+  the last old pod is gone, someone who signs in at an old pod may have to do it again.
+- The ID token itself is not taken back. If it leaks, the API server accepts it until it runs out, which
+  only [short tokens](session-requirements.md#what-the-kubernetes-api-server-can-do) limit.
 
 ## How it was chosen
 
