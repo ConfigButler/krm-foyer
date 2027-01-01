@@ -306,7 +306,7 @@ func TestForgedLoginOnAnotherPod(t *testing.T) {
 		"a session cookie's value":                  signedIn.cookie(session.CookieName),
 		"this login, sealed as a session":           encode(keys.For(session.SessionCookie).Seal(plain, name)),
 		"this login, sealed as a session cookie is": encode(keys.For(session.SessionCookie).Seal(plain, session.CookieName)),
-		"this login, sealed as a notice":            encode(keys.For(session.PodNotice).Seal(plain, name)),
+		"this login, sealed as a session's record":  encode(keys.For(session.SessionRecord).Seal(plain, name)),
 		"this login, sealed for another name":       encode(keys.For(session.LoginCookie).Seal(plain, name+"x")),
 		"this login, with another deployment's key": encode(testKeys(t, strangerKey).For(session.LoginCookie).Seal(plain, name)),
 		"this login, once it has expired":           encode(keys.For(session.LoginCookie).Seal(expiredPlain, name)),

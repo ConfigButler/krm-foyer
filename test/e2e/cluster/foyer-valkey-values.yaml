@@ -1,5 +1,9 @@
 # On top of foyer-values.yaml, for the e2e fixture's main krm-foyer: its sessions are
-# recorded in the Valkey of install-valkey.sh. The other releases, and the demo's, have none.
+# recorded in the Valkey of install-valkey.sh. The other releases, and the demo's, have none,
+# and run one pod each.
+# Two pods, and nothing that keeps a browser at one of them: what the suite claims has to
+# hold wherever a request lands.
+replicaCount: 2
 valkey:
   address: valkey.valkey.svc:6379
   auth:

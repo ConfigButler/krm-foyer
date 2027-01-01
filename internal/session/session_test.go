@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -635,114 +634,16 @@ func TestWatch(t *testing.T) {
 	}
 }
 
-// telling is h's process with an Ended that records the handles it hears.
-func (h harness) telling(t *testing.T) (harness, *[]string) {
-	t.Helper()
-	heard := &[]string{}
-	m, err := New(Config{Keys: testKeys(), Origin: origin, AbsoluteTimeout: maxAge, Now: h.clock.Now,
-		Ended: func(handle string) { *heard = append(*heard, handle) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return harness{m: m, clock: h.clock}, heard
-}
-
-// A logout, and a login in the same browser, say whose responses ended, so that other
-// processes can be told. A cookie that is no live session has nothing open anywhere, and
-// says nothing: whoever keeps an old one cannot make krm-foyer send a thing.
-func TestEndSaysWhoseResponsesEnded(t *testing.T) {
-	h, heard := newHarness(t).telling(t)
-	c, other := h.start(t, h.user()), h.start(t, h.user())
-	handle, otherHandle := h.mustLookup(t, c).Handle(), h.mustLookup(t, other).Handle()
-	if len(*heard) != 0 {
-		t.Fatalf("a login in a browser without a session told of %d", len(*heard))
-	}
-	expect := func(what string, want ...string) {
-		t.Helper()
-		if !slices.Equal(*heard, want) {
-			t.Errorf("%s told of %q, want %q", what, *heard, want)
-		}
-		*heard = nil
-	}
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c))
-	expect("a logout", handle)
-	h.start(t, h.user(), other)
-	expect("a login in the same browser", otherHandle)
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c, other))
-	expect("a logout with two sessions' cookies", handle, otherHandle)
-
-	// A browser holds one. A request made by hand does not become a notice for each.
-	var many []*http.Cookie
-	var open []func(context.Context) error
-	for range 50 {
-		many = append(many, h.start(t, h.user()))
-		open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, many[len(many)-1])))
-	}
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, many...))
-	if n := len(*heard); n != 4 {
-		t.Errorf("a logout with 50 sessions' cookies told of %d, want 4", n)
-	}
-	for i, live := range open {
-		if live(t.Context()) == nil {
-			t.Errorf("session %d of the 50 has a response open here", i)
-		}
-	}
-	*heard = nil
-
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost))
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, presented("garbage")))
-	expect("a logout without a session")
-	h.clock.Advance(maxAge)
-	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c))
-	h.start(t, h.user(), c)
-	expect("an expired session's cookie")
-}
-
-// EndResponses does here what End did in another process: that session's responses end,
-// another's go on, and the cookie stays a session. It is not passed on: that would be a loop.
-func TestEndResponses(t *testing.T) {
-	h, heard := newHarness(t).telling(t)
-	c, other := h.start(t, h.user()), h.start(t, h.user())
-	s := h.mustLookup(t, c)
-	open, openOther := h.m.Watch(t.Context(), s), h.m.Watch(t.Context(), h.mustLookup(t, other))
-
-	h.m.EndResponses(s.Handle())
-	if open(t.Context()) == nil {
-		t.Error("the session's response stayed live")
-	}
-	if openOther(t.Context()) != nil {
-		t.Error("another session's response ended with it")
-	}
-	if len(*heard) != 0 {
-		t.Errorf("it was passed on: Ended heard of %d sessions", len(*heard))
-	}
-	if _, err := h.lookup(c); err != nil {
-		t.Errorf("the cookie stopped being a session (%v): this test records that it does not", err)
-	}
-	if h.m.Watch(t.Context(), s)(t.Context()) != nil {
-		t.Error("a response opened afterwards, by a copy of the cookie, is not live: this test records that it is")
-	}
-	h.m.EndResponses("nobody's") // ends nothing, and does not panic
-	if openOther(t.Context()) != nil {
-		t.Error("an unknown handle ended a response")
-	}
-}
-
-// IsHandle accepts what Handle returns, and nothing of another shape.
-func TestIsHandle(t *testing.T) {
+// Without a store, a logout in another process does not reach this one: there is nothing
+// shared to carry it. This test records that limit.
+func TestEndIsLocalToTheProcess(t *testing.T) {
 	h := newHarness(t)
-	s := h.mustLookup(t, h.start(t, h.user()))
-	handle := s.Handle()
-	if !IsHandle(handle) {
-		t.Errorf("a session's own handle %q is refused", handle)
-	}
-	for _, bad := range []string{
-		"", "short", handle[1:], handle + "A", handle + "=", handle[:42] + "+", handle[:42] + " ", handle[:42] + "\n",
-		respell(handle), strings.Repeat("A", 4096),
-	} {
-		if IsHandle(bad) {
-			t.Errorf("IsHandle(%.50q)", bad)
-		}
+	c := h.start(t, h.user())
+	elsewhere := h.restarted(t, testKeys())
+	open := elsewhere.m.Watch(context.Background(), elsewhere.mustLookup(t, c))
+	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c))
+	if open(t.Context()) != nil {
+		t.Error("a logout in one process ended a response in another: this test records that it does not")
 	}
 }
 

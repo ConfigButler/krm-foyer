@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var purposes = []Purpose{SessionCookie, LoginCookie, PodNotice, SessionRecord}
+var purposes = []Purpose{SessionCookie, LoginCookie, SessionRecord}
 
 // A cookie sealed by krm-foyer 0.6.0, before keys had purposes, is still the session it
 // was: an upgrade signs nobody out. Changing a label or the format fails here, and takes

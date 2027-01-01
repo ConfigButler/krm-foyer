@@ -5,9 +5,8 @@
 {{- end }}
 # Admits traffic to krm-foyer's ports alone: the origin from networkPolicy.from (from
 # anywhere when that is empty, which needs TLS), and metrics from
-# networkPolicy.metricsFrom. With two or more replicas, the port they pass notices on
-# admits this release's own pods, in this namespace, and no setting adds to that. Egress
-# is left open: the issuer and the API server are the cluster's to name.
+# networkPolicy.metricsFrom. Egress is left open: the issuer and the API server are
+# the cluster's to name.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -33,13 +32,5 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-    {{- end }}
-    {{- if include "krm-foyer.several" . }}
-    - ports:
-        - port: 9091
-      from:
-        - podSelector:
-            matchLabels:
-              {{- include "krm-foyer.selectorLabels" . | nindent 14 }}
     {{- end }}
 {{- end }}
