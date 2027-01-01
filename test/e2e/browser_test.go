@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -15,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
@@ -102,6 +103,13 @@ func (rec recorder) RoundTrip(r *http.Request) (*http.Response, error) {
 // do sends a request; a target starting with / is on krm-foyer. Like fixture.direct,
 // it marks the request with a unique User-Agent, unless header sets one.
 func (b *browser) do(ctx context.Context, method, target string, body []byte, header http.Header) answer {
+	a, err := b.try(ctx, method, target, body, header)
+	Expect(err).NotTo(HaveOccurred())
+	return a
+}
+
+// try is do, for a request that may get no answer.
+func (b *browser) try(ctx context.Context, method, target string, body []byte, header http.Header) (answer, error) {
 	if strings.HasPrefix(target, "/") {
 		target = fx.foyerURL + target
 	}
@@ -110,7 +118,9 @@ func (b *browser) do(ctx context.Context, method, target string, body []byte, he
 		r = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, r)
-	Expect(err).NotTo(HaveOccurred())
+	if err != nil {
+		return answer{}, err
+	}
 	marker := "krm-foyer-e2e/" + randomID()
 	req.Header.Set("User-Agent", marker)
 	if body != nil {
@@ -119,12 +129,14 @@ func (b *browser) do(ctx context.Context, method, target string, body []byte, he
 	for k, v := range header {
 		req.Header[k] = v
 	}
+	marker = req.Header.Get("User-Agent")
 	resp, err := b.client.Do(req)
-	Expect(err).NotTo(HaveOccurred())
+	if err != nil {
+		return answer{Marker: marker}, err
+	}
 	defer func() { _ = resp.Body.Close() }()
 	got, err := io.ReadAll(resp.Body)
-	Expect(err).NotTo(HaveOccurred())
-	return answer{Code: resp.StatusCode, Header: resp.Header, Body: got, Marker: req.Header.Get("User-Agent")}
+	return answer{Code: resp.StatusCode, Header: resp.Header, Body: got, Marker: marker}, err
 }
 
 func (b *browser) get(ctx context.Context, target string) answer {
@@ -143,32 +155,53 @@ func (b *browser) startLogin(ctx context.Context, returnTo string) *url.URL {
 // atDex walks Dex's login form as user, starting from the authorization request, and
 // returns the callback URL Dex sends the browser back to. It does not open it.
 func (b *browser) atDex(ctx context.Context, authorize *url.URL, user string) string {
-	Expect(authorize.Scheme + "://" + authorize.Host).To(Equal(fx.dexIssuer))
+	callback, err := b.tryDex(ctx, authorize, user)
+	Expect(err).NotTo(HaveOccurred())
+	return callback
+}
+
+// tryDex is atDex, for a login that may fail.
+func (b *browser) tryDex(ctx context.Context, authorize *url.URL, user string) (string, error) {
+	if authorize.Scheme+"://"+authorize.Host != fx.dexIssuer {
+		return "", fmt.Errorf("sent to %s to sign in, not to %s", authorize, fx.dexIssuer)
+	}
 	next := authorize
 	for range 10 {
-		a := b.get(ctx, next.String())
+		a, err := b.try(ctx, http.MethodGet, next.String(), nil, nil)
+		if err != nil {
+			return "", err
+		}
 		if a.Code == http.StatusOK {
 			// Dex's password form: post the credentials to its action.
 			m := loginForm.FindSubmatch(a.Body)
-			Expect(m).NotTo(BeNil(), "no login form at %s:\n%s", next, a.Body)
+			if m == nil {
+				return "", fmt.Errorf("no login form at %s:\n%s", next, a.Body)
+			}
 			action, err := next.Parse(html.UnescapeString(string(m[1])))
-			Expect(err).NotTo(HaveOccurred())
+			if err != nil {
+				return "", err
+			}
 			form := url.Values{"login": {user}, "password": {password}}.Encode()
-			a = b.do(ctx, http.MethodPost, action.String(), []byte(form),
+			a, err = b.try(ctx, http.MethodPost, action.String(), []byte(form),
 				http.Header{"Content-Type": {"application/x-www-form-urlencoded"}})
+			if err != nil {
+				return "", err
+			}
 			next = action
 		}
-		Expect(a.Code).To(BeNumerically(">=", 300), "Dex answered %d at %s:\n%s", a.Code, next, a.Body)
-		Expect(a.Code).To(BeNumerically("<", 400), "Dex answered %d at %s:\n%s", a.Code, next, a.Body)
+		if a.Code < 300 || a.Code >= 400 {
+			return "", fmt.Errorf("Dex answered %d at %s:\n%s", a.Code, next, a.Body) //nolint:staticcheck // a name
+		}
 		loc, err := next.Parse(a.Header.Get("Location"))
-		Expect(err).NotTo(HaveOccurred())
+		if err != nil {
+			return "", err
+		}
 		if loc.Scheme+"://"+loc.Host == fx.foyerURL {
-			return loc.String()
+			return loc.String(), nil
 		}
 		next = loc
 	}
-	Fail("Dex did not send the browser back to krm-foyer")
-	return ""
+	return "", errors.New("Dex did not send the browser back to krm-foyer") //nolint:staticcheck // a name
 }
 
 var loginForm = regexp.MustCompile(`<form[^>]*method="post"[^>]*action="([^"]*)"`)

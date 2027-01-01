@@ -78,7 +78,7 @@ type fixture struct {
 	nginxTransport http.RoundTripper
 	nginxAddr      string
 	// envoyTransport reaches krm-foyer's name through docs/ingress.md's Gateway API recipe on
-	// Envoy Gateway (envoy-door.sh), in front of the main krm-foyer.
+	// Envoy Gateway (envoy-door.sh), in front of the main krm-foyer. envoyAddr is where.
 	envoyTransport http.RoundTripper
 	envoyAddr      string
 	// guideTransport reaches the krm-foyer that docs/gateway-api.md leads to
