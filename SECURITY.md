@@ -54,8 +54,13 @@ we treat the following as security bugs:
   followed without the user's click, or upstream HTML rendered on the origin.
 - **A page where code expects JSON.** An interruption page that a script can obtain, or
   one that replaces an answer from Kubernetes.
-- **A session outliving its revocation** beyond the bounds in the
-  [design](docs/design.md#session-lifecycle).
+- **A session outliving its end** beyond the bounds in the
+  [design](docs/design.md#session-lifecycle). With [Valkey](docs/session-store.md) that includes a
+  copied cookie that any pod accepts after a logout was answered with 204, and a 204 for a logout
+  that Valkey was not told of.
+- **Valkey trusted too far, or told too much.** A record that somebody made, changed, or copied to
+  another name and that lets a cookie in; a connection to a server whose certificate or name does
+  not fit; or a token, cookie, session ID, email address or subject in what krm-foyer stores there.
 
 ## What does not
 
@@ -65,4 +70,8 @@ we treat the following as security bugs:
   authorized Kubernetes resource data. krm-foyer has no [application scope](docs/application-scope.md)
   yet, so a session carries the user's full access by design. Enumerating a namespace you
   are allowed to list is not a leak.
+- Somebody who can write to krm-foyer's keys in Valkey, kept a session's record from before its
+  logout, and has a copy of its cookie. Putting the record back as it was lets that cookie in again
+  ([why](docs/design.md#sessions-in-valkey)).
+- A copied cookie that goes on after a logout, when krm-foyer runs without Valkey.
 - Denial of service by an already authenticated user within the configured limits.

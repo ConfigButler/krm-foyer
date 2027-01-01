@@ -59,6 +59,10 @@ The [support table](ingress.md#the-short-answer) has the versions krm-foyer is t
 **5. Something issues certificates inside the cluster.** The examples use
 [cert-manager](https://cert-manager.io/).
 
+**6. Decide whether a logout must end a session everywhere,** for a copy of its cookie too. Then
+krm-foyer needs a [Valkey](session-store.md) that it can reach. You can add one later; that signs
+everyone out once. This guide goes without.
+
 ## Who owns what
 
 | Platform team | Application team |

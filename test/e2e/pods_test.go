@@ -172,7 +172,13 @@ spec:
 
 // ready asks krm-foyer there whether it is, and returns what it says if it is not.
 func (d door) ready() error {
-	resp, err := (&http.Client{Transport: d.transport, Timeout: 5 * time.Second}).Get(fx.foyerURL + "/readyz")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fx.foyerURL+"/readyz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := d.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}

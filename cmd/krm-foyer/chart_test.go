@@ -385,7 +385,7 @@ func TestChartAPIPath(t *testing.T) {
 // A Valkey is used only if it is named, over TLS unless that is turned off by name, and with
 // a password that is mounted from a Secret: it is in no argument and no environment variable.
 func TestChartWithValkey(t *testing.T) {
-	const address, secret = "valkey.address=valkey.valkey.svc:6379", "valkey.auth.secretName=foyer-valkey"
+	const address, secret = "valkey.address=valkey.valkey.svc:6379", "valkey.auth.secretName=foyer-valkey" //nolint:gosec // the name of a Secret
 	for name, tc := range map[string]struct {
 		set            []string
 		username       string

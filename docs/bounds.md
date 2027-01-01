@@ -234,20 +234,27 @@ bound.
 
 Every open response asks, once per interval, whether its session is still live: not past
 its end, and not ended since the response opened, by a logout or a new
-login in the same browser. The answer needs no storage: the end came with the cookie,
-and a logout marks the responses a small registry holds while they are open. A copy of
-the cookie that opens a response after the logout is not marked: logout revokes nothing
-([sessions](design.md#sessions)).
+login in the same browser. The end came with the cookie, and a logout marks the responses
+that a small registry holds while they are open.
+
+With [Valkey](design.md#sessions-in-valkey), the check also asks there whether the session is
+still open, so a logout at any pod ends the responses at every pod within this bound. All
+responses of one session at a pod share the question, and its answer for a second, so a session
+with 32 streams asks as often as one with a single stream. While Valkey cannot be reached, they go
+on for up to 10 minutes since it last said that the session is open.
+
+Without Valkey, a response that a copy of the cookie opens after the logout is not marked: such a
+copy stays a session ([sessions](design.md#sessions)).
 
 The check is given at most one interval to answer, and one that does not counts as a
 session that has ended: fail closed, as the [session lifecycle](design.md#session-lifecycle)
 requires. So a response is cut short within one interval of its session ending, plus at
 most one more for a check that hangs: 5 seconds normally, 10 at worst, with the defaults.
 
-The check reads nothing: it compares two times and a flag, in memory. With several pods, a
-logout also marks the responses in the others' registries: the pod that handles it
-[tells them](design.md#telling-the-other-pods) at once. So the bound holds on every pod that
-this first notice reaches. One that only the second notice reaches ends its responses about 30
+Without Valkey the check reads nothing: it compares two times and a flag, in memory. With several
+pods, a logout also marks the responses in the others' registries: the pod that handles it
+[tells them](design.md#telling-the-other-pods) at once. So without Valkey, the bound holds on every
+pod that this first notice reaches. One that only the second notice reaches ends its responses about 30
 seconds later, and one that neither reaches at the response duration.
 
 ### The recheck
@@ -608,6 +615,11 @@ Names as scraped:
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
+| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, or `failed` when there was no answer |
+| `krm_foyer_session_store_question_duration_seconds` | histogram | | How long such a question took. Every request with a session waits for one |
+| `krm_foyer_session_store_reachable` | gauge | | 1 when Valkey answered last, 0 when it did not. Absent without Valkey |
+| `krm_foyer_logouts_waiting` | gauge | | Logouts that Valkey could not be told of yet: until then, other pods accept a copy of those cookies. Absent without Valkey |
+| `krm_foyer_logouts_lost_total` | counter | | Logouts that still waited when krm-foyer stopped. It rises in a pod's last moment, so a scrape can miss it; the log has the number too |
 | `krm_foyer_logout_notices_total` | counter | `result` | Attempts to [tell another pod](design.md#telling-the-other-pods) that a session's responses end: `delivered` or `failed`, one for each pod and attempt. A DNS lookup that fails is one failure, as is a notice left out because there are too many |
 | `krm_foyer_logout_notices_received_total` | counter | `result` | Requests to the listener for those notices: `accepted`, or `refused` and nothing ended |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
@@ -706,6 +718,10 @@ Rules of thumb for tuning:
   end a session's responses. One session can own many responses, so compare against
   open-response counts rather than expecting one cut per logout. Checks that time out
   are another cause.
+- **With Valkey, alert on `krm_foyer_session_store_reachable == 0`** for a minute: nobody can sign
+  in, and after 10 minutes everybody is refused. Alert on `krm_foyer_logouts_waiting > 0` too, and do
+  not replace the pods while it is: what waits in a pod that stops is lost. None of them names a
+  session or a person.
 - **With several pods, `krm_foyer_logout_notices_total{result="failed"}` should rise only in a
   rollout,** when DNS still lists a pod that is gone. One that keeps rising means streams that
   outlive a logout; the log names the pod, at most once in 10 seconds. A `refused` one is a pod with other session keys, a

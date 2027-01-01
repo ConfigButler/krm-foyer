@@ -22,8 +22,9 @@ helm install krm-foyer oci://ghcr.io/configbutler/charts/krm-foyer --version <re
 ```
 
 Sessions, and logins in progress, are sealed (AES-GCM) into the browser's cookies with the
-keys in `sessionKeys`, so they survive an upgrade or a restart; nothing about them is stored in
-the cluster. The chart never creates or changes that Secret: keys it generated would
+keys in `sessionKeys`, so they survive an upgrade or a restart. Only with
+[`valkey`](#sessions-in-valkey) does krm-foyer store something about them, and can a logout end one
+everywhere. The chart never creates or changes that Secret: keys it generated would
 change on every upgrade and end every session. Whoever can read it can read every
 user's token from their cookie, so grant `get` on it to no one who should not have that.
 
@@ -112,6 +113,50 @@ networkPolicy:
         matchLabels: { app.kubernetes.io/name: traefik }
 ```
 
+## Sessions in Valkey
+
+Without `valkey.address`, a logout clears the browser's cookie, and a copy of that cookie works until
+the session ends. With it, krm-foyer records the open sessions in a [Valkey](https://valkey.io), and a
+logout ends one at once, on every pod, for every copy. The chart does not install Valkey.
+[Sessions in Valkey](../../docs/session-store.md) has what that Valkey must have, how to run one, and what
+happens when it is down.
+
+```yaml
+valkey:
+  address: valkey.valkey.svc:6379
+  auth:
+    username: krm-foyer
+    secretName: krm-foyer-valkey   # with the key "password"
+  tls:
+    caConfigMap: {name: valkey-ca}   # the CA of Valkey's certificate; empty uses the system's
+```
+
+**Give krm-foyer a user of its own there.** It may touch its own keys and run what it uses, and nothing
+else. This is that user in the official Valkey chart's values; the e2e suite runs with exactly this:
+
+```yaml
+auth:
+  enabled: true
+  usersExistingSecret: valkey-users   # a password for each, under the user's name
+  aclUsers:
+    default: # the chart's own probes, and nobody else
+      permissions: "resetchannels -@all +ping"
+    krm-foyer:
+      permissions: "~krm-foyer:* resetchannels -@all +hello +multi +exec +get +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
+```
+
+`~krm-foyer:*` is `valkey.keyPrefix`. Two krm-foyers that share a Valkey each need a prefix and a user of
+their own.
+
+- **Pods are not ready until they have reached Valkey once** and done there all they will have to do. A
+  wrong password, certificate or permission shows in the log, and a rollout waits: the old pods go on.
+- **TLS is on, and the certificate and its name are checked.** `tls.enabled: false` sends the password in
+  the clear, and whoever is between the two can undo a logout.
+- **This chart's NetworkPolicy does not limit what krm-foyer connects to.** If one of your own does, admit
+  Valkey's port. Valkey's policy must admit these pods.
+- **Setting `valkey.address` signs everyone out once,** and so does changing `keyPrefix`
+  ([turning it on](../../docs/session-store.md#turning-it-on)).
+
 ## Several replicas
 
 `replicaCount` is 1 by default. With two or more, any pod can serve any user, and no sticky
@@ -168,6 +213,7 @@ What the chart will not do:
   pointed at the projected token; the chart refuses, so the pod's account stays bound
   to nothing.
 - **Create the session keys.** They must outlive every upgrade.
+- **Install Valkey,** or take its password as a value. It comes from a Secret.
 - **Put the port between the pods anywhere else.** It is on no Service but the headless one.
 
 The tests are in [cmd/krm-foyer/chart_test.go](../../cmd/krm-foyer/chart_test.go): the

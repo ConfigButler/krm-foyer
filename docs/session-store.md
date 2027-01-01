@@ -1,0 +1,116 @@
+# Sessions in Valkey
+
+Without a store, a logout clears the browser's cookie, and a copy of that cookie works until the
+session ends: up to 8 hours by default. With [Valkey](https://valkey.io), krm-foyer records which
+sessions are open. A logout removes the record, and from that moment **no pod accepts the cookie, or any
+copy of it**.
+
+This page is for whoever runs it. [The design](design.md#sessions-in-valkey) is the contract: what is
+stored, when krm-foyer asks, and what each answer means. krm-foyer uses standard commands only, and is
+tested with Valkey 9.2.
+
+## What it costs
+
+- **One more thing to keep running.** With Valkey down, people who are signed in go on for 10 minutes, and
+  nobody can sign in. After that, everybody waits until it is back. Nobody is signed out by it.
+- **One question for every request.** Valkey answers in well under a millisecond; the way there and back
+  is most of it. Keep it in the same cluster.
+- **Little memory:** less than a kilobyte for each open session.
+
+## What krm-foyer needs of Valkey
+
+| | Why |
+| --- | --- |
+| Persistence, with every write on disk before it is answered: `appendonly yes`, `appendfsync always` | Without it, a restart signs everyone out. With Valkey's default, `everysec`, a crash can bring back a session that ended in the last second |
+| `maxmemory-policy noeviction` | Any other policy can remove a record to make room, and that signs somebody out |
+| [A user of its own](../charts/krm-foyer/README.md#sessions-in-valkey), with a password | Whoever can write to these keys can end sessions, and undo a logout [if they also have the cookie](design.md#sessions-in-valkey) |
+| TLS, with a certificate for the name in `valkey.address` | The password and every answer cross the network. krm-foyer checks the certificate and the name, and has no setting that skips that |
+| A NetworkPolicy that admits krm-foyer's pods alone | The password is then the second lock, not the only one |
+| One address, at which writes are accepted | krm-foyer does not speak to Sentinel, or to a cluster of shards. A read-only replica fails the check at the start |
+
+At the start, krm-foyer tries every command it needs. What it cannot see is persistence and eviction: its
+user may not read Valkey's configuration, on purpose. Check those yourself.
+
+## Installing one
+
+With the [official chart](https://github.com/valkey-io/valkey-helm). The e2e suite does the same with
+[install-valkey.sh](../test/e2e/cluster/install-valkey.sh) and
+[valkey-values.yaml](../test/e2e/cluster/valkey-values.yaml), which has every line of the table above; start
+from that file, leave out its `admin` user, and name your own namespaces.
+
+```bash
+kubectl create namespace valkey
+# Passwords without a line break at the end, and not as an argument, where others could read them.
+umask 077
+for user in default krm-foyer; do openssl rand -hex 24 | tr -d '\n' > "$user.password"; done
+kubectl -n valkey create secret generic valkey-users \
+  --from-file=default=default.password --from-file=krm-foyer=krm-foyer.password
+kubectl -n krm-foyer create secret generic krm-foyer-valkey --from-file=password=krm-foyer.password
+rm default.password krm-foyer.password
+# The certificate for valkey.valkey.svc, from your own CA, as server.crt, server.key and ca.crt.
+kubectl -n valkey create secret generic valkey-tls \
+  --from-file=server.crt --from-file=server.key --from-file=ca.crt
+kubectl -n krm-foyer create configmap valkey-ca --from-file=ca.crt
+helm install valkey valkey --repo https://valkey.io/valkey-helm/ --version 1.1.1 \
+  --namespace valkey -f valkey-values.yaml
+```
+
+Then set [`valkey`](../charts/krm-foyer/README.md#sessions-in-valkey) in krm-foyer's values.
+
+## Turning it on
+
+**Everyone signs in again once.** The cookies from before have no record, and a cookie without one is no
+session. During that first rollout old and new pods serve side by side, and the old ones do not know of
+records. So somebody who signs in at an old pod may have to do so again, and a logout at an old pod does not
+reach copies. It ends with the rollout. Scale to zero first to rule it out.
+
+The same happens when `valkey.keyPrefix` changes, or the address of another, empty Valkey is set. Turning it
+off signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
+ends. Remove [the session key](design.md#rotating-the-session-keys) then too, if that matters.
+
+**The password** is read at the start. To change it, give the user a second password in Valkey, change the
+Secret, restart krm-foyer, and then remove the first.
+
+## When it is down
+
+[The design has the table](design.md#sessions-in-valkey). For whoever is on duty:
+
+- **Do not replace krm-foyer's pods while Valkey is down.** New ones do not become ready, and a pod that
+  stops loses what it still had to write: with `krm_foyer_logouts_waiting` above 0, those are logouts, and a
+  copy of those cookies works again until its session ends. A rollout waits by itself, as a new pod has to be
+  ready first.
+- **Nothing has to be done afterwards.** krm-foyer finds out within about a second, and writes what waited.
+- **If the data is lost,** everyone signs in again. A backup that is older than a logout brings that session
+  back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
+
+[Alert](bounds.md#reading-them) on `krm_foyer_session_store_reachable` and `krm_foyer_logouts_waiting`.
+
+## Running it for production
+
+One Valkey pod with its data on a volume is enough for many: when it is replaced, it is away for some
+seconds, which the 10 minutes cover. When its node is lost, it is away until the volume is attached
+elsewhere, and for that time nobody can sign in.
+
+The same chart can run a primary with replicas, where Sentinel makes another the primary when it fails, and
+HAProxy gives the one address that always leads to it:
+
+```yaml
+replica: {enabled: true, replicas: 3, replicationUser: replication, minReplicasToWrite: 1}
+sentinel: {enabled: true, monitorUser: replication, existingSecret: valkey-sentinel}
+haproxy: {enabled: true}
+```
+
+- **`valkey.address` is then `valkey-haproxy.valkey.svc:6379`.** The Service `valkey` leads to any of the
+  pods, the read-only replicas too.
+- **HAProxy passes TLS through,** so the certificate must have that name as well, and the names of the
+  pods ([the chart's own instructions](https://github.com/valkey-io/valkey-helm/blob/main/valkey/README.md)).
+  The users for replication, and for HAProxy's check, are described there too.
+- **The chart's NetworkPolicy does not cover HAProxy or Sentinel.** Write one for HAProxy that admits
+  krm-foyer's pods alone; otherwise every pod can reach Valkey through it.
+- **Replication does not wait.** A primary answers before its replicas have the write. So a logout in the
+  last moment before a failover can be lost, and then a copy of that cookie works again.
+  `minReplicasToWrite: 1` stops a primary that has lost all its replicas; it does not close that gap.
+
+**krm-foyer has not been tested with any of this.** Its tests run with one Valkey pod: stopped, restarted,
+replaced and emptied. How long a failover is noticed, and what it loses, is for you to try before you rely
+on it.

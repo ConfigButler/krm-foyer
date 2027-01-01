@@ -114,6 +114,20 @@ bugs are here, where they are cheap to find:
   processes, real listeners between them and a stand-in for DNS, either one does that for
   both. A session
   too large for its cookie is refused before a cookie is set.
+- **Sessions in Valkey** ([internal/sessionstore](../internal/sessionstore),
+  [internal/session](../internal/session/records_test.go)), against
+  [miniredis](https://github.com/alicebob/miniredis), a stand-in written in Go, on a clock the test
+  moves. Two processes share it, each through a proxy that the test breaks, holds or repairs. A
+  logout, or a new login, at either ends the cookie and its copies at both, at once. A request never
+  takes an answer that was asked for before it, so it cannot miss a logout that is complete; the open
+  responses of one session do share one. Every row of [the table for a Valkey that is
+  down](design.md#sessions-in-valkey) is a test, and so are a Valkey that hangs, one whose answer is lost
+  after it did the work, one that lost its data, and a logout that waits while the process stops. Of
+  the records: one that was changed at any byte, sealed by another key, moved to another session,
+  person or prefix, or replaced by another type does not open, and a session needs both its record and
+  its place in the index. Nothing stored holds the token, the cookie, the session's ID, the CSRF token,
+  the email address, the subject or the `User-Agent`. miniredis knows no users, no persistence, and
+  not how Valkey treats a command it may not run; the e2e suite covers those on the real one.
 - **What pods tell each other** ([internal/peers](../internal/peers)): over real connections,
   nothing but a genuine notice ends anything. Tried are one that is not sealed, sealed with
   another deployment's key or for a cookie, a real session cookie, an old one, one from the
@@ -404,11 +418,27 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   every disguise, never reach an API server. nginx and Traefik, as
   [auth-check.md](auth-check.md#recipes-for-several-clusters) has them, tell a backend who she is on
   the cluster its route names.
-- **Several replicas** (in the `foyer` label), on the two pods of the main krm-foyer, each reached
-  through a Service of its own. A login started at one pod is finished at the other. Alice has
-  streams and native watches of one session open at both; signing out at either, or signing in
-  again in the same browser, ends them all within 10 seconds, and the audit log shows the API server
-  completed each watch, while bob's go on. Port 9091 is not reachable through the origin, nor from
+- **Sessions in Valkey** (in the `foyer` label;
+  [foyer_sessions_test.go](../test/e2e/foyer_sessions_test.go) reads as a list of promises), on the two
+  pods of the main krm-foyer and a real Valkey, by the official chart. Alice signs out at one pod, or
+  signs in again in the same browser. The very next request with a copy of the old cookie is refused at
+  both, never reaches the API server, and stays refused after every pod was replaced. What the session
+  had open at both pods, through the copy too, ends within 10 seconds, and the audit log shows the API
+  server completed each watch; bob's, and alice's in another browser, go on. Valkey is stopped: who is
+  signed in goes on with their streams, a login is refused with a page that says why, a logout holds at
+  its pod and says that it is not confirmed, and a third pod does not become ready; with Valkey back,
+  the logout holds everywhere and nobody had to do anything. Valkey is restarted twice under ten
+  requests a second, and every one is a 200. Valkey is emptied, and everyone signs in again.
+  The attacks: as Valkey's administrator, alice's open record, bob's record, made-up ones and the index
+  entry are written under the name of a session that ended, and none lets the copied cookie in. The
+  known limit is a spec too: the same record put back does, at the pod that did not end it. Pods other
+  than krm-foyer's get no connection to Valkey; krm-foyer's user there is refused what it does not need, and every
+  key but its own; and krm-foyer with a wrong password, user, CA, name or prefix, or in front of a
+  Valkey without TLS, never becomes ready and lets nobody in. Last, everything in Valkey, in the logs
+  and in the metrics is searched for tokens, cookies, CSRF tokens, passwords, email addresses and
+  subjects.
+- **Several replicas** (in the `foyer` label), on the same two pods, each reached
+  through a Service of its own. A login started at one pod is finished at the other. Port 9091 is not reachable through the origin, nor from
   another pod, in krm-foyer's namespace or outside it, while a pod with krm-foyer's labels gets
   through: the refusal is the policy's. Neither pod's log or metrics hold a token, a cookie or a
   session ID. The session keys are rotated in their three steps, a rollout each, and a signed-in

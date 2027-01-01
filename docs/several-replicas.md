@@ -8,7 +8,8 @@ logout [reaches every pod](design.md#telling-the-other-pods), and the chart runs
 
 ## In short
 
-krm-foyer needs no database for this. A session is [in its cookie](design.md#sessions), so any pod with
+krm-foyer needs no database for this, unless a logout must also end a session for
+[a copy of its cookie](session-store.md). A session is [in its cookie](design.md#sessions), so any pod with
 the same keys serves it, and finishes a login that another pod started. A logout, or a new login in the
 same browser, has to end the streams that are open on every pod, so the pods tell each other. No sticky
 sessions are needed. What is left is to measure.
@@ -53,8 +54,9 @@ does not arrive. Three things about it matter here:
   krm-foyer's own. Nodes, and pods on a node's own network, get past any NetworkPolicy; for them
   there is the seal.
 
-Logout still revokes nothing: a copied cookie works until the session ends, on every pod, as it does
-now.
+**That is about streams.** Only with [Valkey](design.md#sessions-in-valkey) is the session itself over,
+on every pod and for a copied cookie. Every pod then also finds out by itself, so a notice that is lost
+costs one session check at most.
 
 ### Limits stay per pod
 
@@ -133,7 +135,7 @@ More than one replica needs Kubernetes 1.30, and the chart says so on an older o
 
 | Option | Why not |
 | --- | --- |
-| **Redis or Valkey** | It would give shared limits and real revocation of a session. But it is one more thing to run, secure and keep available, and every request would depend on it. It is the one to come back to if revocation is ever a requirement |
+| **Valkey for the limits too** | krm-foyer uses it for [one question](design.md#sessions-in-valkey): is this session still open. Shared counters would write on every request, for limits that [need no sharing](#limits-stay-per-pod) |
 | **Kubernetes objects** (Leases, ConfigMaps) | The pod would need permissions, and that its account [has none](design.md) is a promise of krm-foyer's |
 | **Sticky sessions alone** | Each ingress has its own way to do it, and it fails when a pod goes away, which is when it matters. It is allowed, and never needed |
 | **Leaving logout as it is** | Someone who signs out on a shared computer would leave another tab showing live data for up to 30 minutes. Today that is seconds |
@@ -145,7 +147,7 @@ Each test is seen to fail first. Those marked *attack* try to get past a boundar
 **Logins:** built, and [tested](testing.md#unit-tests) that way.
 
 **Logout, and rotating the keys:** built, and [tested](testing.md#e2e-tests) end to end on two pods:
-streams and native watches that end on both, the port between the pods tried from elsewhere, a pod that
+streams and native watches that end on both, also [with Valkey](testing.md#e2e-tests), the port between the pods tried from elsewhere, a pod that
 cannot be told, and the three steps of a rotation.
 
 **Rollout and loss,** which is left:
@@ -175,7 +177,6 @@ Each step is a pull request, and useful without the next:
 
 - **Scaling by load.** Streams stay where they are, so a new pod helps only new ones. First measure what
   a pod can hold.
-- **Revoking one session everywhere.** It needs a store; see Redis above.
 - **[Refresh](live-access.md#part-2-refresh).** It remembers a refreshed token for a minute, in one
   process, for tabs that refresh together. On several pods, two tabs could each spend a refresh token
   that works once. That is for refresh to solve when it is built.
