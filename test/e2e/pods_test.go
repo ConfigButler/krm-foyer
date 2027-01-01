@@ -293,13 +293,16 @@ var _ = Describe("The suite's view of krm-foyer's pods", Label("foyer"), func() 
 		alice := signInWith(ctx, doors[0].browser(), alice)
 		all, each := fx.metric(series), fx.metricEach("krm-foyer", series)
 		for i, d := range doors {
-			// A different number of times at each pod, so that none can pass for another.
-			for range i + 1 {
+			// A different number of times at each pod, so that none can pass for another, and on
+			// a new connection each time, as a door that leads elsewhere does so now and then.
+			times := 8 + i
+			for range times {
+				d.transport.CloseIdleConnections()
 				a := alice.b.by(d.transport).get(ctx, "/k8s/api/v1//namespaces")
 				Expect(a.Code).To(Equal(http.StatusBadRequest), "%s", a.Body)
 			}
-			all += float64(i + 1)
-			each[d.pod] += float64(i + 1)
+			all += float64(times)
+			each[d.pod] += float64(times)
 		}
 		Expect(fx.metricEach("krm-foyer", series)).To(Equal(each))
 		Expect(fx.metric(series)).To(Equal(all))
