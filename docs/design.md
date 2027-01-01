@@ -49,8 +49,9 @@ is no permission: the API server it leads to decides. Nothing krm-foyer learned 
 from one cluster, who they are or what they may still read, is used for another.
 
 krm-foyer terminates TLS itself from a mounted certificate, or
-sits behind an ingress that terminates TLS. Certificates are currently read at startup;
-reload on rotation is a planned requirement. Both network models are supported, but
+sits behind an ingress that terminates TLS. A renewed certificate is given to new connections
+without a restart, open ones go on, and a pair that cannot be served leaves the old one in use
+([a renewed certificate](ingress.md#a-renewed-certificate)). Both network models are supported, but
 they are not equally safe: behind an ingress, the hop to krm-foyer carries session
 cookies, and in plain HTTP anything that can observe that hop can take a session. Plain HTTP is acceptable only
 where nothing but the ingress can reach krm-foyer; otherwise the ingress re-encrypts and
@@ -59,7 +60,7 @@ Its public URL is configuration: the OIDC redirect URI, same-origin and CSRF che
 paths use it, never `Host` or `X-Forwarded-*`. An ingress in front must be transparent: no
 buffering of streams, and no authentication or header rewriting of its own on krm-foyer's
 routes. `/auth/check` lets an ingress's external-authentication feature
-(`auth_request`, ForwardAuth) act as a login gate for the application's pages, and tell a
+(`auth_request`, ForwardAuth, Envoy's external authorization) act as a login gate for the application's pages, and tell a
 domain backend on the same origin who the user is, as the API server names them, never
 with the token. The helper's `requireSession()` handles the same navigation where no
 ingress gate is configured. The check never decides on `/k8s` or `/stream` traffic. The [ingress decision](ingress.md) explains why, and what would make
@@ -107,7 +108,7 @@ come from krm-stream, not from a reimplementation here.
 | `/auth/callback` | Validate the callback and establish a session, then `303` to the return path |
 | `/auth/session` | Return minimal identity/session state and CSRF information, never bearer tokens: `200` with `authenticated`, `issuer`, `subject`, `email`, `displayName`, `groups`, `connector` when configured, `expiresAt`, `csrfToken` and `csrfHeader`, or `401` with `{"authenticated":false}`. See [session claims](#session-claims) |
 | `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses in this process and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
-| `/auth/check` | For an ingress's forward-auth: `204` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `204` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. See [the check](ingress.md#the-check) |
+| `/auth/check` | For an ingress's forward-auth: `200` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `200` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. At `/auth/check/<options><page>`, for an ingress such as Envoy that puts a prefix before the page's path, it takes every method, as the browser's. See [the check](ingress.md#the-check) |
 | `/k8s/api/...` | Proxy core Kubernetes APIs after stripping the API path: `/k8s`, or [another](clusters.md), which may name a cluster |
 | `/k8s/apis/...` | Proxy grouped APIs, including CRDs and aggregated APIs |
 | `/k8s/api`, `/k8s/apis`, `/k8s/version`, `/k8s/openapi/...` | Proxy discovery and schema endpoints |

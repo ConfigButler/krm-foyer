@@ -29,6 +29,10 @@ To rotate, put a new key on the first line and keep the old one after it until t
 sessions it sealed have expired, restarting krm-foyer after each change
 ([sessions](../../docs/design.md#sessions)).
 
+A renewed `tls.secretName` is served to new connections within a minute or two, without a
+restart ([a renewed certificate](../../docs/ingress.md#a-renewed-certificate)). A change to a CA
+ConfigMap, `oidc.clientSecret` or `sessionKeys` needs one.
+
 Login links may choose issuer options, such as Dex's connector, when `login` allows
 them ([login parameters](../../docs/design.md#login-parameters)):
 

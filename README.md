@@ -19,8 +19,8 @@ for applications whose domain is modelled that way.
 > application against them in your browser. Request and response bounds, live streams
 > and opt-in shared watches are implemented and tested, and a Helm chart installs it.
 > Sessions survive a restart, but last no longer than their ID token, and logout does not
-> revoke a copied cookie. Run one replica. Certificate reload, token refresh and more
-> replicas remain to be built.
+> revoke a copied cookie. Run one replica. Token refresh and more replicas remain to be
+> built.
 > The [roadmap](docs/roadmap.md) gives the next priorities and their required evidence.
 
 ## Try it
@@ -86,7 +86,7 @@ you do.
 | [docs/watches.md](docs/watches.md) | Choosing per-user streams, shared streams or native watches, and configuring sharing |
 | [docs/bff-choice.md](docs/bff-choice.md) | Whether your application should use a universal BFF like this one, a domain backend, or both |
 | [docs/kcp.md](docs/kcp.md) | krm-foyer in front of kcp, with a workspace per customer: how to set it up, what a person can and cannot reach, and the test that shows each |
-| [docs/ingress.md](docs/ingress.md) | Terminating TLS itself or behind an ingress, sharing one domain with other services, `/auth/check` for a login gate and a domain backend, and recipes for Gateway API, Traefik, nginx and Vite |
+| [docs/ingress.md](docs/ingress.md) | Terminating TLS itself or behind an ingress, sharing one domain with other services, `/auth/check` for a login gate and a domain backend, and recipes for Gateway API, Envoy Gateway, Traefik, nginx and Vite |
 | [docs/room-pass.md](docs/room-pass.md) | Signing an audience in with Room Pass's QR join through krm-foyer |
 | [docs/frontend.md](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
 | [docs/testing.md](docs/testing.md) | How the tests prove krm-foyer invents neither authentication nor authorization, and how to run the e2e fixture |
@@ -127,8 +127,9 @@ may stay open, its size, and how often an open response checks its session. Run 
 replica: logins in progress and logout's reach are each process's own. Shared watches are opt-in; see their
 [configuration and identity requirements](docs/watches.md#setting-up-shared-watches).
 The OIDC redirect URI to register is `<public-url>/auth/callback`. The public URL,
-issuer and Kubernetes server must use HTTPS. Mounted TLS certificates, CA bundles,
-the session keys and the OIDC client secret are read at startup; restart after changing them. The explicitly
+issuer and Kubernetes server must use HTTPS. A [renewed TLS certificate](docs/ingress.md#a-renewed-certificate)
+is served without a restart. CA bundles, the session keys and the OIDC client secret are read
+at startup; restart after changing them. The explicitly
 configured shared-watch token file is reread by client-go for rotation.
 
 Or as a container:

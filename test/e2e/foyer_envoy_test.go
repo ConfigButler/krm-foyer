@@ -3,8 +3,12 @@
 package e2e
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -92,34 +96,201 @@ var _ = Describe("The Gateway API recipe, on Envoy Gateway", Label("foyer"), fun
 			Expect(added[len(added)-1].Object.Metadata.Name).To(Equal("after-the-timeout"))
 			Expect(keptWatch.event()).To(ContainSubstring("after-the-timeout"))
 		})
+})
 
-	// Envoy's external authorization, which Gateway API's experimental ExternalAuth filter is
-	// modelled on, does not fit /auth/check (docs/ingress.md, "Envoy"). When /auth/check
-	// learns to answer it, these specs fail, and the document is what to change with them.
-	Context("with a page behind /auth/check", func() {
-		It("sends a signed-out browser to the login, and forgets the page it asked for", func(ctx SpecContext) {
-			a := fx.envoyBrowser().get(ctx, "/gated/edit?name=x")
-			Expect(a.Code).To(Equal(http.StatusFound), "%s", a.Body)
-			login, err := url.Parse(a.Header.Get("Location"))
+// docs/ingress.md's recipe for /auth/check on Envoy Gateway, as the document has it
+// (envoy-door.sh copies it out of the text): /admin is behind the login gate, in front of the
+// application's file server, and /public is a domain backend that is told who the user is.
+var _ = Describe("The SecurityPolicy recipe, on Envoy Gateway", Label("foyer"), func() {
+	page := http.Header{"Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Dest": {"document"}}
+	script := http.Header{"Sec-Fetch-Mode": {"cors"}, "Sec-Fetch-Dest": {"empty"}}
+	// with is several headers as one.
+	with := func(headers ...http.Header) http.Header {
+		all := http.Header{}
+		for _, h := range headers {
+			for k, v := range h {
+				all[k] = v
+			}
+		}
+		return all
+	}
+
+	DescribeTable("returns a signed-out visitor to the exact page after login",
+		func(ctx SpecContext, target string) {
+			b := fx.envoyBrowser()
+			login, back := signInThroughGate(ctx, b, target)
+			Expect(back).To(Equal(target))
+			Expect(login.Query()).To(Equal(url.Values{"return_to": {target}}),
+				"the gate's login link carries the page as one return_to, and nothing else")
+
+			By("and the page load reaches the backend as the browser sent it, without its cookie")
+			a := b.do(ctx, http.MethodGet, back, nil, page)
+			Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
+			Expect(string(a.Body)).To(Equal("workspaces-frontend request=" + target + " method=GET identity= cookie=no\n"))
+		},
+		pagesToReturnTo,
+		Entry("with parameters named like the check's options", "/admin/edit?identity=true&redirect=no&cluster=other&name=x"),
+	)
+
+	It("keeps a page that looks like another host on this one", func(ctx SpecContext) {
+		for _, target := range []string{
+			"//evil.example/../admin/x", "/admin//evil.example", "/admin/..%2F%2Fevil.example", "/admin/%2F%2Fevil.example", "/admin/%5Cevil.example",
+			"/admin/x?return_to=//evil.example", "/admin/x?return_to=https://evil.example",
+		} {
+			b := fx.envoyBrowser()
+			// The whole URL, or the client would take the first for another host too.
+			a := b.do(ctx, http.MethodGet, fx.foyerURL+target, nil, page)
+			// Envoy may send the browser to the path it decoded first.
+			for hops := 0; a.Code == http.StatusTemporaryRedirect && hops < 3; hops++ {
+				to, err := url.Parse(fx.foyerURL)
+				Expect(err).NotTo(HaveOccurred())
+				to, err = to.Parse(a.Header.Get("Location"))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(to.Scheme+"://"+to.Host).To(Equal(fx.foyerURL), target)
+				a = b.do(ctx, http.MethodGet, to.String(), nil, page)
+			}
+			if a.Code == http.StatusOK {
+				// What it decoded is not behind the gate: the file server's own path. One that
+				// still is must not have got here signed out.
+				Expect(string(a.Body)).To(HavePrefix("workspaces-frontend request=/"), target)
+				Expect(string(a.Body)).NotTo(HavePrefix("workspaces-frontend request=/admin"), target)
+				continue
+			}
+			Expect(a.Code).To(Equal(http.StatusFound), "%s: %s", target, a.Body)
+			to, err := url.Parse(a.Header.Get("Location"))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(login.Path).To(Equal("/auth/login"))
-			Expect(login.Query().Get("return_to")).To(Equal("/"), "Envoy does not say which page it is asking about")
-		})
-
-		It("gives a signed-in browser an empty answer in place of the page", func(ctx SpecContext) {
-			alice := signInWith(ctx, fx.envoyBrowser(), alice)
-			a := alice.b.get(ctx, "/gated/")
-			Expect(a.Code).To(Equal(http.StatusNoContent), "Envoy takes only a 200 for a yes, and passes on anything else")
-			Expect(a.Body).To(BeEmpty())
-		})
-
-		It("refuses every write, with CSRF proof or without", func(ctx SpecContext) {
-			alice := signInWith(ctx, fx.envoyBrowser(), alice)
-			a := alice.b.do(ctx, http.MethodPost, "/gated/", []byte(`{}`), alice.proof())
-			Expect(a.Code).To(Equal(http.StatusNotFound), "Envoy asks with the browser's own method, and the check is a GET")
-			Expect(string(a.Body)).NotTo(ContainSubstring("workspaces-api"))
-		})
+			Expect(to.Scheme+"://"+to.Host+to.Path).To(Equal(fx.foyerURL+"/auth/login"), target)
+			Expect(to.Query()).To(HaveLen(1), target)
+			Expect(to.Query().Get("return_to")).To(HavePrefix("/admin"), target)
+		}
 	})
+
+	It("lets a write through with the session's CSRF proof, and never without", func(ctx SpecContext) {
+		alice := signInWith(ctx, fx.envoyBrowser(), alice)
+		origin := http.Header{"Origin": {fx.foyerURL}}
+		for _, target := range []string{"/admin/save", "/public/vote"} {
+			for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+				ok := alice.b.do(ctx, method, target, []byte(`{}`), alice.proof())
+				Expect(ok.Code).To(Equal(http.StatusOK), "%s %s: %s", method, target, ok.Body)
+				Expect(string(ok.Body)).To(ContainSubstring(" request="+target+" method="+method+" "), "as the browser sent it")
+
+				for reason, header := range map[string][]http.Header{
+					"CSRFProofRequired": {origin,
+						// What a browser may claim, to have the write checked as a read.
+						with(origin, http.Header{"X-Forwarded-Method": {"GET"}}),
+						with(origin, http.Header{"X-Http-Method-Override": {"GET"}, "X-Original-Method": {"GET"}}),
+						with(origin, http.Header{"X-Csrf-Token": {"guess"}})},
+					"CrossOriginRequest": {
+						with(alice.proof(), http.Header{"Origin": {"https://evil.example"}}),
+						with(alice.proof(), http.Header{"Origin": {"https://evil.example"}, "X-Forwarded-Method": {"GET"}})},
+				} {
+					for _, h := range header {
+						a := alice.b.do(ctx, method, target, []byte(`{}`), h)
+						Expect(a.Code).To(Equal(http.StatusForbidden), "%s %s with %v: %s", method, target, h, a.Body)
+						Expect(a.Header.Get("Krm-Foyer-Interruption")).To(Equal(reason), "%s %s with %v", method, target, h)
+						Expect(string(a.Body)).NotTo(ContainSubstring("request="))
+					}
+				}
+			}
+		}
+
+		By("answering a signed-out script, and any signed-out write, with the 401 it can act on")
+		signedOut := fx.envoyBrowser()
+		for _, a := range []answer{
+			signedOut.do(ctx, http.MethodGet, "/admin/x", nil, script),
+			signedOut.do(ctx, http.MethodPost, "/admin/x", []byte(`{}`), with(page, origin)),
+			signedOut.do(ctx, http.MethodGet, "/public/whoami", nil, page),
+		} {
+			Expect(a.Code).To(Equal(http.StatusUnauthorized), "%s", a.Body)
+			Expect(a.Header.Get("Krm-Foyer-Interruption")).To(Equal("Unauthorized"))
+		}
+	})
+
+	It("tells a domain backend who the user is, as the API server says, whatever the browser forges", func(ctx SpecContext) {
+		alice := signInWith(ctx, fx.envoyBrowser(), alice)
+		who := alice.b.get(ctx, "/auth/whoami")
+		Expect(who.Code).To(Equal(http.StatusOK), "%s", who.Body)
+		var whoami checkIdentity
+		Expect(json.Unmarshal(who.Body, &whoami)).To(Succeed())
+
+		for name, forged := range map[string]http.Header{
+			"nothing forged":       nil,
+			"a forged identity":    {"Krm-Foyer-Identity": {forgedIdentity}},
+			"two of them":          {"Krm-Foyer-Identity": {forgedIdentity, forgedIdentity}},
+			"in lower case":        {"krm-foyer-identity": {forgedIdentity}},
+			"asked for by options": {"Krm-Foyer-Identity": {forgedIdentity}, "X-Forwarded-Uri": {"/x?identity=true"}},
+		} {
+			a := alice.b.do(ctx, http.MethodGet, "/public/whoami?cluster=other&identity=no", nil, with(spoofedIdentity, forged))
+			Expect(a.Code).To(Equal(http.StatusOK), "%s: %s", name, a.Body)
+			got := regexp.MustCompile(`^workspaces-api request=\S+ method=GET identity=([A-Za-z0-9_-]+) cookie=no\n$`).FindSubmatch(a.Body)
+			Expect(got).NotTo(BeNil(), "%s: the backend was given one identity, and no cookie: %s", name, a.Body)
+			raw, err := base64.RawURLEncoding.DecodeString(string(got[1]))
+			Expect(err).NotTo(HaveOccurred())
+			var id checkIdentity
+			Expect(json.Unmarshal(raw, &id)).To(Succeed())
+			Expect(id.UserInfo).To(MatchJSON(whoami.UserInfo), "%s: exactly whom /auth/whoami names", name)
+			Expect(string(id.UserInfo)).To(ContainSubstring(aliceK8sName))
+			Expect(id.DisplayName).To(Equal("alice"))
+			Expect(string(raw)).NotTo(MatchRegexp(jwtShape))
+
+			By("and the pages' backend, whose check names nobody, is told nothing: " + name)
+			a = alice.b.do(ctx, http.MethodGet, "/admin/?identity=true", nil, with(spoofedIdentity, forged))
+			Expect(a.Code).To(Equal(http.StatusOK), "%s: %s", name, a.Body)
+			Expect(string(a.Body)).To(Equal("workspaces-frontend request=/admin/?identity=true method=GET identity= cookie=no\n"))
+
+			By("nor by a route that asks no check, to the same backend or another: " + name)
+			for path, service := range map[string]string{"/api/whoami": "workspaces-api", "/app.js": "workspaces-frontend"} {
+				a = alice.b.do(ctx, http.MethodGet, path, nil, with(spoofedIdentity, forged))
+				Expect(a.Code).To(Equal(http.StatusOK), "%s: %s", name, a.Body)
+				Expect(string(a.Body)).To(HavePrefix(service+" request="+path+" method=GET identity= "), name)
+			}
+		}
+
+		By("refusing the session once it is signed out")
+		out := alice.b.do(ctx, http.MethodPost, "/auth/logout", nil, alice.proof())
+		Expect(out.Code).To(Equal(http.StatusNoContent))
+		a := alice.b.do(ctx, http.MethodGet, "/public/whoami", nil, http.Header{"Krm-Foyer-Identity": {forgedIdentity}})
+		Expect(a.Code).To(Equal(http.StatusUnauthorized), "%s", a.Body)
+	})
+
+	It("lets nothing through while krm-foyer is down", func(ctx SpecContext) {
+		alice := signInWith(ctx, fx.envoyBrowser(), alice)
+		ask := func(target string) answer {
+			return alice.b.do(ctx, http.MethodGet, target, nil, with(page, http.Header{"Krm-Foyer-Identity": {forgedIdentity}}))
+		}
+		targets := []string{"/admin/x", "/public/whoami"}
+		for _, target := range targets {
+			Expect(ask(target).Code).To(Equal(http.StatusOK), target)
+		}
+
+		By("stopping krm-foyer, and asking from before it is gone until well after")
+		back := false
+		start := func(ctx context.Context) {
+			if !back {
+				fx.replaceFoyer(ctx, "scale", "--replicas=1", "deployment/krm-foyer")
+				back = true
+			}
+		}
+		DeferCleanup(func(ctx SpecContext) { start(ctx) }, NodeTimeout(4*time.Minute))
+		fx.kubectl("-n", fx.foyerNamespace, "scale", "--replicas=0", "deployment/krm-foyer")
+		fx.kubectl("-n", fx.foyerNamespace, "wait", "--for=delete", "pod", "-l", "app.kubernetes.io/instance=krm-foyer", "--timeout=60s")
+		refused := 0
+		for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
+			for _, target := range targets {
+				a := ask(target)
+				Expect(a.Code).To(BeNumerically(">=", 400), "%s: %s", target, a.Body)
+				Expect(string(a.Body)).NotTo(ContainSubstring("request="), "the backend was reached")
+				refused++
+			}
+		}
+		Expect(refused).To(BeNumerically(">", 10))
+
+		By("and letting the same browser through again once it is back")
+		start(ctx)
+		for _, target := range targets {
+			eventually(ctx, func() int { return ask(target).Code }).Should(Equal(http.StatusOK), target)
+		}
+	}, SpecTimeout(4*time.Minute))
 })
 
 // A session cookie may be up to 3,800 bytes (docs/design.md, "Sessions"). Every ingress has
@@ -137,9 +308,6 @@ var _ = Describe("A user with a large token", Label("foyer"), func() {
 			Expect(who.Code).To(Equal(http.StatusOK), "%s", who.Body)
 			Expect(string(who.Body)).To(ContainSubstring("oidc:" + user.name))
 
-			if identityAt == "" {
-				return
-			}
 			By("and a domain backend gets their identity, which holds the name three times")
 			a := b.get(ctx, identityAt)
 			Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
@@ -147,7 +315,7 @@ var _ = Describe("A user with a large token", Label("foyer"), func() {
 		},
 		Entry("the nginx recipe", func() *browser { return fx.nginxBrowser() }, "/public/whoami"),
 		Entry("the Traefik recipe", func() *browser { return fx.frontDoorBrowser() }, "/public/whoami"),
-		Entry("the Gateway API recipe on Envoy Gateway", func() *browser { return fx.envoyBrowser() }, ""),
+		Entry("the recipes on Envoy Gateway", func() *browser { return fx.envoyBrowser() }, "/public/whoami"),
 	)
 
 	// The identity repeats claims that the token has once, so it can be larger than the

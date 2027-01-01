@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts Envoy Gateway in front of the main krm-foyer, with the Gateway API recipe of
-# docs/ingress.md as the document has it: only its host name is changed. The suite reaches it
+# docs/ingress.md and the one for /auth/check, both as the document has them: only the host
+# name is changed. The suite reaches it
 # on a NodePort, under krm-foyer's public name (FOYER_ENVOY_ADDR in foyer-env). Run after
 # deploy-foyer.sh; safe to rerun.
 #
@@ -44,35 +45,51 @@ sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/env
   | kubectl apply -f - >/dev/null
 # From the document. The host name is the one thing that is the fixture's.
 stage="$E2E_DIR/envoy-door-recipe.yaml"
-recipe yaml "With Gateway API," | sed 's/workspaces\.example\.com/foyer.localhost/' > "$stage"
+{
+  recipe yaml "With Gateway API,"
+  echo ---
+  recipe yaml "Envoy Gateway, with a \`SecurityPolicy\`."
+} | sed 's/workspaces\.example\.com/foyer.localhost/' > "$stage"
 kubectl -n krm-foyer apply -f "$stage" >/dev/null
 
 if ! kubectl -n krm-foyer rollout status deployment/workspaces --timeout=120s; then
   kubectl -n krm-foyer describe pods -l app=workspaces >&2
   exit 1
 fi
-for route in workspaces without-timeouts gated; do
+for route in workspaces without-timeouts workspaces-pages workspaces-domain; do
   for condition in Accepted ResolvedRefs; do
     kubectl -n krm-foyer wait --for=jsonpath="{.status.parents[0].conditions[?(@.type==\"$condition\")].status}"=True \
       "httproute/$route" --timeout=60s >/dev/null
   done
 done
-# A policy that is not accepted would leave /gated open, or closed for everyone.
-kubectl -n krm-foyer wait --for=jsonpath='{.status.ancestors[0].conditions[?(@.type=="Accepted")].status}'=True \
-  securitypolicy/gated --timeout=60s >/dev/null
+# A policy that is not accepted would leave its route open, or closed for everyone.
+for policy in workspaces-pages workspaces-domain; do
+  kubectl -n krm-foyer wait --for=jsonpath='{.status.ancestors[0].conditions[?(@.type=="Accepted")].status}'=True \
+    "securitypolicy/$policy" --timeout=60s >/dev/null
+done
 
 # A request that arrives is the proof that Envoy runs and has its routes. The Gateway's own
 # Programmed is not waited for: it also wants an address, which a NodePort may never give it.
-code=""
+# The two checks have connections to krm-foyer of their own, which Envoy takes up to 15 seconds
+# more to set up; until then it refuses what is behind them with a 403.
+answers() {
+  local path
+  for path in /auth/session /admin/ /public/; do
+    curl -s -m 5 -o /dev/null -w "$path=%{http_code} " --cacert "$E2E_DIR/ca.crt" \
+      --connect-to "foyer.localhost:8443:$FOYER_ENVOY_ADDR" "$FOYER_URL$path" || true
+  done
+}
+want="/auth/session=401 /admin/=302 /public/=401 "
+got=""
 for _ in $(seq 1 90); do
-  code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' --cacert "$E2E_DIR/ca.crt" \
-    --connect-to "foyer.localhost:8443:$FOYER_ENVOY_ADDR" "$FOYER_URL/auth/session" || true)"
-  [ "$code" = 401 ] && break
+  got="$(answers)"
+  [ "$got" = "$want" ] && break
   sleep 1
 done
-if [ "$code" != 401 ]; then
-  echo "Envoy does not reach krm-foyer (/auth/session: $code, want 401)" >&2
+if [ "$got" != "$want" ]; then
+  echo "Envoy does not reach krm-foyer, or its check: $got, want $want" >&2
   kubectl -n krm-foyer describe gateway/public >&2
+  kubectl -n krm-foyer describe securitypolicies >&2
   kubectl -n envoy-gateway-system get pods,services >&2
   kubectl -n envoy-gateway-system logs deployment/envoy-gateway --tail=30 >&2
   exit 1

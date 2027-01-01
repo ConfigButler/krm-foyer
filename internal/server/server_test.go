@@ -282,7 +282,8 @@ func TestAccessRoute(t *testing.T) {
 }
 
 // GET /auth/check, with its query, reaches the check; any other method goes to Auth,
-// which has no such route.
+// which has no such route. With a page appended, every method and every page reaches it, as
+// it arrived: neither ServeMux nor the API's route gets to read the page's path.
 func TestCheckRoute(t *testing.T) {
 	var reached []string
 	record := func(who string) http.Handler {
@@ -290,14 +291,19 @@ func TestCheckRoute(t *testing.T) {
 			reached = append(reached, who+" "+r.Method+" "+r.URL.RequestURI())
 		})
 	}
-	h := New(Config{Version: "test", Auth: record("auth"), WhoAmI: record("whoami"), Check: record("check")})
+	h := New(Config{Version: "test", Auth: record("auth"), WhoAmI: record("whoami"), Check: record("check"),
+		API: apiAt(t, "", "https://api.example"), Kubernetes: record("kubernetes")})
 	for _, r := range []struct{ method, target string }{
 		{http.MethodGet, "/auth/check?identity=true"}, {http.MethodHead, "/auth/check"},
-		{http.MethodPost, "/auth/check"}, {http.MethodGet, "/auth/check/x"},
+		{http.MethodPost, "/auth/check"}, {http.MethodGet, "/auth/checks/x"},
+		{http.MethodPost, "/auth/check/redirect=true/x?y"}, {http.MethodGet, "/auth/check/redirect=true//a/../b"},
+		{http.MethodGet, "/auth/check/redirect=true/../../../k8s/api"}, {http.MethodGet, "/k8s/auth/check/x"},
 	} {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), r.method, r.target, nil))
 	}
-	want := "check GET /auth/check?identity=true, check HEAD /auth/check, auth POST /auth/check, auth GET /auth/check/x"
+	want := "check GET /auth/check?identity=true, check HEAD /auth/check, auth POST /auth/check, auth GET /auth/checks/x, " +
+		"check POST /auth/check/redirect=true/x?y, check GET /auth/check/redirect=true//a/../b, " +
+		"check GET /auth/check/redirect=true/../../../k8s/api, kubernetes GET /k8s/auth/check/x"
 	if got := strings.Join(reached, ", "); got != want {
 		t.Errorf("reached %s, want %s", got, want)
 	}

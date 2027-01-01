@@ -29,7 +29,8 @@ type Config struct {
 	// Access serves GET /_foyer/access, the page with what the user may do. Nil leaves it
 	// unrouted.
 	Access http.Handler
-	// Check serves GET /auth/check, for an ingress. Nil leaves it to Auth.
+	// Check serves GET /auth/check, and everything under /auth/check/, for an ingress. Nil
+	// leaves both to Auth.
 	Check http.Handler
 	// Ready reports whether krm-foyer can serve logins yet. Nil means always.
 	Ready func() bool
@@ -88,11 +89,20 @@ func New(cfg Config) http.Handler {
 		}{cfg.Version, cfg.Auth != nil, apiPath})
 	})
 	site := securityHeaders(mux)
-	if cfg.Kubernetes == nil {
-		return site
+	var check http.Handler
+	if cfg.Check != nil {
+		check = securityHeaders(cfg.Check)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.API.Owns(r) {
+		if check != nil && strings.HasPrefix(r.RequestURI, "/auth/check/") {
+			// What follows is a page of the application, with any method, exactly as the
+			// browser asked the ingress for it. ServeMux would redirect the browser to a
+			// cleaned path, and one with dots in it could pass for the API's. As received:
+			// another spelling of the prefix is no check.
+			check.ServeHTTP(w, r)
+			return
+		}
+		if cfg.Kubernetes != nil && cfg.API.Owns(r) {
 			// The proxy sets its own response headers, and gets the request before
 			// ServeMux, which would redirect a non-canonical path to a cleaned one.
 			// Rejecting it is the proxy's job: see docs/ingress.md.

@@ -18,24 +18,24 @@ If you have no reason to do otherwise, do this:
    needs no external authorization.
 3. **Turn the gateway's timeout off on krm-foyer's route,** and its buffering. krm-foyer
    [bounds](bounds.md) what stays open itself.
-4. **Let krm-foyer serve TLS, and the gateway verify it.** That hop carries sessions. For
-   now, restart krm-foyer when its certificate is renewed: it reads it only at start.
+4. **Let krm-foyer serve TLS, and the gateway verify it.** That hop carries sessions. A
+   [renewed certificate](#a-renewed-certificate) needs no restart.
 5. **Put no authentication in front of krm-foyer's prefixes.** It is the login.
 6. **Send signed-out visitors to the login from the page,** with the helper's
    [`requireSession()`](frontend.md#getting-started-quickly), not from the ingress. It works
    everywhere, and a gate in the ingress [protects nothing more](#how-to-deploy-it).
 7. **Ask [`/auth/check`](#the-check) from the ingress only when a backend of your own must know
-   who the user is,** and use Traefik or nginx for that.
+   who the user is.** There are [recipes](#recipes) for Traefik, nginx and Envoy Gateway.
 
 | Ingress | Routing, streams and login | `/auth/check` |
 | --- | --- | --- |
 | Traefik | Yes | Yes |
 | nginx, configured by you | Yes | Yes, with njs for the login gate |
-| Envoy Gateway | Yes, with `timeouts` | [No](#recipes) |
-| Another gateway on Envoy (Istio, Cilium, Contour) | Not tested. Expect Envoy Gateway's answers | Not tested. Expect no |
+| Envoy Gateway | Yes, with `timeouts` | Yes, [with the page appended](#the-page-appended) |
+| Another gateway on Envoy (Istio, Cilium, Contour) | Not tested. Expect Envoy Gateway's answers | Not tested. It needs external authorization over HTTP that puts a prefix before the page's path |
 | ingress-nginx | Retired by Kubernetes: do not start with it | |
 
-A yes or a no without "not tested" has an e2e spec behind it.
+A yes without "not tested" has an e2e spec behind it.
 
 ## Decision (2026-10-01): both TLS models
 
@@ -43,7 +43,7 @@ krm-foyer supports two ways of being deployed. They are **not** equally safe:
 
 | Model | How | When | What it assumes |
 | --- | --- | --- | --- |
-| **krm-foyer terminates TLS** | Certificate and key are mounted files, for example from cert-manager. Currently a restart loads a changed certificate; automatic reload is planned | Used by the e2e fixture | Nothing beyond the usual: no hop carries a session cookie in plain text |
+| **krm-foyer terminates TLS** | Certificate and key are mounted files, for example from cert-manager. A [renewed pair](#a-renewed-certificate) is served without a restart | Used by the e2e fixture | Nothing beyond the usual: no hop carries a session cookie in plain text |
 | **Behind an ingress** | The ingress or gateway terminates the browser's TLS and forwards to krm-foyer | An organization that routes everything through one ingress, or a team that already manages certificates there | The ingress is trusted, and the hop behind it is protected (see below) |
 
 Behind an ingress, every request on the hop to krm-foyer carries the session cookie, and
@@ -96,6 +96,23 @@ change neither the redirect URI nor the CSRF origin, and watch events must arriv
 without buffering. The existing browser journeys exercise routing and live updates,
 but do not replace those targeted checks.
 
+### A renewed certificate
+
+krm-foyer reads `-tls-cert-file` and `-tls-key-file` again every 10 seconds, and gives a
+changed pair to new connections. Streams, watches and every other open connection go on with
+the certificate they started with. The chart mounts the pair from `tls.secretName`, so
+renewing the Secret is enough; the kubelet takes up to a minute or so to bring it to the pod.
+
+A pair that is missing, broken or does not fit together is never served: krm-foyer keeps the
+one it has and logs an error that says what is wrong, without the key. At startup there is
+none to keep, so such a pair stops krm-foyer. To hear about a renewal that did not happen,
+alert on `krm_foyer_tls_certificate_expiry_timestamp_seconds`, the end of the certificate
+being served ([metrics](bounds.md#what-is-measured)).
+
+Only the certificate and its key are read again. The CA bundles, the session keys and the
+client secret are read at startup. When the new certificate has another CA, the gateway in
+front has to trust that one first.
+
 ## Decision (2026-10-01): sharing one domain with other services
 
 One domain normally serves several things: the application's frontend, krm-foyer, and
@@ -130,13 +147,17 @@ spec:
       # Without this, a gateway built on Envoy cuts each of them after 15 seconds.
       timeouts: { request: 0s }
       backendRefs: [{ name: krm-foyer, port: 443 }]
+    # Krm-Foyer-Identity is krm-foyer's to say, on a route that asks it. Here it is made up.
     - matches:
         - path: { type: PathPrefix, value: /api }
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Krm-Foyer-Identity] }
       backendRefs: [{ name: workspaces-api, port: 8080 }]
     # Static files need no cookie, so the session's never reaches them.
     - filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [Cookie] }
+          requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
 ---
 # The gateway connects to krm-foyer over TLS, and checks its certificate: this hop
@@ -350,8 +371,8 @@ design rejected below: the ingress never sends anything to the API server.
 
 | Situation | Answer |
 | --- | --- |
-| Signed in, and the request may be made | `204`, with `Cache-Control: no-store` |
-| With `?identity=true` | `204` and a `Krm-Foyer-Identity` header: see [identity](#identity-for-a-domain-backend) |
+| Signed in, and the request may be made | `200` with no body, and `Cache-Control: no-store` |
+| With `?identity=true` | `200` and a `Krm-Foyer-Identity` header: see [identity](#identity-for-a-domain-backend) |
 | No session | `401`, the interruption `/k8s` gives: a `Status` for code, a page with a **Sign in** link for a person |
 | No session, `?redirect=true`, and a page load | `302` to `/auth/login?return_to=<page>` |
 | A write without the session's CSRF proof, or from another origin | `403`, `CSRFProofRequired` or `CrossOriginRequest`, as for `/k8s` |
@@ -359,19 +380,45 @@ design rejected below: the ingress never sends anything to the API server.
 | With [several clusters](clusters.md), `?identity=true` that does not name one cluster, as `&cluster=<name>` | `400`; `404` for a name that is not served |
 | An option other than those, or a bad `X-Forwarded-Method` | `400`, so that a typo such as `identity=1` fails loudly |
 
+#### The page appended
+
+Some ingresses, Envoy among them, cannot say in a header which page they ask about: they put a
+prefix before the page's path, and ask with the browser's own method. For them the same check
+is at **`/auth/check/<options>`**, with the page right behind it. The options are those of the
+query, in one path segment:
+
+| The ingress's prefix | The browser asks for | krm-foyer is asked |
+| --- | --- | --- |
+| `/auth/check/redirect=true` | `/admin/x?tab=1` | `/auth/check/redirect=true/admin/x?tab=1` |
+| `/auth/check/identity=true` | `/public/vote` | `/auth/check/identity=true/public/vote` |
+| `/auth/check/identity=true&cluster=team-a` | `/teams/team-a/` | `/auth/check/identity=true&cluster=team-a/teams/team-a/` |
+
+- **It takes every method,** and the check is of that one.
+- **Every answer is the same** as in the table above.
+- **Everything from the slash after the options is the page,** its query included. A page's
+  own `identity=true`, `redirect=true`, `cluster=` or `return_to=` is never an option of the check.
+- **The prefix must have its options.** With `/auth/check` alone, the page's first segment is
+  read in their place, and is a `400` unless it happens to be one. A check without a page is a
+  `400` too, so either mistake shows on the first request.
+
+#### What the check trusts
+
 The check is of **the request the ingress forwards**, not of the check's own request.
 krm-foyer reads three things from it, all of which the browser could equally send to
 krm-foyer itself, so none is trusted for more than that:
 
-- **The method,** from `X-Forwarded-Method`. A method other than `GET` or `HEAD` is a
-  write, and needs what a write to `/k8s` needs: the session's CSRF token in
-  `X-CSRF-Token`, and `Origin` (or `Sec-Fetch-Site: same-origin`) naming krm-foyer's
-  origin. Without the header the check is of a `GET`. Methods are case-sensitive, so
-  `get` is a write. **The ingress must set this header itself** (Traefik always does;
-  the nginx recipe below sets it), or a browser's own copy decides how a write is checked.
-- **The page,** from `X-Forwarded-Uri` (Traefik) or `X-Original-URI` (nginx). It is
-  validated as a local path exactly like `return_to`, and anything else becomes `/`. It
-  only decides where the login returns to.
+- **The method,** from `X-Forwarded-Method`, or the check's own when the page is appended. A
+  method other than `GET` or `HEAD` is a write, and needs what a write to `/k8s` needs: the
+  session's CSRF token in `X-CSRF-Token`, and `Origin` (or `Sec-Fetch-Site: same-origin`)
+  naming krm-foyer's origin. Methods are case-sensitive, so `get` is a write.
+  - At `GET /auth/check` without the header, the check is of a `GET`. **The ingress must set
+    this header itself** (Traefik always does; the nginx recipe below sets it), or a browser's
+    own copy decides how a write is checked.
+  - With the page appended, the header is not needed, and a browser's own copy can only turn a
+    read into a write: a check asked with `POST` is of a write, whatever the header says.
+- **The page,** from `X-Forwarded-Uri` (Traefik) or `X-Original-URI` (nginx), or from the path
+  when it is appended, and then from nowhere else. It is validated as a local path exactly
+  like `return_to`, and anything else becomes `/`. It only decides where the login returns to.
 - **The browser's own headers:** `Cookie`, `Origin`, `X-CSRF-Token`, and the
   `Sec-Fetch-*` headers that decide between a page and a `Status`, and between a
   redirect and a `401`. Only a page load (no `Sec-Fetch-Mode`, or `navigate`, on a `GET`)
@@ -379,7 +426,7 @@ krm-foyer itself, so none is trusted for more than that:
 
 ### Identity for a domain backend
 
-With `?identity=true`, a `204` carries one header, `Krm-Foyer-Identity`: the unpadded
+With `identity=true`, a yes carries one header, `Krm-Foyer-Identity`: the unpadded
 base64url encoding of this JSON.
 
 ```json
@@ -426,15 +473,17 @@ What the deployment must get right, because krm-foyer cannot check it:
 
 - **The ingress removes the browser's copy of `Krm-Foyer-Identity`** before it adds
   krm-foyer's. Traefik's ForwardAuth does this for every header in
-  `authResponseHeaders`; the nginx recipe below overwrites it. The e2e suite sends a
-  forged one through Traefik and checks the backend never sees it.
+  `authResponseHeaders`, and Envoy Gateway for `headersToBackend`; the nginx recipe below
+  overwrites it. The e2e suite sends a forged one through Traefik and Envoy Gateway and checks
+  the backend never sees it.
 - **Only the ingress reaches the backend,** on a route that always asks the check, so
   that nothing can send it a header the check did not write. A NetworkPolicy admitting only
   the ingress to the backend's port is the way to enforce that. Room Pass contained its
   own header trust the same way.
 - **The backend's route asks with `identity=true`.** A page-gate route (no identity)
-  does not remove the header, so a backend behind it would believe whatever the browser
-  sent.
+  does not remove the header by itself, so a backend behind it would believe whatever the
+  browser sent, and so would one that is also reached by a route without a check. The Envoy
+  Gateway recipe, and the `HTTPRoute` it goes beside, remove it on both.
 
 ### Recipes
 
@@ -617,20 +666,96 @@ off-site. The e2e fixture runs this recipe as written here
 front of krm-foyer, and walks a login from a gated page with several parameters, with
 percent-encoding and a literal `+`, and with parameters named like the login's own.
 
-**Envoy: route, but do not ask `/auth/check`.** Envoy's external authorization over HTTP, which
-Envoy Gateway's `SecurityPolicy` (`extAuth.http`) sets up, expects other answers than
-`/auth/check` gives:
+**Envoy Gateway, with a `SecurityPolicy`.** Its external authorization over HTTP
+(`extAuth.http`) asks with the browser's own method, puts `path` before the page's own path and
+query, and takes only a `200` for a yes, so it uses [the form with the page
+appended](#the-page-appended). Beside [the `HTTPRoute`](#decision-2026-10-01-sharing-one-domain-with-other-services)
+and its `BackendTLSPolicy` for krm-foyer, under which Envoy asks the check over verified TLS too,
+the gated pages and the domain backend each have a route and a policy of their own:
 
-| Envoy | So |
-| --- | --- |
-| Takes only a `200` for a yes, and gives the browser any other answer | A signed-in browser gets the check's empty `204` in place of the page |
-| Asks with the method of the browser's request | Every write gets a 404: the check is a `GET` |
-| Does not say which page it asks about, unless in the path of the question | The login returns to `/`, not to the page |
+```yaml
+# Pages behind the login gate. The policy goes before its route, which is open without it.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: workspaces-pages
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: workspaces-pages }]
+  extAuth:
+    # What the check reads. Envoy sends no other header of the browser's.
+    headersToExtAuth: [Cookie, Origin, X-CSRF-Token, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-Site]
+    http:
+      backendRefs: [{ name: krm-foyer, port: 443 }]
+      # Not pathOverride: the login would not know which page to return to.
+      path: /auth/check/redirect=true
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: workspaces-pages
+spec:
+  parentRefs: [{ name: public }]
+  hostnames: [workspaces.example.com]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /admin }
+      # This check says nothing about who the user is, so the browser may not either.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+      backendRefs: [{ name: workspaces-frontend, port: 8443 }]
+---
+# A domain backend that must know who the user is.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: workspaces-domain
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: workspaces-domain }]
+  extAuth:
+    headersToExtAuth: [Cookie, Origin, X-CSRF-Token, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-Site]
+    http:
+      backendRefs: [{ name: krm-foyer, port: 443 }]
+      path: /auth/check/identity=true
+      # Replaces the browser's copy with krm-foyer's.
+      headersToBackend: [Krm-Foyer-Identity]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: workspaces-domain
+spec:
+  parentRefs: [{ name: public }]
+  hostnames: [workspaces.example.com]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /public }
+      # Not Krm-Foyer-Identity here: this comes after the check, and would remove its answer.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Cookie] }
+      backendRefs: [{ name: workspaces-api, port: 8080 }]
+```
 
-It fails closed: nobody gets past it who should not. Gateway API's experimental `ExternalAuth`
-filter asks for a `200` too. The specs in
-[foyer_envoy_test.go](../test/e2e/foyer_envoy_test.go) show each row on Envoy Gateway, and fail
-once `/auth/check` learns to answer Envoy.
+**Ask each route once without signing in, before anyone relies on it, and after every change:** a
+page load at `/admin/` must be a `302` to the login, and `/public/` a `401`. A policy protects only the
+route it names, and one that names none, for a typo in `targetRefs`, leaves the route open to anyone,
+with whatever `Krm-Foyer-Identity` they send. Its status does not tell: on Envoy Gateway 1.10.1 a
+policy changed that way still said `Accepted`. One that is invalid, such as for a Service that does
+not exist, closes its route with a `500`.
+
+Leave `failOpen` out. With it, every request passes unchecked while krm-foyer cannot be
+reached, and the domain backend is given whatever identity the browser made up. Without it,
+nothing passes then. Envoy Gateway cleans a page's path before it asks
+(`//` becomes `/`), and sends a browser that encoded a slash or a backslash in it to the decoded
+path first, so the login returns to that path.
+
+The e2e fixture runs this recipe as written here, but for the host name. Its specs walk a login
+from a gated page with the queries of the nginx ones, try writes without CSRF proof, from
+another origin and claiming to be a `GET`, send forged identities, and stop krm-foyer.
+
+Gateway API's experimental `ExternalAuth` filter asks the same way: a `path` put before the
+page's, the browser's method, and a `200` for a yes. No spec runs it.
 
 ### Recipes for several clusters
 
@@ -705,6 +830,10 @@ spec:
 
 A backend that is about no cluster has one such middleware, for one fixed cluster. The e2e
 fixture runs the nginx recipe as written here, and the Traefik one for two clusters.
+
+**Envoy Gateway, several clusters.** The path is fixed there too, so each cluster has a
+`SecurityPolicy` and a route of its own, with `path: /auth/check/identity=true&cluster=team-a`.
+The fixture does not run this one; unit tests hold the check to the cluster in the options.
 
 ### How to deploy it
 

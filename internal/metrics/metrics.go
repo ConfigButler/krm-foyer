@@ -9,6 +9,7 @@ package metrics
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -32,6 +33,7 @@ type Metrics struct {
 	accessChecks  *prometheus.CounterVec
 	checkSeconds  *prometheus.HistogramVec
 	subjects      *prometheus.CounterVec
+	certExpiry    *prometheus.GaugeVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -153,6 +155,12 @@ func New() *Metrics {
 			Name: "krm_foyer_subject_reviews_total",
 			Help: "SelfSubjectReviews that resolved who a user is to Kubernetes before a shared stream, by result.",
 		}, []string{"result"}),
+		// A vector without labels, so that there is no sample until a certificate is served:
+		// a 0 would read as one that expired in 1970.
+		certExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_tls_certificate_expiry_timestamp_seconds",
+			Help: "When the certificate krm-foyer serves TLS with expires, in seconds since 1970. Absent when it serves plain HTTP.",
+		}, nil),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -170,6 +178,7 @@ func New() *Metrics {
 		m.accessChecks,
 		m.checkSeconds,
 		m.subjects,
+		m.certExpiry,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
@@ -320,4 +329,12 @@ func (m *Metrics) SubjectReview(result string) {
 		return
 	}
 	m.subjects.WithLabelValues(result).Inc()
+}
+
+// TLSCertificateExpiry records when the certificate now being served expires.
+func (m *Metrics) TLSCertificateExpiry(at time.Time) {
+	if m == nil {
+		return
+	}
+	m.certExpiry.WithLabelValues().Set(float64(at.Unix()))
 }

@@ -594,6 +594,7 @@ Names as scraped:
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
+| `krm_foyer_tls_certificate_expiry_timestamp_seconds` | gauge | | When the certificate being served expires, in seconds since 1970; absent when krm-foyer serves plain HTTP. See [a renewed certificate](ingress.md#a-renewed-certificate) |
 
 The `bound` label, and when usage is measured:
 

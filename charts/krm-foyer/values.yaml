@@ -79,7 +79,8 @@ kubernetes:
 
 # A kubernetes.io/tls Secret krm-foyer serves HTTPS with, on port 8443. Empty serves
 # plain HTTP on 8080, which is only acceptable behind an ingress that terminates TLS on
-# the same host: that hop carries session cookies. See docs/ingress.md.
+# the same host: that hop carries session cookies. A renewed Secret is served without a
+# restart. See docs/ingress.md.
 tls:
   secretName: ""
 
