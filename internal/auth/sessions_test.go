@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -900,12 +902,21 @@ func TestALoweredLifetimeEndsWhatIsListed(t *testing.T) {
 
 // The times of the list are in UTC, whatever the zone of the pod.
 func TestTheListIsInUTC(t *testing.T) {
-	zone := time.Local
-	time.Local = time.FixedZone("elsewhere", 3*60*60)
-	t.Cleanup(func() { time.Local = zone })
+	// The zone of a process is read by all of it, so this runs in one of its own.
+	if os.Getenv("TZ") != "Asia/Tokyo" {
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheListIsInUTC$", "-test.v") //nolint:gosec // this test itself
+		child.Env = append(os.Environ(), "TZ=Asia/Tokyo")
+		if out, err := child.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestTheListIsInUTC") {
+			t.Errorf("in another zone: %v\n%s", err, out)
+		}
+		return
+	}
+	if _, offset := time.Now().Zone(); offset == 0 {
+		t.Fatal("the zone is not known here, so this tests nothing")
+	}
 	h, _ := newRecordedHarness(t)
 	resp := h.as(person{h.issuer.URL, "alice"}, firefox).listed()
-	if strings.Contains(resp.body, "+03:00") || strings.Count(resp.body, `Z"`) != 3 {
+	if strings.Contains(resp.body, "+09:00") || strings.Count(resp.body, `Z"`) != 3 {
 		t.Errorf("the list: %s", resp.body)
 	}
 	if got := resp.header.Get("Vary"); got != "Accept" {
