@@ -13,9 +13,11 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,7 +52,8 @@ import (
 // rollout. One clean rollout therefore proves little. The suite does one on each path, which
 // notices a chart that replaces its pods in the wrong way. The measurement, task
 // measure-rollouts, does measuredRollouts on each: a fault that shows in one rollout of ten
-// then shows with a probability of 1 - 0.9^45, 99%.
+// then shows with a probability of 1 - 0.9^45, 99%. E2E_ROLLOUTS is another number, for a
+// first look; the report says what that number is worth.
 const (
 	measuredRollouts = 45
 	answerWithin     = 10 * time.Second
@@ -74,8 +77,14 @@ var _ = Describe("krm-foyer's rollout", Label("foyer"), func() {
 			rollUnderLoad(ctx, path, 1)
 		}, SpecTimeout(5*time.Minute))
 
-		It(fmt.Sprintf("fails none of them in %d rollouts, through %s", measuredRollouts, path.name), Label("rollouts"), func(ctx SpecContext) {
-			rollUnderLoad(ctx, path, measuredRollouts)
+		It("fails none of them in many rollouts, through "+path.name, Label("rollouts"), func(ctx SpecContext) {
+			n := measuredRollouts
+			if fewer := os.Getenv("E2E_ROLLOUTS"); fewer != "" {
+				var err error
+				n, err = strconv.Atoi(fewer)
+				Expect(err).NotTo(HaveOccurred(), "E2E_ROLLOUTS")
+			}
+			rollUnderLoad(ctx, path, n)
 		}, SpecTimeout(2*time.Hour))
 	}
 })
@@ -393,6 +402,10 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
 		By(fmt.Sprintf("rollout %d of %d", i+1, n))
 		// As far into the load's requests as it happens to be, with some before it.
 		time.Sleep(2*time.Second + rand.N(time.Second))
+		// A client counts its retries until a stream was live for 30 seconds, and gives up after
+		// 8. Nobody upgrades every half minute, so each rollout finds clients that start at none.
+		for waited := time.Now(); i > 0 && !settledDown(streams) && time.Since(waited) < healthyResets+10*time.Second; time.Sleep(100 * time.Millisecond) {
+		}
 		this := rollout{Path: path.name, N: i + 1, Began: time.Now()}
 		fx.replacePods(ctx, "krm-foyer", "rollout", "restart", "deployment/krm-foyer")
 		this.Took = time.Since(this.Began)
@@ -509,6 +522,17 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
 		len(elsewhere), elsewhere), ReportEntryVisibilityAlways)
 	Expect(len(failures)).To(BeZero(), "in %d of %d rollouts:\n%s", bad, n, few(failures))
 	Expect(len(elsewhere)).To(BeNumerically("<=", logins/20), "too many logins failed at Dex to say anything of krm-foyer: %v", elsewhere)
+}
+
+// settledDown is whether every stream was live for long enough to start counting its
+// retries from nothing.
+func settledDown(streams []*liveStream) bool {
+	for _, s := range streams {
+		if last := s.last(); last.Synced.IsZero() || !last.Ended.IsZero() || time.Since(last.Synced) < healthyResets {
+			return false
+		}
+	}
+	return true
 }
 
 // envoySaid is what Envoy's access log has of the request marked marker: which pod it was
