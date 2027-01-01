@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -417,14 +419,15 @@ func TestChartRefusesValues(t *testing.T) {
 		"cluster names without clusters": {[]string{"kubernetes.clusterNamePattern=team-.*"}, "kubernetes.clusterNamePattern needs"},
 		"shared watches with several clusters": {[]string{"kubernetes.server=https://api.example/\\{cluster\\}", "sharedWatches.resources={configmaps}"},
 			"sharedWatches needs one API server"},
-		"no replicas":                   {[]string{"replicaCount=0"}, "/replicaCount"},
-		"fewer than no replicas":        {[]string{"replicaCount=-1"}, "/replicaCount"},
-		"a number of replicas in words": {[]string{"replicaCount=two"}, "/replicaCount"},
-		"a misspelt budget":             {[]string{"podDisruptionBudget.enable=false"}, "enable"},
-		"a spread that is no list":      {[]string{"topologySpreadConstraints=none"}, "/topologySpreadConstraints"},
-		"another port on the Service":   {[]string{"service.ports[0].port=9091"}, "ports"},
-		"plain HTTP open to anyone":     {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
-		"an account named by no one":    {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
+		"no replicas":                    {[]string{"replicaCount=0"}, "/replicaCount"},
+		"fewer than no replicas":         {[]string{"replicaCount=-1"}, "/replicaCount"},
+		"a number of replicas in words":  {[]string{"replicaCount=two"}, "/replicaCount"},
+		"more replicas than can be told": {[]string{"replicaCount=9"}, "/replicaCount"},
+		"a misspelt budget":              {[]string{"podDisruptionBudget.enable=false"}, "enable"},
+		"a spread that is no list":       {[]string{"topologySpreadConstraints=none"}, "/topologySpreadConstraints"},
+		"another port on the Service":    {[]string{"service.ports[0].port=9091"}, "ports"},
+		"plain HTTP open to anyone":      {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
+		"an account named by no one":     {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
 		"the pod's account as the shared identity": {
 			[]string{"sharedWatches.resources={configmaps}", "sharedWatches.serviceAccount.name=krm-foyer"},
 			"must not be the pod's own service account",
@@ -804,6 +807,27 @@ func TestChartRefusesAFractionOfAReplica(t *testing.T) {
 	}
 }
 
+// A pod tells a fixed number of others of a logout. In a rollout every old pod may still be
+// stopping, with streams open, beside every new one, so the chart runs half as many.
+func TestChartRunsNoMorePodsThanAreTold(t *testing.T) {
+	source, err := os.ReadFile("../../internal/peers/sender.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := regexp.MustCompile(`\bmaxPeers\s+= (\d+)\n`).FindSubmatch(source)
+	if told == nil {
+		t.Fatal("internal/peers/sender.go says no maxPeers")
+	}
+	others, _ := strconv.Atoi(string(told[1]))
+	most := (others + 1) / 2
+	if got := *render(t, nil, fmt.Sprintf("replicaCount=%d", most)).deployment.Spec.Replicas; int(got) != most {
+		t.Errorf("%d replicas, want %d", got, most)
+	}
+	if out, err := helmTemplate(t, nil, fmt.Sprintf("replicaCount=%d", most+1)); err == nil || !strings.Contains(string(out), "/replicaCount") {
+		t.Errorf("%d replicas: want an error naming /replicaCount, got %v:\n%s", most+1, err, out)
+	}
+}
+
 // preStop.sleep is on by default from Kubernetes 1.30. An older API server refuses the
 // Deployment for a reason that does not say so; the chart does. One replica has no need of it.
 func TestChartSaysWhichKubernetesSeveralReplicasNeed(t *testing.T) {
@@ -897,6 +921,10 @@ func TestChartKeepsThePortBetweenPodsToThePods(t *testing.T) {
 				}
 				if s.Spec.ClusterIP != corev1.ClusterIPNone || s.Spec.Type != "" && s.Spec.Type != corev1.ServiceTypeClusterIP || len(s.Spec.ExternalIPs) > 0 {
 					t.Errorf("Service %s is not headless: %+v", s.Name, s.Spec)
+				}
+				// With addresses of both families, each pod would be listed, and told, twice.
+				if s.Spec.IPFamilyPolicy != nil || len(s.Spec.IPFamilies) > 0 {
+					t.Errorf("Service %s asks for address families: %+v", s.Name, s.Spec)
 				}
 				// A pod that is starting, or stopping, may have streams of the session open.
 				if !s.Spec.PublishNotReadyAddresses {
