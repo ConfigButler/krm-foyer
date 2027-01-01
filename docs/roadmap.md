@@ -34,8 +34,9 @@ The aim is a service that someone outside this repository can deploy, use and op
 4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Until it is built, a longer ID
    token with a matching `-session-absolute-timeout` keeps a page signed in, and the
    [recheck](bounds.md#the-recheck) ends lost cluster access within a minute. Without it, a session
-   that ends costs a page load, and with that every unsaved edit the page did not store itself. It can
-   be built and tested on one replica.
+   that ends costs a page load, and with that every unsaved edit the page did not store itself
+   ([asked of krm-stream](investigations/krm-stream-wishlist.md#15-let-a-draft-survive-a-page-load)).
+   It can be built and tested on one replica.
 5. **Coordination, before more than one replica.** Sessions need no shared storage: they are in
    their cookies. What needs a design is how a callback reaches a login that another process
    started, how the session keys rotate on all of them together, and how the per-session bounds and

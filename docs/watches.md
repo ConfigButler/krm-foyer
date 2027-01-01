@@ -314,9 +314,8 @@ wait for. One could watch RBAC's Roles and Bindings and recheck when they change
 
 The useful version is both: an RBAC watch that rechecks at once, making the common
 revocation immediate, with a long periodic recheck (minutes) behind it, cutting the
-load by as much. krm-stream has its half of that
-([the request](investigations/krm-stream-shared-watches.md#ask-11-let-a-host-trigger-a-recheck));
-the RBAC watch is not built. Until then, the interval is the lever.
+load by as much. krm-stream has its half of that (`gateway.Rechecks`); the RBAC watch is
+not built. Until then, the interval is the lever.
 
 Each replica holds its own shared watches. With several replicas, a scope has at most
 one watch per replica.
