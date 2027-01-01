@@ -46,6 +46,7 @@ func main() {
 		logger.Error("invalid configuration", "err", err)
 		os.Exit(2)
 	}
+	limitMemory(os.Getenv, os.ReadFile, logger)
 	if err := run(cfg, logger); err != nil {
 		logger.Error("krm-foyer stopped", "err", err)
 		os.Exit(1)

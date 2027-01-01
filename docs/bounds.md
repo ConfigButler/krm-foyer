@@ -386,6 +386,13 @@ apart again:
   login and opening one per request cost microseconds (`BenchmarkSealAndOpen` in
   `internal/session`); the rehearsal records the cookie's size with Dex's tokens.
 
+- **The garbage collector knows the container's memory limit.** Go does not read it by itself,
+  and lets the heap grow to about twice what is in use; near the limit, the kernel would kill
+  krm-foyer, and end every stream, over memory that could have been freed. So krm-foyer sets Go's
+  limit to nine tenths of the container's (cgroup v2) when it starts, and logs it. A
+  `GOMEMLIMIT` that is already set is left alone; the chart has no value for one. It is no cap:
+  if what is in use does not fit, krm-foyer slows down and can still be killed.
+
 What is not bounded yet:
 
 - A native watch through `/k8s` whose tab stops reading has no separate write timeout;
