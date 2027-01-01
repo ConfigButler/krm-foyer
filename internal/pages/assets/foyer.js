@@ -10,7 +10,8 @@
 // clusters a path with {cluster} in it.
 import { apiPath } from './config.js';
 
-// The current session's CSRF proof, from /auth/session: {header, token}, or null.
+// The CSRF proof of the person this page is for, from /auth/session: {header, token, issuer,
+// subject}, or null. That person is who was signed in first, and stays: see session().
 let csrf = null;
 
 /**
@@ -18,16 +19,29 @@ let csrf = null;
  * {authenticated: true, email, issuer, subject, displayName, groups, expiresAt,
  * sessionsRecorded}, and connector when the deployment configures one. These are the issuer's
  * claims, for showing; Kubernetes decides access. sessionsRecorded says whether sessions()
- * and signing out everywhere work here.
+ * and logoutEverywhere() work here.
+ *
+ * A page is for one person: the one this names first. Somebody else can sign in in another tab.
+ * Then this names them, and krm-foyer refuses the changes of this page until it is loaded again
+ * (see k8s), so that nothing one person sees and does is done as another.
  */
 export async function session() {
   const res = await fetch('/auth/session', { cache: 'no-store' });
   if (res.status !== 200 && res.status !== 401) {
-    throw new Error(`/auth/session answered ${res.status}`);
+    throw failed('/auth/session', res);
   }
   const s = await res.json();
-  csrf = s.authenticated ? { header: s.csrfHeader, token: s.csrfToken } : null;
+  if (s.authenticated && (!csrf || (s.issuer === csrf.issuer && s.subject === csrf.subject))) {
+    csrf = { header: s.csrfHeader, token: s.csrfToken, issuer: s.issuer, subject: s.subject };
+  }
   return s;
+}
+
+// failed is the error for an answer that is not the one asked for. reason is krm-foyer's own, if
+// it was krm-foyer that refused.
+function failed(url, res) {
+  const reason = res.headers.get('Krm-Foyer-Interruption') || '';
+  return Object.assign(new Error(`${url} answered ${res.status}`), { status: res.status, reason });
 }
 
 /**
@@ -64,52 +78,78 @@ export async function requireSession() {
 }
 
 /**
- * Where this user is signed in: {sessions, total}. Each session is {current, device,
+ * Where this user is signed in: {sessions, more}. Each session is {current, device,
  * signedInAt, lastUsedAt, endsAt}, this browser's first and then the latest; device is such
- * as 'Firefox on Linux'. There are at most 100 of them, and total counts them all. It is an
- * error without a session, where session() says sessionsRecorded: false, and while krm-foyer
+ * as 'Firefox on Linux'. There are at most 100 of them, and more says that there may be others. It
+ * is an error without a session, where session() says sessionsRecorded: false, and while krm-foyer
  * cannot reach its record. krm-foyer has a page that shows the same: /auth/sessions.
  */
 export async function sessions() {
   const res = await fetch('/auth/sessions', { cache: 'no-store', headers: { Accept: 'application/json' } });
   if (res.status !== 200) {
-    throw new Error(`/auth/sessions answered ${res.status}`);
+    throw failed('/auth/sessions', res);
   }
   return res.json();
 }
 
+const loggedOut = '/auth/logged-out';
+
 /**
- * Ends the session, then sends the browser to next. It answers {confirmed}: false when
+ * Ends the session of this browser, then sends it to next. It answers {confirmed}: false when
  * krm-foyer could not make sure that the session has ended for every copy of its cookie,
  * mostly because it cannot reach its record of who is signed in. This browser is signed out
  * then too. The default page says so.
  *
- * {everywhere: true} ends all sessions of this user, in every browser. When krm-foyer cannot
- * say that it did, that is an error, this page stays, and it is safe to try again. If this
- * browser turns out to have no session, perhaps because of such a try, it goes to next, and
- * confirmed is false: krm-foyer could not tell whose sessions to end.
- *
- *   await logout()
- *   await logout('/', { everywhere: true })
+ * While krm-foyer cannot even say who is signed in, this goes to its page /auth/sessions, where
+ * the button to sign out works, and never resolves: the page is on its way out.
  */
-export async function logout(next = '/auth/logged-out', { everywhere = false } = {}) {
-  const url = everywhere ? '/auth/logout/everywhere' : '/auth/logout';
-  const res = await change(url, { method: 'POST' });
-  const confirmed = res.status === 204;
-  const unconfirmed = everywhere ? outcomeOf(res) === 'signed-out' : res.status === 202;
-  if (!confirmed && !unconfirmed) {
-    throw new Error(`${url} answered ${res.status}`);
+export async function logout(next = loggedOut) {
+  mustBeString(next);
+  let res;
+  try {
+    res = await change('/auth/logout', { method: 'POST' }, { whoever: true });
+  } catch (err) {
+    if (err.status !== 503) {
+      throw err;
+    }
+    location.assign('/auth/sessions');
+    return new Promise(() => {});
   }
-  csrf = null;
-  location.assign(next === '/auth/logged-out' && !confirmed ? next + '?confirmed=false' : next);
-  return { confirmed };
+  if (res.status !== 204 && res.status !== 202) {
+    throw failed('/auth/logout', res);
+  }
+  return leave(next, res.status === 204);
 }
 
-async function proof() {
-  if (!csrf) {
-    await session();
+/**
+ * Ends all sessions of the person this page is for, in every browser, then sends this one to
+ * next. When krm-foyer cannot say that it did, that is an error, this page stays, and it is safe
+ * to try again. If this browser turns out to have no session, perhaps because of such a try, it
+ * goes to next, and {confirmed} is false: krm-foyer could not tell whose sessions to end.
+ *
+ * It is a call of its own, and no option of logout(): a helper that does not have it fails, where
+ * it would overlook an option, and sign out only here.
+ */
+export async function logoutEverywhere(next = loggedOut) {
+  mustBeString(next);
+  const url = '/auth/logout/everywhere';
+  const res = await change(url, { method: 'POST' });
+  if (res.status !== 204 && outcomeOf(res) !== 'signed-out') {
+    throw failed(url, res);
   }
-  return csrf ? { [csrf.header]: csrf.token } : {};
+  return leave(next, res.status === 204);
+}
+
+function mustBeString(next) {
+  if (typeof next !== 'string') {
+    throw new TypeError(`where to go next is a URL, as a string; got ${JSON.stringify(next)}`);
+  }
+}
+
+function leave(next, confirmed) {
+  csrf = null;
+  location.assign(next === loggedOut && !confirmed ? next + '?confirmed=false' : next);
+  return { confirmed };
 }
 
 // change sends a request that changes state, with the session's CSRF proof. The proof
@@ -117,14 +157,26 @@ async function proof() {
 // request before it reaches Kubernetes, and says so in the Krm-Foyer-Interruption
 // header, which it never passes on from upstream. Only that refusal is resent, once:
 // a body saying the same could be any API's answer to a request that did arrive.
-async function change(url, init) {
-  const send = async () => fetch(url, { ...init, headers: { ...init.headers, ...(await proof()) } });
-  const res = await send();
+//
+// It is resent only for the same person. If somebody else signed in, the refusal is the answer:
+// what one person asked for must not be done as another. whoever is for signing out of this
+// browser, which is asked by who sits at it.
+async function change(url, init, { whoever = false } = {}) {
+  const send = (proof) => fetch(url, { ...init, headers: { ...init.headers, ...(proof && { [proof.header]: proof.token }) } });
+  if (!csrf) {
+    await session();
+  }
+  const sent = csrf;
+  const res = await send(sent);
   if (res.headers.get('Krm-Foyer-Interruption') !== 'CSRFProofRequired') {
     return res;
   }
-  csrf = null;
-  return send();
+  const now = await session();
+  const same = now.authenticated && sent && now.issuer === sent.issuer && now.subject === sent.subject;
+  if (!same && !whoever) {
+    return res;
+  }
+  return send(now.authenticated && { header: now.csrfHeader, token: now.csrfToken });
 }
 
 // A cluster's name, as krm-foyer and krm-stream have it: it fits one segment of a path, and
@@ -187,6 +239,9 @@ function outcomeOf(res) {
  * Nothing Kubernetes answered is retried: its answer is the answer, and a change that
  * failed is the caller's to make again, after the user has seen why. (A change with a
  * stale CSRF proof never reaches Kubernetes; see change.)
+ *
+ * The reason CSRFProofRequired is krm-foyer's: somebody else has signed in in this browser since
+ * this page was loaded. Nothing was changed. Say so, and offer to load the page again.
  *
  *   await k8s('/api/v1/namespaces/default/configmaps')
  *   await k8s('/api/v1/namespaces/default/configmaps', { cluster: 'team-a' }) // with several: see apiURL

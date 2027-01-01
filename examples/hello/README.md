@@ -74,6 +74,8 @@ Kubernetes answered. Things to keep when you copy this:
   overwritten. Do not take the version from a newer read: it would hide that change.
 - **Send people to `/auth/sessions` to sign out**, where krm-foyer records sessions. That page is
   krm-foyer's own, and lets them sign out here or everywhere. Without a record, `logout()` is all.
+- **Say so when somebody else has signed in** in another tab. krm-foyer's helper then refuses to change
+  anything as them, with the reason `CSRFProofRequired`, until the page is loaded again.
 - **Let the saved note come back through the stream.** The page adopts nothing from the
   answer to a save, so a change made after it can never be overwritten by it.
 - **Make editors once, and keep them.** Rebuilding the list on every change would throw

@@ -61,7 +61,9 @@ function say(message, outcome) {
 // what Kubernetes (or krm-foyer) said, verbatim.
 function report(doing, answer) {
   const said = answer.message ? ` It said: “${answer.message}”` : '';
-  say(`${doing} failed with ${answer.status}. ${explain[answer.outcome]}${said}`, answer.outcome);
+  const means = answer.reason === 'CSRFProofRequired'
+    ? 'Somebody else has signed in in this browser since. Reload the page.' : explain[answer.outcome];
+  say(`${doing} failed with ${answer.status}. ${means}${said}`, answer.outcome);
   if (answer.outcome === 'signed-out') {
     signedOut();
   }
@@ -280,4 +282,8 @@ async function start() {
   say(`${store.ids().length} notes, live: a change made elsewhere shows here as it happens.`, 'ok');
 }
 
-start().catch((err) => say(`krm-foyer could not be reached: ${err.message}`, 'error'));
+start().catch((err) => {
+  say(`krm-foyer could not be reached: ${err.message}`, 'error');
+  // It answered that it cannot say who is signed in. Its own page can sign out even then.
+  $('way-out').hidden = err.status !== 503;
+});

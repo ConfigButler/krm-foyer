@@ -7,7 +7,7 @@
 // stored the request, and no more, so the page never calls that success. And when no answer
 // comes, it says that it does not know, and looks, instead of guessing.
 
-import { session, sessions, login, logout, k8s, apiURL } from '/_foyer/foyer.js';
+import { session, sessions, login, logout, logoutEverywhere, k8s, apiURL } from '/_foyer/foyer.js';
 // krm-stream's browser library, the same file as the hello example's.
 import { LiveResourceStore, applyStreamEvent, connectNativeWatch } from './krm-stream.js';
 
@@ -35,6 +35,9 @@ function signedOut() {
   $('signed-out').hidden = false;
   say('You are signed out. Sign in again to go on; what you typed is kept.', 'signed-out');
 }
+
+// What krm-foyer's refusal CSRFProofRequired means here (see k8s in foyer.js).
+const somebodyElse = 'Nothing was done: somebody else has signed in in this browser since. Reload the page.';
 
 // unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
 // cluster refused its token. /auth/session knows which.
@@ -200,6 +203,10 @@ async function ask() {
     signedOut();
     return;
   }
+  if (answer?.reason === 'CSRFProofRequired') {
+    say(somebodyElse, 'refused');
+    return;
+  }
   if (answer && answer.status < 500 && answer.outcome !== 'conflict') {
     // An answer: nothing was stored, and Kubernetes says why.
     say(`Kubernetes did not take the request. It said: “${answer.message}”`, answer.outcome);
@@ -240,27 +247,29 @@ function sent(typed) {
 // not. krm-foyer's own page, /auth/sessions, offers the same: a page of your own can too.
 async function signOut(s) {
   if (!s.sessionsRecorded) {
-    await leave(false);
+    await leave(logout, '');
     return;
   }
   try {
-    const { total } = await sessions();
-    $('elsewhere').textContent = total > 1 ? `You are signed in ${total} times.` : 'You are signed in only here.';
+    const { sessions: { length }, more } = await sessions();
+    $('elsewhere').textContent = length > 1 || more
+      ? `You are signed in ${more ? 'at least ' : ''}${length} times.` : 'You are signed in only here.';
   } catch {
     $('elsewhere').textContent = ''; // the choice stands without it
   }
   $('sign-out').showModal();
 }
 
-async function leave(everywhere) {
+// leave signs out, with the helper's call for it. An error says that it is not known to be done,
+// for an answer can get lost, and never that it is not done.
+async function leave(call, where) {
   $('sign-out').close();
   try {
-    await logout(undefined, { everywhere });
+    await call();
     draft.forget();
   } catch (err) {
-    say(everywhere
-      ? `It is not confirmed that you are signed out everywhere. Try again in a moment. (${err.message})`
-      : `You are not signed out: ${err.message}`, 'error');
+    say(err.reason === 'CSRFProofRequired' ? somebodyElse
+      : `It is not confirmed that you are signed out${where}. Try again in a moment. (${err.message})`, 'error');
   }
 }
 
@@ -289,8 +298,8 @@ async function start() {
   me = (await whoami.json()).userInfo.username;
   $('who').textContent = s.email;
   $('logout').addEventListener('click', () => signOut(s));
-  $('sign-out-here').addEventListener('click', () => leave(false));
-  $('sign-out-everywhere').addEventListener('click', () => leave(true));
+  $('sign-out-here').addEventListener('click', () => leave(logout, ''));
+  $('sign-out-everywhere').addEventListener('click', () => leave(logoutEverywhere, ' everywhere'));
   $('stay').addEventListener('click', () => $('sign-out').close());
   $('signed-in-as').hidden = false;
   $('signed-in').hidden = false;
@@ -299,4 +308,8 @@ async function start() {
   connect();
 }
 
-start().catch((err) => say(`krm-foyer could not be reached: ${err.message}`, 'error'));
+start().catch((err) => {
+  say(`krm-foyer could not be reached: ${err.message}`, 'error');
+  // It answered that it cannot say who is signed in. Its own page can sign out even then.
+  $('way-out').hidden = err.status !== 503;
+});

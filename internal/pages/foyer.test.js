@@ -18,16 +18,23 @@ const interruptionHeader = 'Krm-Foyer-Interruption';
 const csrfHeader = 'X-CSRF-Token';
 
 // foyer is a fake krm-foyer. Each call of /auth/session hands out a new CSRF token, as
-// signing in again in another tab does. answer(request) answers everything else.
-function foyer(answer) {
+// signing in again in another tab does. answer(request) answers everything else. who() is the
+// subject who is signed in; '' is nobody, and a number the status of a krm-foyer that cannot say.
+function foyer(answer, who = () => 'alice') {
   const sent = [];
   let issued = 0;
   globalThis.location = { pathname: '/', search: '', assign() {} };
   globalThis.fetch = async (url, init = {}) => {
-    const request = { url, method: init.method || 'GET', headers: new Headers(init.headers) };
+    const request = { url, method: init.method || 'GET', headers: new Headers(init.headers), cache: init.cache };
     if (url === '/auth/session') {
+      const subject = who();
+      if (!subject) {
+        return json(401, { authenticated: false });
+      } else if (typeof subject === 'number') {
+        return json(subject, status(subject, 'ServiceUnavailable'));
+      }
       issued++;
-      return json(200, { authenticated: true, email: 'alice@example.com', csrfHeader, csrfToken: `t${issued}` });
+      return json(200, { authenticated: true, issuer: 'https://issuer.example', subject, csrfHeader, csrfToken: `t${issued}` });
     }
     sent.push(request);
     return answer(request);
@@ -109,7 +116,7 @@ test('logout says whether it is confirmed everywhere', async () => {
 });
 
 test('a logout that failed is an error, and the page stays', async () => {
-  for (const code of [200, 403, 500, 503]) {
+  for (const code of [200, 401, 403, 500, 503]) {
     foyer(() => json(code, status(code, 'Refused')));
     let left = false;
     globalThis.location.assign = () => { left = true; };
@@ -123,8 +130,8 @@ test('signing out everywhere is a request of its own, and says so only when it i
   const sent = foyer((r) => (r.headers.get(csrfHeader) === 't1' ? staleProof() : new Response(null, { status: 204 })));
   const went = [];
   globalThis.location.assign = (to) => went.push(to);
-  const { logout } = await helper();
-  assert.deepEqual(await logout('/bye', { everywhere: true }), { confirmed: true });
+  const { logoutEverywhere } = await helper();
+  assert.deepEqual(await logoutEverywhere('/bye'), { confirmed: true });
   assert.deepEqual(went, ['/bye']);
   assert.deepEqual(sent.map((r) => `${r.method} ${r.url} ${r.headers.get(csrfHeader)}`), [
     'POST /auth/logout/everywhere t1',
@@ -140,8 +147,8 @@ test('signing out everywhere that is not confirmed is an error, and the page sta
     foyer(() => json(code, status(code, 'Refused')));
     let left = false;
     globalThis.location.assign = () => { left = true; };
-    const { logout } = await helper();
-    await assert.rejects(logout(undefined, { everywhere: true }), new RegExp(`everywhere answered ${code}`));
+    const { logoutEverywhere } = await helper();
+    await assert.rejects(logoutEverywhere(), new RegExp(`everywhere answered ${code}`));
     assert.equal(left, false);
   }
 });
@@ -151,28 +158,120 @@ test('signing out everywhere without a session leaves the page, and confirms not
   foyer(() => json(401, status(401, 'Unauthorized'), { [interruptionHeader]: 'Unauthorized' }));
   const went = [];
   globalThis.location.assign = (to) => went.push(to);
-  const { logout } = await helper();
-  assert.deepEqual(await logout(undefined, { everywhere: true }), { confirmed: false });
+  const { logoutEverywhere } = await helper();
+  assert.deepEqual(await logoutEverywhere(), { confirmed: false });
   assert.deepEqual(went, ['/auth/logged-out?confirmed=false']);
-  assert.deepEqual(await logout('/bye', { everywhere: true }), { confirmed: false });
+  assert.deepEqual(await logoutEverywhere('/bye'), { confirmed: false });
   assert.equal(went[1], '/bye');
 });
 
-test('logout without the choice never asks for everywhere', async () => {
-  for (const args of [[], ['/bye'], ['/bye', {}], ['/bye', { everywhere: false }], [undefined, undefined]]) {
+// logout({everywhere: true}) is what somebody writes who guesses. It must not sign out only here,
+// and go to a page named "[object Object]".
+test('where to go next is a string, or nothing is sent', async () => {
+  for (const next of [{ everywhere: true }, null, 7, ['/bye'], new URL('https://foyer.example/bye')]) {
     const sent = foyer(() => new Response(null, { status: 204 }));
-    const { logout } = await helper();
-    await logout(...args);
-    assert.deepEqual(sent.map((r) => r.url), ['/auth/logout']);
+    const { logout, logoutEverywhere } = await helper();
+    await assert.rejects(logout(next), TypeError);
+    await assert.rejects(logoutEverywhere(next), TypeError);
+    assert.equal(sent.length, 0);
   }
 });
 
+// The page shows alice. Bob signs in in another tab of the same browser. What alice's page does
+// must not be done as bob, however often she tries, and also after the page asked who is signed in.
+test('a page never acts for somebody who signed in after it was made', async () => {
+  for (const asks of [false, true]) {
+    let who = 'alice';
+    let token = 't1';
+    const sent = foyer((r) => (r.headers.get(csrfHeader) === token ? new Response(null, { status: 204 }) : staleProof()), () => who);
+    let left = false;
+    globalThis.location.assign = () => { left = true; };
+    const { session, k8s, logoutEverywhere } = await helper();
+    assert.equal((await session()).subject, 'alice');
+    who = 'bob';
+    token = 'of bob';
+    if (asks) {
+      assert.equal((await session()).subject, 'bob');
+    }
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'PATCH']) {
+      const answer = await k8s(path, { method, body: {} });
+      assert.deepEqual([answer.status, answer.outcome, answer.reason], [403, 'refused', 'CSRFProofRequired']);
+    }
+    await assert.rejects(logoutEverywhere(), (err) => err.status === 403 && err.reason === 'CSRFProofRequired');
+    assert.equal(left, false);
+    assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), Array(6).fill('t1'), 'every one once, and as alice');
+
+    // Alice again: her page goes on.
+    who = 'alice';
+    token = `t${asks ? 9 : 8}`;
+    assert.equal((await k8s(path, { method: 'POST', body: {} })).status, 204);
+  }
+});
+
+test('the same subject at another issuer is somebody else, and so is nobody', async () => {
+  for (const now of [{ authenticated: true, issuer: 'https://other.example', subject: 'alice', csrfHeader, csrfToken: 'x' }, { authenticated: false }]) {
+    const sent = foyer(staleProof);
+    const { session, k8s } = await helper();
+    await session();
+    const before = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (url === '/auth/session' ? json(now.authenticated ? 200 : 401, now) : before(url, init));
+    assert.equal((await k8s(path, { method: 'POST', body: {} })).status, 403);
+    assert.equal(sent.length, 1);
+  }
+});
+
+// Signing out here is asked by who sits at this browser, whoever is signed in by now.
+test('signing out of this browser works for who is signed in now', async () => {
+  let who = 'alice';
+  const sent = foyer((r) => (r.headers.get(csrfHeader) === 't1' ? staleProof() : new Response(null, { status: 204 })), () => who);
+  const { session, logout } = await helper();
+  await session();
+  who = 'bob';
+  assert.deepEqual(await logout(), { confirmed: true });
+  assert.deepEqual(sent.map((r) => `${r.url} ${r.headers.get(csrfHeader)}`), ['/auth/logout t1', '/auth/logout t2']);
+});
+
+// next can be this very page, which then is for whoever signs in after that.
+test('after signing out, the page is for nobody', async () => {
+  for (const out of ['logout', 'logoutEverywhere']) {
+    let who = 'alice';
+    const sent = foyer(() => new Response(null, { status: 204 }), () => who);
+    const foyerJS = await helper();
+    await foyerJS.session();
+    await foyerJS[out]('#bye');
+    who = 'bob';
+    await foyerJS.k8s(path, { method: 'POST', body: {} });
+    assert.deepEqual(sent.map((r) => r.headers.get(csrfHeader)), ['t1', 't2']);
+  }
+});
+
+// While krm-foyer cannot reach its record, /auth/session is a 503 and gives no proof. The page
+// /auth/sessions has one of its own, and a button.
+test('logout without a proof goes to the page that can, when krm-foyer cannot say who is signed in', async () => {
+  for (const asked of [false, true]) {
+    let who = asked ? 'alice' : 503;
+    const sent = foyer(staleProof, () => who);
+    const { session, logout, logoutEverywhere } = await helper();
+    if (asked) {
+      await session();
+    }
+    who = 503;
+    const gone = new Promise((resolve) => { globalThis.location.assign = resolve; });
+    logout().then(() => assert.fail('it says that it is done'), assert.fail);
+    assert.equal(await gone, '/auth/sessions');
+    await assert.rejects(logoutEverywhere(), (err) => err.status === 503);
+    assert.equal(sent.length, asked ? 2 : 0);
+  }
+  foyer(() => assert.fail('sent'), () => 500);
+  await assert.rejects((await helper()).logout(), /answered 500/);
+});
+
 test('sessions asks for JSON and gives the list; anything but a list is an error', async () => {
-  const list = { sessions: [{ current: true, device: 'Firefox on Linux' }], total: 1 };
+  const list = { sessions: [{ current: true, device: 'Firefox on Linux' }], more: false };
   const sent = foyer(() => json(200, list));
   const { sessions } = await helper();
   assert.deepEqual(await sessions(), list);
-  assert.deepEqual(sent.map((r) => `${r.method} ${r.url} ${r.headers.get('Accept')}`), ['GET /auth/sessions application/json']);
+  assert.deepEqual(sent.map((r) => `${r.method} ${r.url} ${r.headers.get('Accept')} ${r.cache}`), ['GET /auth/sessions application/json no-store']);
   for (const code of [401, 404, 501, 503]) {
     foyer(() => json(code, status(code, 'Refused')));
     await assert.rejects((await helper()).sessions(), new RegExp(`answered ${code}`));
