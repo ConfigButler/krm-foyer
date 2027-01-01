@@ -759,6 +759,27 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+// A session that ended here while the store was down is not in this process's list, though
+// its record is still there: the logout waits to be written.
+func TestTheListLeavesOutALogoutThatWaits(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.pod(), f.pod()
+	cookie, phone := p.start(t, p.user()), p.start(t, p.user())
+	p.way.breakIt()
+	if confirmed, _ := p.end(phone); confirmed {
+		t.Fatal("confirmed")
+	}
+	p.way.repair()
+	s := p.mustLookup(t, cookie)
+	if _, total, err := other.m.Sessions(t.Context(), s); err != nil || total != 2 {
+		t.Fatalf("%d sessions, %v: the logout is written already, so this tests nothing", total, err)
+	}
+	open, total, err := p.m.Sessions(t.Context(), s)
+	if err != nil || total != 1 || len(open) != 1 || open[0].Handle != s.Handle() {
+		t.Errorf("%d of %d sessions, %v: %+v, want only the one that is open", len(open), total, err, open)
+	}
+}
+
 // Ending everywhere ends every session of this person, and of nobody else. A login after it
 // is a new session.
 func TestEndEverywhere(t *testing.T) {
