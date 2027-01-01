@@ -379,6 +379,26 @@ func TestARequestAsksItsOwnQuestion(t *testing.T) {
 	}
 }
 
+// A request is under way while its session ends at the same process. The store said "open" to it
+// before the logout, and that is heard only afterwards: the request is refused.
+func TestALogoutOvertakesAnAnswer(t *testing.T) {
+	f := newRecorded(t)
+	p := f.pod()
+	cookie := p.start(t, p.user())
+	p.way.hold()
+	answer := make(chan error, 1)
+	go func() { _, err := p.lookup(cookie); answer <- err }()
+	eventually(t, "the answer is held", func() bool { return p.way.holds() == 1 })
+	release := p.way.part()
+	if confirmed, _ := p.end(cookie); !confirmed {
+		t.Fatal("the logout is not confirmed")
+	}
+	release()
+	if err := <-answer; !errors.Is(err, ErrNoSession) {
+		t.Errorf("the request: %v, want ErrNoSession", err)
+	}
+}
+
 // asked counts a command the store has run, from now on.
 func (f *recorded) asked(command string) func() int {
 	var mu sync.Mutex

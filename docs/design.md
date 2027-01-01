@@ -707,8 +707,9 @@ person, an index of their open sessions, and a record for each:
   from then on, whatever Valkey says later, and even if an answer from before the logout arrives
   late.
 - **A question waits for its turn** when 32 are under way at a pod. After 1.5 seconds without one
-  the request gets a 503, also for a session that was open a moment ago: a crowd must not keep a
-  session open that ended elsewhere. That is not counted as a Valkey that is down.
+  the request gets a 503, and an open answer ends, also for a session that was open a moment ago: a
+  crowd must not keep a session open that ended elsewhere. That does not count as a Valkey that is
+  down.
 
 **When Valkey cannot be reached,** or this pod alone cannot reach it:
 
@@ -742,8 +743,9 @@ it lasts: a write that is refused never counts as a Valkey that is down.
 - **Somebody who can write to Valkey** can end sessions, by removing records. They can make none,
   and sign in as nobody. But if they kept any record of a session from before its logout, put it
   back under its name, give it any place in the index, and have a copy of that cookie, then that
-  session goes on until it expires, except at a pod that has heard that it ended. So Valkey needs a password, TLS and a NetworkPolicy, and
-  krm-foyer needs [a user of its own](../charts/krm-foyer/README.md#sessions-in-valkey).
+  session goes on until it expires, except at a pod that has heard that it ended. So Valkey needs a
+  password, TLS and a NetworkPolicy, and krm-foyer needs
+  [a user of its own](../charts/krm-foyer/README.md#sessions-in-valkey).
 - **A Valkey that loses data.** If it loses records, those people sign in again. If it loses the
   *removal* of one, such as the last second before a crash, that session is back. So it must write
   to disk at once (`appendfsync always`), and must not make room by removing keys
