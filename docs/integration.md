@@ -187,6 +187,17 @@ everything the page held in memory. So:
 
 `/auth/session` has the end of the session in `expiresAt`, for a page that wants to warn first.
 
+## Signing out
+
+`logout()` of the helper ends the session in this browser. Where `session()` says
+`sessionsRecorded: true`, people can also sign out everywhere. There are two ways to offer that:
+
+- **Link to `/auth/sessions`,** krm-foyer's own page. It lists where the user is signed in, and
+  has both buttons. The hello example does this.
+- **Build it into your page** with `sessions()` and `logout(next, {everywhere: true})`. The
+  environments example does this. Catch the error: it means that signing out everywhere is not
+  confirmed. Say so, and never that it is done.
+
 ## During development: a dev-server proxy
 
 A frontend's development loop is its dev server, with hot reload. The dev server takes the

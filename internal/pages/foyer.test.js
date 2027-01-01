@@ -119,6 +119,64 @@ test('a logout that failed is an error, and the page stays', async () => {
   }
 });
 
+test('signing out everywhere is a request of its own, and says so only when it is done', async () => {
+  const sent = foyer((r) => (r.headers.get(csrfHeader) === 't1' ? staleProof() : new Response(null, { status: 204 })));
+  const went = [];
+  globalThis.location.assign = (to) => went.push(to);
+  const { logout } = await helper();
+  assert.deepEqual(await logout('/bye', { everywhere: true }), { confirmed: true });
+  assert.deepEqual(went, ['/bye']);
+  assert.deepEqual(sent.map((r) => `${r.method} ${r.url} ${r.headers.get(csrfHeader)}`), [
+    'POST /auth/logout/everywhere t1',
+    'POST /auth/logout/everywhere t2',
+  ]);
+});
+
+// 202 is what the other logout answers when it is not confirmed. 404 and 405 are a krm-foyer
+// that does not know how, 501 one without a record, 503 one that cannot reach it. A 401 without
+// krm-foyer's header is somebody else's.
+test('signing out everywhere that is not confirmed is an error, and the page stays', async () => {
+  for (const code of [200, 202, 401, 403, 404, 405, 500, 501, 503]) {
+    foyer(() => json(code, status(code, 'Refused')));
+    let left = false;
+    globalThis.location.assign = () => { left = true; };
+    const { logout } = await helper();
+    await assert.rejects(logout(undefined, { everywhere: true }), new RegExp(`everywhere answered ${code}`));
+    assert.equal(left, false);
+  }
+});
+
+// The first try may have ended everything, and lost its answer. The next finds no session.
+test('signing out everywhere without a session leaves the page, and confirms nothing', async () => {
+  foyer(() => json(401, status(401, 'Unauthorized'), { [interruptionHeader]: 'Unauthorized' }));
+  const went = [];
+  globalThis.location.assign = (to) => went.push(to);
+  const { logout } = await helper();
+  assert.deepEqual(await logout(undefined, { everywhere: true }), { confirmed: false });
+  assert.deepEqual(went, ['/auth/logged-out']);
+});
+
+test('logout without the choice never asks for everywhere', async () => {
+  for (const args of [[], ['/bye'], ['/bye', {}], ['/bye', { everywhere: false }], [undefined, undefined]]) {
+    const sent = foyer(() => new Response(null, { status: 204 }));
+    const { logout } = await helper();
+    await logout(...args);
+    assert.deepEqual(sent.map((r) => r.url), ['/auth/logout']);
+  }
+});
+
+test('sessions asks for JSON and gives the list; anything but a list is an error', async () => {
+  const list = { sessions: [{ current: true, device: 'Firefox on Linux' }], total: 1 };
+  const sent = foyer(() => json(200, list));
+  const { sessions } = await helper();
+  assert.deepEqual(await sessions(), list);
+  assert.deepEqual(sent.map((r) => `${r.method} ${r.url} ${r.headers.get('Accept')}`), ['GET /auth/sessions application/json']);
+  for (const code of [401, 404, 501, 503]) {
+    foyer(() => json(code, status(code, 'Refused')));
+    await assert.rejects((await helper()).sessions(), new RegExp(`answered ${code}`));
+  }
+});
+
 // From the attacker's side: an upstream answers however it likes, but cannot set the
 // header. Whatever the status and body, the helper sends the change exactly once.
 test('an upstream answer is never resent, whatever it says', async () => {

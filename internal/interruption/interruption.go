@@ -79,7 +79,7 @@ func SetHeaders(h http.Header) {
 // tab, and as a Status otherwise. The status code is the same either way.
 func (i *Interruption) Serve(w http.ResponseWriter, r *http.Request) {
 	if isNavigation(r) {
-		i.page(w, r)
+		i.Page(w, r)
 		return
 	}
 	i.Write(w)
@@ -131,8 +131,9 @@ var titles = map[string]string{
 	"ResponseTooLarge":          "Response too large",
 }
 
-// page answers with the interruption as a page, for a person browsing.
-func (i *Interruption) page(w http.ResponseWriter, r *http.Request) {
+// Page answers with the interruption as a page, for a person browsing. Serve decides when;
+// the answer to a form of krm-foyer's own page is always one.
+func (i *Interruption) Page(w http.ResponseWriter, r *http.Request) {
 	data := struct {
 		Status                     int
 		Title, Message, Reason     string

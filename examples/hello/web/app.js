@@ -263,7 +263,6 @@ async function start() {
   $('namespace').textContent = namespace;
   $('raw').href = `/k8s${notes}`;
   $('sign-in').addEventListener('click', () => login());
-  $('logout').addEventListener('click', () => logout());
   $('new-note').addEventListener('submit', create);
 
   const s = await session();
@@ -271,6 +270,8 @@ async function start() {
     $('signed-out').hidden = false;
     return;
   }
+  // krm-foyer's own page offers to sign out here or everywhere, where it can do both.
+  $('logout').addEventListener('click', () => (s.sessionsRecorded ? location.assign('/auth/sessions') : logout()));
   $('who').textContent = s.email;
   $('signed-in-as').hidden = false;
   $('signed-in').hidden = false;

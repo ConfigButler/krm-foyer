@@ -15,9 +15,10 @@ let csrf = null;
 
 /**
  * Who is signed in, from /auth/session: {authenticated: false}, or
- * {authenticated: true, email, issuer, subject, displayName, groups, expiresAt}, and
- * connector when the deployment configures one. These are the issuer's claims, for
- * showing; Kubernetes decides access.
+ * {authenticated: true, email, issuer, subject, displayName, groups, expiresAt,
+ * sessionsRecorded}, and connector when the deployment configures one. These are the issuer's
+ * claims, for showing; Kubernetes decides access. sessionsRecorded says whether sessions()
+ * and signing out everywhere work here.
  */
 export async function session() {
   const res = await fetch('/auth/session', { cache: 'no-store' });
@@ -63,15 +64,44 @@ export async function requireSession() {
 }
 
 /**
+ * Where this user is signed in: {sessions, total}. Each session is {current, device,
+ * signedInAt, lastUsedAt, endsAt}, this browser's first and then the latest; device is such
+ * as 'Firefox on Linux'. There are at most 100 of them, and total counts them all. It is an
+ * error without a session, where session() says sessionsRecorded: false, and while krm-foyer
+ * cannot reach its record. krm-foyer has a page that shows the same: /auth/sessions.
+ */
+export async function sessions() {
+  const res = await fetch('/auth/sessions', { cache: 'no-store', headers: { Accept: 'application/json' } });
+  if (res.status !== 200) {
+    throw new Error(`/auth/sessions answered ${res.status}`);
+  }
+  return res.json();
+}
+
+/**
  * Ends the session, then sends the browser to next. It answers {confirmed}: false when
  * krm-foyer could not reach its record of who is signed in. This browser is signed out then
  * too, and krm-foyer goes on trying, but a copy of its cookie may work until that succeeds.
  * The default page says so.
+ *
+ * {everywhere: true} ends all sessions of this user, in every browser. When krm-foyer cannot
+ * say that it did, that is an error, this page stays, and it is safe to try again. If this
+ * session turns out to have ended already, perhaps by such a try, the browser goes to next,
+ * and confirmed is false: it is signed out, and krm-foyer could not tell whose others to end.
+ *
+ *   await logout()
+ *   await logout('/', { everywhere: true })
  */
-export async function logout(next = '/auth/logged-out') {
-  const res = await change('/auth/logout', { method: 'POST' });
-  if (res.status !== 204 && res.status !== 202) {
-    throw new Error(`/auth/logout answered ${res.status}`);
+export async function logout(next = '/auth/logged-out', { everywhere = false } = {}) {
+  const url = everywhere ? '/auth/logout/everywhere' : '/auth/logout';
+  const res = await change(url, { method: 'POST' });
+  if (everywhere && outcomeOf(res) === 'signed-out') {
+    csrf = null;
+    location.assign(next);
+    return { confirmed: false };
+  }
+  if (res.status !== 204 && (everywhere || res.status !== 202)) {
+    throw new Error(`${url} answered ${res.status}`);
   }
   csrf = null;
   const confirmed = res.status === 204;

@@ -100,3 +100,36 @@ td {
   text-align: left;
   vertical-align: top;
 }
+
+.sessions {
+  list-style: none;
+  padding: 0;
+}
+
+.sessions li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--code-bg);
+}
+
+.sessions .current {
+  margin-left: 0.5rem;
+  color: var(--accent);
+}
+
+.sessions dl {
+  display: grid;
+  grid-template-columns: 6rem 1fr;
+  margin: 0.25rem 0 0;
+}
+
+.sessions dt {
+  color: var(--muted);
+}
+
+.sessions dd {
+  margin: 0;
+}
+
+form p {
+  margin: 0;
+}

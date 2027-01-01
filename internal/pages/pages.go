@@ -33,6 +33,17 @@ func Assets() fs.FS {
 // Render answers with the named page and status. Pages are never cached: they can
 // show who is signed in.
 func Render(w http.ResponseWriter, status int, name string, data any) {
+	render(w, status, name, data, "no-referrer")
+}
+
+// RenderForm is Render for a page with forms that post. A browser that may give no referrer
+// posts them with "Origin: null", which every check of the origin refuses. This tells it to
+// name the page, and only to this origin.
+func RenderForm(w http.ResponseWriter, status int, name string, data any) {
+	render(w, status, name, data, "same-origin")
+}
+
+func render(w http.ResponseWriter, status int, name string, data any, referrer string) {
 	var body bytes.Buffer
 	if err := templates.ExecuteTemplate(&body, name, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -44,7 +55,7 @@ func Render(w http.ResponseWriter, status int, name string, data any) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Security-Policy", CSP)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", referrer)
 	w.WriteHeader(status)
 	_, _ = w.Write(body.Bytes())
 }

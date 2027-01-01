@@ -7,7 +7,7 @@
 // stored the request, and no more, so the page never calls that success. And when no answer
 // comes, it says that it does not know, and looks, instead of guessing.
 
-import { session, login, logout, k8s, apiURL } from '/_foyer/foyer.js';
+import { session, sessions, login, logout, k8s, apiURL } from '/_foyer/foyer.js';
 // krm-stream's browser library, the same file as the hello example's.
 import { LiveResourceStore, applyStreamEvent, connectNativeWatch } from './krm-stream.js';
 
@@ -236,12 +236,36 @@ function sent(typed) {
   say(`Your request for ${typed.name} was received. Follow it below.`, 'ok');
 }
 
+// signOut offers the choice where krm-foyer records sessions, and signs out here where it does
+// not. krm-foyer's own page, /auth/sessions, offers the same: a page of your own can too.
+async function signOut(s) {
+  if (!s.sessionsRecorded) {
+    await leave(false);
+    return;
+  }
+  try {
+    const { total } = await sessions();
+    $('elsewhere').textContent = total > 1 ? `You are signed in ${total} times.` : 'You are signed in only here.';
+  } catch {
+    $('elsewhere').textContent = ''; // the choice stands without it
+  }
+  $('sign-out').showModal();
+}
+
+async function leave(everywhere) {
+  $('sign-out').close();
+  try {
+    await logout(undefined, { everywhere });
+    draft.forget();
+  } catch (err) {
+    say(everywhere
+      ? `It is not confirmed that you are signed out everywhere. Try again in a moment. (${err.message})`
+      : `You are not signed out: ${err.message}`, 'error');
+  }
+}
+
 async function start() {
   $('sign-in').addEventListener('click', () => login());
-  $('logout').addEventListener('click', () => {
-    draft.forget();
-    logout();
-  });
   $('new-request').addEventListener('input', () => draft.save());
   $('new-request').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -264,6 +288,10 @@ async function start() {
   }
   me = (await whoami.json()).userInfo.username;
   $('who').textContent = s.email;
+  $('logout').addEventListener('click', () => signOut(s));
+  $('sign-out-here').addEventListener('click', () => leave(false));
+  $('sign-out-everywhere').addEventListener('click', () => leave(true));
+  $('stay').addEventListener('click', () => $('sign-out').close());
   $('signed-in-as').hidden = false;
   $('signed-in').hidden = false;
   draft.restore();
