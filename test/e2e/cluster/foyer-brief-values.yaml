@@ -6,6 +6,8 @@
 # certificate, public URL and Dex client, with session keys of its own, so a session of
 # one is no session of the other. The suite reaches it on its own NodePort, under
 # the same name.
+# One pod: its specs count to limits exactly, and each pod counts for itself.
+replicaCount: 1
 bounds:
   sessionAbsoluteTimeout: 45s
   sessionCheckInterval: 1s

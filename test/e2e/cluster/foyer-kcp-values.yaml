@@ -4,6 +4,8 @@
 # No clusterNamePattern, on purpose. A workspace's name in a URL is one kcp makes up, so a
 # real deployment cannot list them, and without it only kcp stands between a user and another
 # customer's workspace. That is what the specs are about.
+# One pod, the chart's default: what this release adds is kcp.
+replicaCount: 1
 kubernetes:
   server: https://frontproxy-front-proxy.kcp.svc.cluster.local:6443/clusters/{cluster}
   caConfigMap:

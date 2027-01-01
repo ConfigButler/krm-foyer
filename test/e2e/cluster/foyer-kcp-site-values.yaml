@@ -1,6 +1,8 @@
 # krm-foyer for one kcp workspace, as a site for one customer would have it: a server URL with
 # the workspace's path in it. Installed by kcp.sh on top of foyer-values.yaml, as
 # foyer-path-values.yaml is.
+# One pod, the chart's default: what this release adds is kcp.
+replicaCount: 1
 kubernetes:
   server: https://frontproxy-front-proxy.kcp.svc.cluster.local:6443/clusters/root:acme
   caConfigMap:

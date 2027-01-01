@@ -2,6 +2,8 @@
 # suite's API server as "e2e" and a second one as "other" (other-api.sh), behind one host
 # (api-path.sh). Installed on top of foyer-values.yaml, as the brief one is: the same image,
 # certificate, public URL and Dex client, with session keys and a NodePort of its own.
+# One pod, the chart's default: what this release adds is the clusters.
+replicaCount: 1
 apiPath: /workspaces/{cluster}/data
 kubernetes:
   server: https://api-path.fixture.svc/clusters/{cluster}
