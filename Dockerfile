@@ -12,8 +12,9 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 
 ARG VERSION=dev
-# CGO off: the runtime image has no libc. -trimpath keeps build paths out of the binary.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+# The build cache is shared with the environments example's operator, which compiles the same
+# Kubernetes libraries. CGO off: the runtime image has no libc. -trimpath keeps build paths out of the binary.
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/krm-foyer ./cmd/krm-foyer
 
 # distroless static, nonroot: no shell, no package manager, UID 65532.
