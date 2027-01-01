@@ -55,7 +55,7 @@ var _ = Describe("krm-foyer behind an ingress", Label("foyer"), func() {
 	// Each entry is asked for when its spec runs: the fixture is not loaded before.
 	ingresses := []TableEntry{
 		Entry("nothing in front", func() http.RoundTripper { return fx.client.Transport }),
-		Entry("Traefik", func() http.RoundTripper { return fx.frontDoorTransport }),
+		Entry("Traefik", func() http.RoundTripper { return fx.traefikTransport }),
 		Entry("nginx", func() http.RoundTripper { return fx.nginxTransport }),
 		Entry("Envoy Gateway", func() http.RoundTripper { return fx.envoyTransport }),
 	}

@@ -44,7 +44,7 @@ var pagesToReturnTo = []TableEntry{
 	Entry("with them unencoded", "/admin/edit?return_to=/evil&oidc.login_hint=mallory"),
 }
 
-// docs/auth-check.md's nginx recipe, as the document has it (front-door.sh copies it out
+// docs/auth-check.md's nginx recipe, as the document has it (nginx-door.sh copies it out
 // of the text), in front of the main krm-foyer: a signed-out page load behind the gate
 // goes to krm-foyer's login, and the login brings the browser back to the very page it
 // asked for, whatever that page's query holds.

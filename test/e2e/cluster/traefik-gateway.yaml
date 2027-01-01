@@ -1,0 +1,67 @@
+# The routes of gateway.yaml once more, implemented by Traefik: the same origin, backends and
+# BackendTLSPolicies, on a NodePort only the suite uses. traefik-routes.yaml adds the ones
+# behind /auth/check. traefik-door.sh applies both.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: traefik
+  namespace: fixture
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: https
+      protocol: HTTPS
+      # Traefik's websecure entrypoint (traefik-values.yaml).
+      port: 8443
+      hostname: foyer.localhost
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: front-door-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [fixture, krm-foyer]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hello-traefik
+  namespace: fixture
+spec:
+  parentRefs:
+    - name: traefik
+  hostnames: [foyer.localhost]
+  rules:
+    - filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: [Cookie]
+      backendRefs:
+        - name: hello-web
+          port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: krm-foyer-traefik
+  namespace: krm-foyer
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: fixture
+  hostnames: [foyer.localhost]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /auth}
+        - path: {type: PathPrefix, value: /k8s}
+        - path: {type: PathPrefix, value: /stream}
+        - path: {type: PathPrefix, value: /_foyer}
+      timeouts: {request: 0s}
+      backendRefs:
+        - name: krm-foyer
+          port: 443

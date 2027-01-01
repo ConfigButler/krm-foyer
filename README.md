@@ -28,20 +28,23 @@ In the devcontainer:
 task demo
 ```
 
-This starts a disposable k3d cluster with Dex, krm-foyer and two example applications, and
-forwards them to your machine through VS Code. Open <https://foyer.localhost:8443> and sign in as
-`alice@example.com`, who may edit the notes, or `bob@example.com`, who may only read them. The
-password is `password`. The certificates come from the fixture's own CA, so import `.e2e/ca.crt`
-into your browser or accept the warnings. `task e2e-down` removes it all.
+This starts a disposable k3d cluster with Dex, krm-foyer and an example application behind Envoy
+Gateway, and forwards it to your machine through VS Code. Open <https://foyer.localhost:8443> and
+sign in as `alice@example.com`, who may edit the notes, or `bob@example.com`, who may only read
+them. The password is `password`. The certificates come from the fixture's own CA, so import
+`.e2e/ca.crt` into your browser or accept the warnings. `task e2e-down` removes it all.
 
 The [hello example](examples/hello) is one HTML file and one script with no backend of its own. It
 follows the notes live, and changes them through `/k8s` as the signed-in user; the 403 and 409 it
 shows are Kubernetes' own answers. Open it in two tabs to see a change in one appear in the other,
-and a conflict when both edit the same note. The
-[environments example](examples/environments), at
-[/environments/](https://foyer.localhost:8443/environments/), asks an operator for something and
-follows what becomes of it. [`/_foyer/access`](docs/design.md#what-may-i-do) on the same origin
-shows what Kubernetes lets you do.
+and a conflict when both edit the same note. [`/_foyer/access`](docs/design.md#what-may-i-do) on the
+same origin shows what Kubernetes lets you do. The routes are in
+[gateway.yaml](test/e2e/cluster/gateway.yaml), and [the guide](docs/gateway-api.md) makes them on a
+Gateway of your own.
+
+Two more, each a task of its own: `task demo-environments` adds the
+[environments example](examples/environments), which asks an operator for something and follows what
+becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pass.md).
 
 ## Principles
 

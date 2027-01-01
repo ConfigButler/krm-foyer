@@ -41,9 +41,9 @@ func (f *fixture) browser() *browser { return f.browserVia(f.client.Transport) }
 // briefBrowser reaches the brief krm-foyer, whose sessions end within a minute.
 func (f *fixture) briefBrowser() *browser { return f.browserVia(f.briefTransport) }
 
-// frontDoorBrowser reaches the origin through Traefik, with the routes behind
+// traefikBrowser reaches the origin through Traefik, with the routes behind
 // /auth/check (traefik-routes.yaml) as well as krm-foyer's own.
-func (f *fixture) frontDoorBrowser() *browser { return f.browserVia(f.frontDoorTransport) }
+func (f *fixture) traefikBrowser() *browser { return f.browserVia(f.traefikTransport) }
 
 // nginxBrowser reaches the origin through docs/auth-check.md's nginx recipe.
 func (f *fixture) nginxBrowser() *browser { return f.browserVia(f.nginxTransport) }

@@ -56,7 +56,7 @@ RUN apt-get update \
 # HADOLINT_VERSION      -> https://github.com/hadolint/hadolint/releases
 # HELM_VERSION / HELM_SHA256 -> https://github.com/helm/helm/releases; the checksum is
 #   get.helm.sh/helm-<version>-linux-amd64.tar.gz.sha256sum. The e2e fixture installs
-#   Traefik with it.
+#   krm-foyer and its gateways with it.
 # COSIGN_VERSION        -> https://github.com/sigstore/cosign/releases; release.yml's image
 #   job installs the same version with cosign-installer, so keep the two in step.
 # ORAS_VERSION          -> https://github.com/oras-project/oras/releases

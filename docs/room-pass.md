@@ -155,6 +155,9 @@ under another name. An ID token already issued stays valid at the API server unt
 expires. To shut a participant out, revoke the Participant in Room Pass and let the
 token's lifetime pass, or end the Room.
 
+`task demo-room-pass` starts the fixture's part of this for a browser on your machine, and prints
+how to get the link that the QR code would hold.
+
 ## What the e2e suite runs
 
 [room_pass_test.go](../test/e2e/room_pass_test.go) drives Chromium through the

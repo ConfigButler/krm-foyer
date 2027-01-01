@@ -69,9 +69,6 @@ tasks:
     cmds:
       - task: e2e-up
       - task: e2e-deploy
-      # Not in e2e-deploy: task demo has no use for a second gateway.
-      - test/e2e/cluster/envoy-door.sh
-      - test/e2e/cluster/gateway-guide.sh
       # The suite is behind a build tag so `task test` stays fast. Pending specs are the
       # krm-foyer claims not implemented yet; they are listed, not failed. The specs with kcp
       # have a task of their own.
@@ -89,36 +86,86 @@ tasks:
       - go test -tags e2e -count=1 -timeout 10m ./test/e2e/ -ginkgo.label-filter=kcp {{.CLI_ARGS}}
 
   e2e-up:
-    desc: "Start (or reuse) the e2e fixture: k3d, Dex, an API server that trusts it, and Traefik as the Gateway."
+    desc: "Start (or reuse) the e2e fixture: k3d, Dex, an API server that trusts it, Envoy Gateway and Traefik."
     cmds:
       - test/e2e/cluster/start-cluster.sh
+      - test/e2e/cluster/install-envoy-gateway.sh
       - test/e2e/cluster/install-traefik.sh
 
   e2e-deploy:
-    desc: "Build the image, deploy krm-foyer into the e2e fixture (as cluster-admin bait), put the examples in front of it, and Room Pass's QR login beside it."
+    desc: "Build the images and deploy everything the e2e suite uses: krm-foyer (as cluster-admin bait), the examples, every ingress of the documents, and Room Pass."
     deps: [image, environments-image]
     cmds:
       - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh
       - IMAGE=krm-foyer-environments-operator:{{.VERSION}} test/e2e/cluster/environments.sh
       - test/e2e/cluster/front-door.sh
+      - test/e2e/cluster/traefik-door.sh
+      - test/e2e/cluster/nginx-door.sh
       - test/e2e/cluster/room-pass.sh
+      - test/e2e/cluster/envoy-door.sh
+      - test/e2e/cluster/gateway-guide.sh
 
   demo:
-    desc: "Start the examples in a disposable cluster, for a browser on this machine. task e2e-down removes it."
+    desc: "Start the hello example in a disposable cluster, behind Envoy Gateway, for a browser on this machine. task e2e-down removes it."
+    deps: [image]
     cmds:
-      - task: e2e-up
-      - task: e2e-deploy
-      - |
-        cat <<'EOF'
+      - test/e2e/cluster/start-cluster.sh
+      - test/e2e/cluster/install-envoy-gateway.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh demo
+      - test/e2e/cluster/front-door.sh
+      - silent: true
+        cmd: |
+          cat <<'EOF'
 
-        Open https://foyer.localhost:8443 and sign in at Dex with password "password" as
-          alice@example.com, who may edit the notes, or
-          bob@example.com, who may only read them.
-        At https://foyer.localhost:8443/environments/ either may ask for an environment.
+          Open https://foyer.localhost:8443 and sign in at Dex with password "password" as
+            alice@example.com, who may edit the notes, or
+            bob@example.com, who may only read them.
 
-        The certificates come from the fixture's own CA. Import .e2e/ca.crt into your
-        browser, or accept the warning for foyer.localhost and then for dex.localhost.
-        EOF
+          The certificates come from the fixture's own CA. Import .e2e/ca.crt into your
+          browser, or accept the warning for foyer.localhost and then for dex.localhost.
+
+          task demo-environments adds an example with an operator, and task demo-room-pass
+          shows signing in with a QR code.
+          EOF
+
+  demo-environments:
+    desc: "task demo, with the environments example and its operator beside hello."
+    deps: [image, environments-image]
+    cmds:
+      - test/e2e/cluster/start-cluster.sh
+      - test/e2e/cluster/install-envoy-gateway.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh demo
+      - IMAGE=krm-foyer-environments-operator:{{.VERSION}} test/e2e/cluster/environments.sh
+      - test/e2e/cluster/front-door.sh
+      - silent: true
+        cmd: |
+          cat <<'EOF'
+
+          Open https://foyer.localhost:8443/environments/ and sign in at Dex as
+          alice@example.com or bob@example.com, with password "password".
+          EOF
+
+  demo-room-pass:
+    desc: "Start Room Pass's QR login in front of a small application (docs/room-pass.md), behind Traefik. Takes port 8443 from task demo."
+    deps: [image]
+    cmds:
+      - test/e2e/cluster/start-cluster.sh
+      - test/e2e/cluster/install-traefik.sh
+      - IMAGE={{.IMAGE}}:{{.VERSION}} test/e2e/cluster/deploy-foyer.sh demo
+      - test/e2e/cluster/room-pass.sh
+      - test/e2e/cluster/port-forward.sh traefik
+      - silent: true
+        cmd: |
+          cat <<'EOF'
+
+          The Room's code changes every 30 seconds, and works for two minutes. This prints
+          what its QR code would hold, for a browser on this machine:
+
+            echo "https://room.localhost:8443/join-room?code=$(kubectl --kubeconfig .e2e/kubeconfig \
+              -n room-pass get room e2e -o jsonpath='{.status.validJoinCodes[-1:].code}')"
+
+          task demo, or test/e2e/cluster/port-forward.sh, gives port 8443 back to hello.
+          EOF
 
   e2e-down:
     desc: "Delete the e2e fixture and its generated certificates."

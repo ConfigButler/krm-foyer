@@ -263,6 +263,14 @@ for d in dex test-issuer; do
   fi
 done
 
+# k3s installs the Gateway API CRDs (v1.7.0, standard channel, in the pinned image) with a
+# job of its own, some seconds after the cluster is up. Every gateway here needs them, and
+# none brings them.
+for kind in gatewayclasses gateways httproutes backendtlspolicies; do
+  kubectl wait --for=create "crd/$kind.gateway.networking.k8s.io" --timeout=120s >/dev/null
+  kubectl wait --for=condition=Established "crd/$kind.gateway.networking.k8s.io" --timeout=60s >/dev/null
+done
+
 cat > "$E2E_DIR/env" <<EOF
 CLUSTER_NAME=$CLUSTER_NAME
 SERVER_CONTAINER=$SERVER_CONTAINER

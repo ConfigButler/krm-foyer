@@ -3,6 +3,8 @@
 # (charts/krm-foyer), as four releases: krm-foyer (foyer-values.yaml), and with a file of
 # their own on top krm-foyer-brief (foyer-brief-values.yaml), krm-foyer-path
 # (foyer-path-values.yaml) and krm-foyer-clusters (foyer-clusters-values.yaml).
+# `deploy-foyer.sh demo` deploys the first alone, as a user of the chart would: without the
+# others, the second API server they need, and the bait.
 # Safe to rerun: a Deployment rolls only when the image, the chart, the certificate or a
 # secret changed.
 #
@@ -27,12 +29,12 @@ FOYER_URL="https://$FOYER_HOST:8443"
 NODE_PORT=30443
 # A second krm-foyer whose sessions end within a minute (foyer-brief-values.yaml).
 BRIEF_NODE_PORT=30444
-# docs/auth-check.md's nginx recipe in front of the main krm-foyer (front-door.sh).
+# docs/auth-check.md's nginx recipe in front of the main krm-foyer (nginx-door.sh).
 NGINX_NODE_PORT=30445
 # A third krm-foyer, whose API server is at a path (foyer-path-values.yaml).
 PATH_NODE_PORT=30446
 # A fourth, which serves two clusters (foyer-clusters-values.yaml), and the nginx recipe
-# for a check per cluster in front of it (front-door.sh). 30447 is the second API server's.
+# for a check per cluster in front of it (nginx-door.sh). 30447 is the second API server's.
 CLUSTERS_NODE_PORT=30448
 CLUSTERS_NGINX_NODE_PORT=30449
 # docs/ingress.md's Gateway API recipe on Envoy Gateway, in front of the main krm-foyer
@@ -40,6 +42,9 @@ CLUSTERS_NGINX_NODE_PORT=30449
 ENVOY_NODE_PORT=30455
 # docs/gateway-api.md, followed as it is written (gateway-guide.sh).
 GUIDE_NODE_PORT=30456
+# Traefik, in front of the main krm-foyer (traefik-door.sh) and of Room Pass (room-pass.sh). Its
+# Service has the port from traefik-values.yaml.
+TRAEFIK_NODE_PORT=30457
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -102,6 +107,8 @@ apply create secret tls krm-foyer-tls --cert "$E2E_DIR/foyer/tls.crt" --key "$E2
 # The client secret of the static client in dex.yaml.
 apply create secret generic krm-foyer-oidc --from-literal=client-secret=krm-foyer-e2e-secret
 apply create configmap krm-foyer-issuer-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
+# The same CA, for the gateways that verify krm-foyer (docs/ingress.md's BackendTLSPolicy).
+apply create configmap krm-foyer-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
 # Session keys, one per release, made once and never replaced: a redeploy keeps every
 # session, as an upgrade must.
 for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-session-keys krm-foyer-clusters-session-keys; do
@@ -110,7 +117,7 @@ for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-s
       --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)" >/dev/null
   fi
 done
-kubectl apply -f "$here/foyer-bait.yaml" >/dev/null
+[ "${1:-}" = demo ] || kubectl apply -f "$here/foyer-bait.yaml" >/dev/null
 config_hash="$(cat "$E2E_DIR/foyer/tls.crt" "$E2E_DIR/ca.crt" | sha256sum | cut -c1-16)"
 # install RELEASE VALUES...: the chart, with the image imported above. A new certificate
 # or secret changes the config hash, which restarts the pod.
@@ -130,12 +137,14 @@ install() {
 }
 # The other releases use the main release's service accounts, so it goes first.
 install krm-foyer foyer-values.yaml
-install krm-foyer-brief foyer-values.yaml foyer-brief-values.yaml
-echo "== a second API server, both at a path of one host, and krm-foyer in front of them there"
-"$here/other-api.sh"
-"$here/api-path.sh"
-install krm-foyer-path foyer-values.yaml foyer-path-values.yaml
-install krm-foyer-clusters foyer-values.yaml foyer-clusters-values.yaml
+if [ "${1:-}" != demo ]; then
+  install krm-foyer-brief foyer-values.yaml foyer-brief-values.yaml
+  echo "== a second API server, both at a path of one host, and krm-foyer in front of them there"
+  "$here/other-api.sh"
+  "$here/api-path.sh"
+  install krm-foyer-path foyer-values.yaml foyer-path-values.yaml
+  install krm-foyer-clusters foyer-values.yaml foyer-clusters-values.yaml
+fi
 
 server_ip="${API_SERVER#https://}"
 server_ip="${server_ip%:*}"
@@ -149,6 +158,7 @@ FOYER_CLUSTERS_ADDR=$server_ip:$CLUSTERS_NODE_PORT
 FOYER_CLUSTERS_NGINX_ADDR=$server_ip:$CLUSTERS_NGINX_NODE_PORT
 FOYER_ENVOY_ADDR=$server_ip:$ENVOY_NODE_PORT
 FOYER_GUIDE_ADDR=$server_ip:$GUIDE_NODE_PORT
+FOYER_TRAEFIK_ADDR=$server_ip:$TRAEFIK_NODE_PORT
 FOYER_NAMESPACE=krm-foyer
 FOYER_IMAGE=$tag
 FOYER_SERVICE_ACCOUNT=system:serviceaccount:krm-foyer:krm-foyer

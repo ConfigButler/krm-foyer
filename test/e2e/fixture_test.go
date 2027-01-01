@@ -69,9 +69,10 @@ type fixture struct {
 	// briefTransport reaches the brief krm-foyer, whose sessions end within a minute,
 	// instead of the main one.
 	briefTransport http.RoundTripper
-	// frontDoorTransport reaches krm-foyer's name through Traefik, the front door, as
-	// a browser does: krm-foyer's routes and the application's, on one origin.
-	frontDoorTransport http.RoundTripper
+	// traefikTransport reaches krm-foyer's name through Traefik (traefik-door.sh):
+	// krm-foyer's routes and the application's, on one origin. traefikAddr is where.
+	traefikTransport http.RoundTripper
+	traefikAddr      string
 	// nginxTransport reaches krm-foyer's name through docs/auth-check.md's nginx recipe
 	// (nginx-door.conf), in front of the main krm-foyer.
 	nginxTransport http.RoundTripper
@@ -197,6 +198,7 @@ func loadFixture() *fixture {
 	Expect(env["FOYER_CLUSTERS_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_CLUSTERS_NGINX_ADDR"]).NotTo(BeEmpty(), "FOYER_CLUSTERS_NGINX_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	Expect(env["FOYER_ENVOY_ADDR"]).NotTo(BeEmpty(), "FOYER_ENVOY_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
+	Expect(env["FOYER_TRAEFIK_ADDR"]).NotTo(BeEmpty(), "FOYER_TRAEFIK_ADDR in foyer-env (an older deployment? run task e2e-deploy)")
 	kcp := loadKcp(dir, env["SERVER_CONTAINER"])
 	if kcp != nil {
 		Expect(roots.AppendCertsFromPEM(kcp.ca)).To(BeTrue())
@@ -234,25 +236,23 @@ func loadFixture() *fixture {
 	}
 
 	return &fixture{
-		cluster:         e2e,
-		other:           other,
-		kcp:             kcp,
-		dir:             dir,
-		dexIssuer:       env["DEX_ISSUER"],
-		serverContainer: env["SERVER_CONTAINER"],
-		testIssuer:      env["TEST_ISSUER"],
-		signingKey:      key.(*rsa.PrivateKey),
-		foyerURL:        env["FOYER_URL"],
-		foyerAddr:       env["FOYER_ADDR"],
-		foyerNamespace:  env["FOYER_NAMESPACE"],
-		foyerAccount:    env["FOYER_SERVICE_ACCOUNT"],
-		sharedAccount:   env["FOYER_SHARED_ACCOUNT"],
-		sharedNamespace: env["FOYER_SHARED_NAMESPACE"],
-		briefTransport:  transportTo(env["FOYER_BRIEF_ADDR"]),
-		// The front door: Traefik, through the port-forward on this container's
-		// loopback (port-forward.sh), under the same name as krm-foyer, as a browser
-		// reaches it.
-		frontDoorTransport:     transportTo(net.JoinHostPort("127.0.0.1", foyer.Port())),
+		cluster:                e2e,
+		other:                  other,
+		kcp:                    kcp,
+		dir:                    dir,
+		dexIssuer:              env["DEX_ISSUER"],
+		serverContainer:        env["SERVER_CONTAINER"],
+		testIssuer:             env["TEST_ISSUER"],
+		signingKey:             key.(*rsa.PrivateKey),
+		foyerURL:               env["FOYER_URL"],
+		foyerAddr:              env["FOYER_ADDR"],
+		foyerNamespace:         env["FOYER_NAMESPACE"],
+		foyerAccount:           env["FOYER_SERVICE_ACCOUNT"],
+		sharedAccount:          env["FOYER_SHARED_ACCOUNT"],
+		sharedNamespace:        env["FOYER_SHARED_NAMESPACE"],
+		briefTransport:         transportTo(env["FOYER_BRIEF_ADDR"]),
+		traefikTransport:       transportTo(env["FOYER_TRAEFIK_ADDR"]),
+		traefikAddr:            env["FOYER_TRAEFIK_ADDR"],
 		nginxTransport:         transportTo(env["FOYER_NGINX_ADDR"]),
 		envoyTransport:         transportTo(env["FOYER_ENVOY_ADDR"]),
 		guideTransport:         transportTo(env["FOYER_GUIDE_ADDR"]),

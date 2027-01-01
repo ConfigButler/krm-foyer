@@ -8,7 +8,7 @@ Beside the [hello example](../hello), which edits, this one shows **work that ta
 another API group and with a controller of its own. krm-foyer needed no change for it.
 
 ```bash
-task demo   # from the repository root; task e2e-down removes it
+task demo-environments   # from the repository root; task e2e-down removes it
 ```
 
 Then open <https://foyer.localhost:8443/environments/> and sign in with password `password` as

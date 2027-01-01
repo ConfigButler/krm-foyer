@@ -1,8 +1,8 @@
-# Traefik for the e2e fixture: the official chart, here as a Gateway API implementation only. install-traefik.sh installs it with Helm.
+# Traefik for the e2e fixture: the official chart, which install-traefik.sh installs with Helm.
 #
-# The fixture's routing is Gateway API (gateway.yaml): a Gateway and HTTPRoutes, the
-# portable form docs/ingress.md recommends. traefik-routes.yaml adds the routes behind
-# /auth/check, in Traefik's own IngressRoute, as docs/auth-check.md's recipe has them.
+# Its routes are Gateway API (traefik-gateway.yaml), and Traefik's own IngressRoutes for what is
+# behind /auth/check, as docs/auth-check.md's recipe has them (traefik-routes.yaml), and for
+# Room Pass (room-pass/routes.yaml).
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
@@ -31,7 +31,7 @@ providers:
   kubernetesIngress:
     enabled: false
 
-# The fixture defines its own Gateway (gateway.yaml), so the listener, its certificate and
+# The fixture defines its own Gateway (traefik-gateway.yaml), so the listener, its certificate and
 # the routes it admits are all in one file next to the routes.
 gateway:
   enabled: false
@@ -54,12 +54,13 @@ ports:
   websecure:
     port: 8443
     exposedPort: 443
+    # Where the suite reaches it (FOYER_TRAEFIK_ADDR in foyer-env; deploy-foyer.sh).
+    nodePort: 30457
 
-# k3s's ServiceLB is disabled, so a LoadBalancer would stay pending. A browser reaches
-# Traefik through kubectl port-forward (port-forward.sh).
+# k3s's ServiceLB is disabled, so a LoadBalancer would stay pending.
 service:
   spec:
-    type: ClusterIP
+    type: NodePort
 
 accessLog:
   enabled: true

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Puts the examples in front of krm-foyer, so a person can use them from a browser:
-# the hello example's resources and grants, a file server for the pages (hello-web.yaml) of
-# hello and of the environments example (environments.sh has the rest of that), and
-# the front door, a Gateway with two HTTPRoutes (gateway.yaml) that Traefik implements
-# (install-traefik.sh). Then port-forward.sh forwards Traefik and Dex to this container's
-# loopback, where a browser finds https://foyer.localhost:8443. Run after deploy-foyer.sh;
-# safe to rerun.
+# Puts the hello example in front of krm-foyer, so a person can use it from a browser: its
+# resources and grants, a file server for its pages (hello-web.yaml), which serves the
+# environments example's too once environments.sh has run, and the front door, a Gateway with
+# two HTTPRoutes (gateway.yaml) on Envoy Gateway. Then port-forward.sh forwards that and Dex to
+# this container's loopback, where a browser finds https://foyer.localhost:8443. Run after
+# install-envoy-gateway.sh and deploy-foyer.sh; safe to rerun.
 set -euo pipefail
 
 # The same nginx as the test issuer in start-cluster.sh.
@@ -18,8 +17,6 @@ E2E_DIR="${E2E_DIR:-$repo/.e2e}"
 [ -f "$E2E_DIR/foyer-env" ] || { echo "krm-foyer is not deployed; run task e2e-deploy first" >&2; exit 1; }
 # shellcheck source=/dev/null
 . "$E2E_DIR/foyer-env"
-# shellcheck source=recipe.sh
-. "$here/recipe.sh"
 export KUBECONFIG="$E2E_DIR/kubeconfig"
 
 echo "== the hello example's resources"
@@ -48,14 +45,12 @@ kubectl -n fixture delete configmap front-door fixture-ca --ignore-not-found >/d
 apply() { kubectl -n fixture "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
 apply create configmap hello-web-config --from-file=nginx.conf="$here/hello-web-nginx.conf"
 apply create configmap hello-web --from-file="$hello/web"
-# At /environments/, with the style and the vendored library it shares with hello.
-environments="$repo/examples/environments/web"
-apply create configmap environments-web --from-file="$environments" \
-  --from-file="$hello/web/style.css" --from-file="$hello/web/krm-stream.js"
+# The environments example's pages, when environments.sh made them.
+environments="$(kubectl -n fixture get configmap environments-web --ignore-not-found -o jsonpath='{.data}')"
 # Its certificate is from start-cluster.sh; the Gateway checks it against the fixture CA.
 apply create secret tls hello-web-tls --cert "$E2E_DIR/tls/hello-web.crt" --key "$E2E_DIR/tls/hello-web.key"
 apply create configmap hello-web-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
-config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$environments"/* "$E2E_DIR/tls/hello-web.crt" | sha256sum | cut -c1-16)"
+config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$E2E_DIR/tls/hello-web.crt" - <<<"$environments" | sha256sum | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/hello-web.yaml" \
   | kubectl apply -f - >/dev/null
 if ! kubectl -n fixture rollout status deployment/hello-web --timeout=120s; then
@@ -68,9 +63,15 @@ echo "== front door: Gateway and routes"
 # The same certificate as krm-foyer: the Gateway answers for the same public name.
 apply create secret tls front-door-tls --cert "$E2E_DIR/foyer/tls.crt" --key "$E2E_DIR/foyer/tls.key"
 kubectl apply -f "$here/gateway.yaml" >/dev/null
+# The first time, Envoy's image is pulled before the Gateway is Programmed.
+if ! kubectl -n fixture wait --for=condition=Programmed gateway/front-door --timeout=180s >/dev/null; then
+  kubectl -n fixture describe gateway/front-door >&2
+  kubectl -n envoy-gateway-system get pods,services >&2
+  kubectl -n envoy-gateway-system logs deployment/envoy-gateway --tail=30 >&2
+  exit 1
+fi
 # Accepted: the Gateway admitted the route. ResolvedRefs: its backends, and their
 # BackendTLSPolicies' CAs, were found.
-kubectl -n fixture wait --for=condition=Programmed gateway/front-door --timeout=60s >/dev/null
 for route in fixture/hello krm-foyer/krm-foyer; do
   for condition in Accepted ResolvedRefs; do
     kubectl -n "${route%/*}" wait --for=jsonpath="{.status.parents[0].conditions[?(@.type==\"$condition\")].status}"=True \
@@ -78,64 +79,15 @@ for route in fixture/hello krm-foyer/krm-foyer; do
   done
 done
 
-echo "== front door: Traefik's routes behind /auth/check"
-# ForwardAuth verifies krm-foyer by the fixture CA. Both keys, as Traefik reads either.
-kubectl -n fixture create secret generic foyer-check-ca \
-  --from-file=ca.crt="$E2E_DIR/ca.crt" --from-file=tls.ca="$E2E_DIR/ca.crt" \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl apply -f "$here/traefik-routes.yaml" >/dev/null
-
-echo "== the nginx recipe, in front of krm-foyer on a NodePort"
-# docs/auth-check.md's nginx recipe as the document has it: its nginx block, and its njs
-# script, copied out of the document, so a spec of the recipe is a spec of the text.
-stage="$E2E_DIR/nginx-door"
-mkdir -p "$stage"
-for_clusters() { sed 's/krm-foyer\.krm-foyer\.svc/krm-foyer-clusters.krm-foyer.svc/'; }
-recipe auth-check.md nginx "nginx, krm-foyer's own prefixes." > "$stage/prefixes.conf"
-recipe auth-check.md nginx "nginx, \`auth_request\`." > "$stage/recipe.conf"
-recipe auth-check.md js "nginx, \`auth_request\`." > "$stage/foyer.js"
-for_clusters < "$stage/prefixes.conf" > "$stage/prefixes-clusters.conf"
-recipe auth-check.md nginx "nginx, several clusters." | for_clusters > "$stage/recipe-clusters.conf"
-apply create configmap nginx-door \
-  --from-file=nginx.conf="$here/nginx-door.conf" \
-  --from-file=prefixes.conf="$stage/prefixes.conf" --from-file=prefixes-clusters.conf="$stage/prefixes-clusters.conf" \
-  --from-file=recipe.conf="$stage/recipe.conf" --from-file=recipe-clusters.conf="$stage/recipe-clusters.conf" \
-  --from-file=foyer.js="$stage/foyer.js" \
-  --from-file=ca.crt="$E2E_DIR/ca.crt"
-config_hash="$(cat "$here"/nginx-door* "$stage"/* "$E2E_DIR/ca.crt" "$E2E_DIR/foyer/tls.crt" | sha256sum | cut -c1-16)"
-sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/nginx-door.yaml" \
-  | kubectl apply -f - >/dev/null
-if ! kubectl -n fixture rollout status deployment/nginx-door --timeout=120s; then
-  kubectl -n fixture describe pods -l app=nginx-door >&2
-  kubectl -n fixture logs deployment/nginx-door --tail=50 >&2 || true
-  exit 1
-fi
-
 echo "== port-forwards"
 "$here/port-forward.sh"
-# Through the forward, as a browser: the example's page, and /auth/ reaching krm-foyer
-# (which answers 401 to a browser with no session).
+# As a browser: the example's page, and /auth/ reaching krm-foyer (which answers 401 to a
+# browser with no session).
 front() { curl -sS --cacert "$E2E_DIR/ca.crt" --resolve "foyer.localhost:8443:127.0.0.1" "$@"; }
 front -f https://foyer.localhost:8443/ | grep -q '<title>Hello, krm-foyer</title>'
-front -f https://foyer.localhost:8443/environments/ | grep -q '<title>Environments</title>'
+if [ -n "$environments" ]; then
+  front -f https://foyer.localhost:8443/environments/ | grep -q '<title>Environments</title>'
+fi
 code="$(front -o /dev/null -w '%{http_code}' https://foyer.localhost:8443/auth/session)"
 [ "$code" = 401 ] || { echo "the front door does not reach krm-foyer (/auth/session: $code)" >&2; exit 1; }
-# Traefik's routes ask krm-foyer first: a signed-out fetch is its 401, a page load its
-# redirect to the login. Anything else is a route or a ForwardAuth that does not work.
-# Traefik takes a moment to load new routes, and until then the Gateway's catch-all
-# answers, so this waits up to 30 seconds for each.
-expect_code() {
-  local path="$1" want="$2" what="$3" code=""
-  for _ in $(seq 1 30); do
-    code="$(front -o /dev/null -w '%{http_code}' "https://foyer.localhost:8443$path")"
-    [ "$code" = "$want" ] && return 0
-    sleep 1
-  done
-  echo "$path is not $what (signed out: $code, want $want)" >&2
-  exit 1
-}
-expect_code /public/whoami 401 "behind /auth/check"
-expect_code /members/ 302 "behind the login gate"
-expect_code /teams/e2e/whoami 401 "behind /auth/check for the cluster e2e"
-expect_code /teams/other/whoami 401 "behind /auth/check for the cluster other"
-echo "the hello example is at $FOYER_URL, and the environments example at $FOYER_URL/environments/"
+echo "the hello example is at $FOYER_URL"

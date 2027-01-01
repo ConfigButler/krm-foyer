@@ -354,7 +354,7 @@ var _ = Describe("A user with a large token", Label("foyer"), func() {
 			Expect(len(a.Body)).To(BeNumerically(">", 3400))
 		},
 		Entry("the nginx recipe", func() *browser { return fx.nginxBrowser() }, "/public/whoami"),
-		Entry("the Traefik recipe", func() *browser { return fx.frontDoorBrowser() }, "/public/whoami"),
+		Entry("the Traefik recipe", func() *browser { return fx.traefikBrowser() }, "/public/whoami"),
 		Entry("the recipes on Envoy Gateway", func() *browser { return fx.envoyBrowser() }, "/public/whoami"),
 	)
 

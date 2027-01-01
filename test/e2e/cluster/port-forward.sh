@@ -2,7 +2,7 @@
 # Forwards the two things a browser needs to this container's loopback, the way
 # gitops-reverser's hack/e2e/setup-port-forwards.sh does:
 #
-#   127.0.0.1:8443  Traefik, the front door: the hello example and krm-foyer, https://foyer.localhost:8443
+#   127.0.0.1:8443  the front door: the hello example and krm-foyer, https://foyer.localhost:8443
 #   127.0.0.1:5556  Dex, https://dex.localhost:5556
 #
 # Browsers resolve *.localhost to loopback. In a VS Code devcontainer, VS Code forwards
@@ -13,7 +13,9 @@
 # Each forward is detached with setsid so it outlives this shell, and is always
 # restarted: kubectl port-forward follows one pod, and a rolled pod ends it.
 #
-# `port-forward.sh dex` leaves Traefik out, for a fixture without a front door.
+# `port-forward.sh dex` leaves the front door out, for a fixture without one.
+# `port-forward.sh traefik` has Traefik on 8443 instead, for Room Pass in a browser
+# (https://room.localhost:8443, room-pass.sh).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +27,8 @@ export KUBECONFIG="$E2E_DIR/kubeconfig"
 forward() {
   local namespace="$1" service="$2" ports="$3" name="$4" path="$5" log="$E2E_DIR/port-forward-$2.log"
   local port="${ports%:*}"
-  pkill -f "kubectl port-forward .*svc/$service $ports" 2>/dev/null || true
+  # Whatever Service it was for: the front door and Traefik take turns on 8443.
+  pkill -f "kubectl port-forward .*svc/[^ ]+ $port:" 2>/dev/null || true
   # Wait for the old forward to let go of the port.
   for _ in $(seq 1 20); do
     timeout 1 bash -c "echo >/dev/tcp/127.0.0.1/$port" 2>/dev/null || break
@@ -53,6 +56,9 @@ forward() {
 }
 
 forward fixture dex 5556:5556 dex.localhost /.well-known/openid-configuration
-[ "${1:-}" != dex ] || exit 0
-# Traefik's Service answers on 443; the browser's origin keeps port 8443.
-forward traefik-system traefik 8443:443 foyer.localhost /
+# Both Services answer on 443; the browser's origin keeps port 8443.
+case "${1:-}" in
+  dex) ;;
+  traefik) forward traefik-system traefik 8443:443 room.localhost /room/ ;;
+  *) forward envoy-gateway-system front-door 8443:443 foyer.localhost / ;;
+esac

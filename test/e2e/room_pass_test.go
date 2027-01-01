@@ -358,8 +358,8 @@ func (r roomFixture) replaceFoyer(ctx context.Context) {
 	}).WithTimeout(2 * time.Minute).Should(Succeed())
 }
 
-// client reaches both of the Room's hosts through the front door's port-forward, as a
-// browser does, and follows no redirect.
+// client reaches both of the Room's hosts through Traefik, as the browser does, and follows
+// no redirect.
 func (r roomFixture) client() *http.Client {
 	GinkgoHelper()
 	roots := x509.NewCertPool()
@@ -371,9 +371,8 @@ func (r roomFixture) client() *http.Client {
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				_, port, _ := net.SplitHostPort(addr)
-				return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, fx.traefikAddr)
 			},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

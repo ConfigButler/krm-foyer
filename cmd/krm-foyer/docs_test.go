@@ -20,7 +20,7 @@ func TestIngressVersionsAreTheFixtures(t *testing.T) {
 	doc := read("../../docs/ingress.md")
 	const cluster = "../../test/e2e/cluster/"
 	for _, tc := range []struct{ name, documented, file, pinned string }{
-		{"Envoy Gateway", `Envoy Gateway (\d+\.\d+\.\d+) \|`, cluster + "envoy-door.sh", `envoyproxy/gateway:v(\d+\.\d+\.\d+)@`},
+		{"Envoy Gateway", `Envoy Gateway (\d+\.\d+\.\d+) \|`, cluster + "install-envoy-gateway.sh", `envoyproxy/gateway:v(\d+\.\d+\.\d+)@`},
 		{"Traefik", `\| Traefik (\d+\.\d+\.\d+) \|`, cluster + "traefik-values.yaml", `versionOverride: v(\d+\.\d+\.\d+)`},
 		{"nginx", `\| nginx (\d+\.\d+\.\d+), `, cluster + "front-door.sh", `NGINX_IMAGE="nginx:(\d+\.\d+\.\d+)-`},
 		{"Kubernetes", `Kubernetes (\d+\.\d+\.\d+) \(k3s\)`, cluster + "start-cluster.sh", `rancher/k3s:v(\d+\.\d+\.\d+)-`},
