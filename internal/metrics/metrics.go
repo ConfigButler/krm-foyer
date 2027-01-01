@@ -183,7 +183,8 @@ func New() *Metrics {
 		noticesSent: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_logout_notices_total",
 			Help: "Attempts to tell another pod that a session's responses end, after a logout or a new login in the same browser, " +
-				"by result: one for each pod and attempt, and one for an attempt that found no pod to tell.",
+				"by result: one for each pod and attempt, one for a lookup of the pods that failed, and one for each notice " +
+				"left out because there were too many.",
 		}, []string{"result"}),
 		noticesCame: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_logout_notices_received_total",

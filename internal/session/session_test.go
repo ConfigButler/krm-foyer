@@ -671,6 +671,24 @@ func TestEndSaysWhoseResponsesEnded(t *testing.T) {
 	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c, other))
 	expect("a logout with two sessions' cookies", handle, otherHandle)
 
+	// A browser holds one. A request made by hand does not become a notice for each.
+	var many []*http.Cookie
+	var open []func() bool
+	for range 50 {
+		many = append(many, h.start(t, h.user()))
+		open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, many[len(many)-1])))
+	}
+	h.m.End(httptest.NewRecorder(), request(http.MethodPost, many...))
+	if n := len(*heard); n != 4 {
+		t.Errorf("a logout with 50 sessions' cookies told of %d, want 4", n)
+	}
+	for i, live := range open {
+		if live() {
+			t.Errorf("session %d of the 50 has a response open here", i)
+		}
+	}
+	*heard = nil
+
 	h.m.End(httptest.NewRecorder(), request(http.MethodPost))
 	h.m.End(httptest.NewRecorder(), request(http.MethodPost, presented("garbage")))
 	expect("a logout without a session")

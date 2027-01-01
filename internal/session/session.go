@@ -229,13 +229,20 @@ func (m *Manager) Watch(ctx context.Context, s Session) (live func() bool) {
 	return func() bool { return !ended.Load() && m.now().Before(s.Expires) }
 }
 
+// maxTold is how many sessions of one request Ended hears of. A browser holds one cookie of
+// this name; a request with hundreds is made by hand, and must not become hundreds of notices
+// to every pod.
+const maxTold = 4
+
 // endOpen ends the open responses of every session r's cookies hold, and tells Ended of
-// those that are live. An expired one has nothing open, here or anywhere.
+// those that are live, up to maxTold. An expired one has nothing open, here or anywhere.
 func (m *Manager) endOpen(r *http.Request) {
+	told := 0
 	for _, c := range r.CookiesNamed(CookieName) {
 		if s, err := m.unseal(c.Value); err == nil {
 			m.open.end(s.Handle())
-			if m.ended != nil && m.now().Before(s.Expires) {
+			if m.ended != nil && told < maxTold && m.now().Before(s.Expires) {
+				told++
 				m.ended(s.Handle())
 			}
 		}

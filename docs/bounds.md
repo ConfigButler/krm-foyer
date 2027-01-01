@@ -394,6 +394,9 @@ apart again:
   limit to nine tenths of the container's (cgroup v2) when it starts, and logs it. A
   `GOMEMLIMIT` that is already set is left alone; the chart has no value for one. It is no cap:
   if what is in use does not fit, krm-foyer slows down and can still be killed.
+- **What [telling other pods](design.md#telling-the-other-pods) of logouts costs** is bounded by
+  the sessions and pods it tells at once. At that bound, 1000 logouts within 3 seconds and 15
+  other pods that all accept and never answer, it was measured at about 150 MiB.
 
 What is not bounded yet:
 
@@ -702,5 +705,5 @@ Rules of thumb for tuning:
   are another cause.
 - **With several pods, `krm_foyer_logout_notices_total{result="failed"}` should rise only in a
   rollout,** when DNS still lists a pod that is gone. One that keeps rising means streams that
-  outlive a logout; the log names the pod. A `refused` one is a pod with other session keys, a
+  outlive a logout; the log names the pod, at most once in 10 seconds. A `refused` one is a pod with other session keys, a
   clock a minute off, or something that should not reach that port.

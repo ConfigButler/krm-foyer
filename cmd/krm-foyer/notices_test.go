@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -286,8 +287,11 @@ func TestRunSendsTheSecondNoticeWhenItStops(t *testing.T) {
 
 	port := freePort(t)
 	arrived := make(chan struct{}, 10)
+	var answered, slow atomic.Int32
 	other := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		arrived <- struct{}{}
+		time.Sleep(time.Duration(slow.Load()) * time.Millisecond)
+		answered.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.2:"+port)
@@ -334,10 +338,20 @@ func TestRunSendsTheSecondNoticeWhenItStops(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	time.Sleep(50 * time.Millisecond) // accepted by now
+	slow.Store(1000)
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	wait("the second notice")
+	// The pod still has requests to answer, and streams that may be somebody's who signs out
+	// elsewhere: it goes on hearing of logouts.
+	if resp, err := get("http://127.0.0.1:" + port + peers.Path); err != nil {
+		t.Errorf("it stopped listening for notices before the origin stopped: %v", err)
+	} else {
+		_ = resp.Body.Close()
+	}
+	// With the origin done, it still waits for the answer.
+	_ = conn.Close()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -345,6 +359,9 @@ func TestRunSendsTheSecondNoticeWhenItStops(t *testing.T) {
 		}
 	case <-time.After(shutdownDrain + shutdownTimeout):
 		t.Fatal("krm-foyer does not stop")
+	}
+	if n := answered.Load(); n != 2 {
+		t.Errorf("krm-foyer stopped while a notice was being sent: %d of 2 were answered", n)
 	}
 	if resp, err := get("http://127.0.0.1:" + port + peers.Path); err == nil {
 		_ = resp.Body.Close()

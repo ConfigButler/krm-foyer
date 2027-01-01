@@ -39,20 +39,20 @@ const (
 //
 //   - A session has one goroutine while it is told about, and one more for each pod for the
 //     few seconds of a round. Repeats join it: one round a second, one second notice waiting.
-//   - maxTelling sessions are told about at once, as many as a pod has streams by default. A
-//     logout past that is not sent at all.
+//   - maxTelling sessions are told about at once. A logout past that is not sent at all, so
+//     somebody who keeps signing out of that many sessions of their own keeps others' from
+//     being sent. A handle does not say whose it is, so nothing here can be fair about that.
 //   - maxWaiting of them may wait for their second notice. Past that a logout still gets its
-//     first, and no second: somebody who signs in and out as fast as they can takes second
-//     notices from others, not first ones.
-//   - maxPeers pods are told, and maxConnections is how many connections each gets. One that
-//     does not answer fills its own, and no other pod's.
+//     first, and no second.
+//   - maxPeers addresses are told, and maxConnections is how many connections each gets. One
+//     that does not answer fills its own, and no other's.
 //
 // What is left out is counted as failed, and logged. Its streams on other pods end at
 // -max-response-duration at the latest.
 const (
-	maxTelling     = 2000
-	maxWaiting     = 1000
-	maxPeers       = 32
+	maxTelling     = 1000
+	maxWaiting     = 500
+	maxPeers       = 15
 	maxConnections = 16
 )
 
@@ -79,8 +79,12 @@ type Sender struct {
 	// hurry is closed when the pod stops.
 	hurry     chan struct{}
 	hurryOnce sync.Once
+	// closing is closed when no more logouts come.
+	closing   chan struct{}
+	closeOnce sync.Once
 	running   sync.WaitGroup
-	leftOut   quiet
+	// What is logged about each, seldom.
+	leftOut, notFound, notTold quiet
 
 	mu sync.Mutex
 	// telling has every session being told about, by handle, and a channel that says it
@@ -100,7 +104,7 @@ func NewSender(cfg SenderConfig) *Sender {
 	if cfg.Self == nil {
 		cfg.Self = interfaceAddrs
 	}
-	s := &Sender{cfg: cfg, hurry: make(chan struct{}), telling: map[string]chan struct{}{}}
+	s := &Sender{cfg: cfg, hurry: make(chan struct{}), closing: make(chan struct{}), telling: map[string]chan struct{}{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.client = &http.Client{
 		// No Proxy: a pod is reached directly, whatever the environment says.
@@ -153,25 +157,30 @@ func (s *Sender) tell(handle string, again chan struct{}) {
 		last := second || s.hurrying()
 		start := time.Now()
 		s.round(handle)
+		second = false
+		repeated := false
 		if !last && s.startWaiting() {
-			second = true
 			select {
 			case <-time.After(secondAfter - time.Since(start)):
+				second = true
 			case <-s.hurry:
+				second = true
 			case <-again:
-				second = false
+				repeated = true
 			}
 			s.stopWaiting()
-			if second {
-				continue
-			}
-		} else if s.done(handle, again) {
-			return
 		}
-		second = false
+		if second {
+			continue
+		}
+		// The session is remembered until minGap is over, whatever happened above: a repeat
+		// that found it forgotten would start a round of its own.
 		select {
 		case <-time.After(minGap - time.Since(start)):
-		case <-s.ctx.Done():
+		case <-s.closing:
+		}
+		if !repeated && s.done(handle, again) {
+			return
 		}
 	}
 }
@@ -217,7 +226,7 @@ func (s *Sender) round(handle string) {
 	pods, err := s.others()
 	if err != nil {
 		s.cfg.Metrics.LogoutNotice(metrics.NoticeFailed)
-		s.cfg.Logger.Warn("no other pod was told of a logout: looking them up failed", "service", s.cfg.Service.Host, "err", err)
+		s.notFound.warn(s.cfg.Logger, "no other pod was told of a logout: looking them up failed", "service", s.cfg.Service.Host, "err", err)
 		return
 	}
 	for len(pods) > maxPeers {
@@ -230,17 +239,24 @@ func (s *Sender) round(handle string) {
 	}
 	sealed := s.cfg.Sealer.Seal(plain, noticeContext)
 	var all sync.WaitGroup
+	var mu sync.Mutex
+	failed := map[string]string{}
 	for _, pod := range pods {
 		all.Go(func() {
 			if err := s.send(pod, sealed); err != nil {
 				s.cfg.Metrics.LogoutNotice(metrics.NoticeFailed)
-				s.cfg.Logger.Warn("a pod was not told of a logout", "pod", pod, "err", err)
+				mu.Lock()
+				defer mu.Unlock()
+				failed[pod.String()] = err.Error()
 				return
 			}
 			s.cfg.Metrics.LogoutNotice(metrics.NoticeDelivered)
 		})
 	}
 	all.Wait()
+	if len(failed) > 0 {
+		s.notTold.warn(s.cfg.Logger, "pods were not told of a logout", "pods", failed)
+	}
 }
 
 // others looks up the pods, without this one.
@@ -309,6 +325,7 @@ func (s *Sender) Close(ctx context.Context) {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	s.closeOnce.Do(func() { close(s.closing) })
 	sent := make(chan struct{})
 	go func() { s.running.Wait(); close(sent) }()
 	select {

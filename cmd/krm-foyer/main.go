@@ -550,10 +550,11 @@ func run(cfg config, logger *slog.Logger) error {
 	}
 	shutdown(srv, endRequests, shutdownDrain, shutdownTimeout, logger)
 	if others != nil {
-		// Only now: until its last stream ended, this pod had to hear of logouts, and
-		// until its last request was answered, it could still handle one.
-		_ = noticeSrv.Shutdown(noticesBy)
+		// Only now: until its last request was answered, this pod could still handle a
+		// logout, and until its last stream ended, it had to hear of them. What is left to
+		// send goes first: a caller that lingers at the listener must not use up its time.
 		others.out.Close(noticesBy)
+		_ = noticeSrv.Shutdown(noticesBy)
 	}
 	if err := <-errs; !errors.Is(err, http.ErrServerClosed) {
 		return err

@@ -44,7 +44,9 @@ func (r *Receiver) Server(addr string) *http.Server {
 		// Longer than a Sender keeps a connection, so that the Sender is the one to close it.
 		IdleTimeout:    2 * idleConnection,
 		MaxHeaderBytes: 4 << 10,
-		ErrorLog:       slog.NewLogLogger(r.cfg.Logger.Handler(), slog.LevelWarn),
+		// Without this, net/http answers "OPTIONS *" itself, with a 200.
+		DisableGeneralOptionsHandler: true,
+		ErrorLog:                     slog.NewLogLogger(r.cfg.Logger.Handler(), slog.LevelWarn),
 	}
 }
 

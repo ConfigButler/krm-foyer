@@ -24,12 +24,14 @@ import (
 const Path = "/notice"
 
 const (
-	// maxNotice is the most bytes a notice may have. A genuine one is about 140.
+	// maxNotice is the most bytes a notice may have. A genuine one is 120.
 	maxNotice = 512
 	// maxAge is how old a notice may be, and how far ahead: what it may take to arrive, and
 	// what two pods' clocks may differ.
 	maxAge = time.Minute
-	// noticeVersion is the format of a notice. One of another version is refused.
+	// noticeVersion is the format of a notice. One of another version, or with a field that
+	// this one does not know, is refused. In a rollout pods of two releases tell each other,
+	// so a change of format takes two: first receive the new one, then send it.
 	noticeVersion = 1
 	// noticeContext is what a notice is sealed for, beside its purpose.
 	noticeContext = "logout notice"

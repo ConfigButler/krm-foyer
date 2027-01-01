@@ -664,7 +664,7 @@ replica, nothing listens and nothing is sent.
 - **Where:** each pod listens on an address of its own for this (`-notice-listen`), never on
   the origin. It takes `POST /notice` and nothing else, at most 512 bytes, within 5 seconds.
   A notice that does not open, or is more than a minute old or ahead, ends nothing. Every
-  refusal is the same empty 404; the log says why.
+  well-formed request that is refused gets the same empty 404; the log says why.
 - **To whom:** every address that DNS gives for the host in `-notice-peers`, a headless
   Service that lists the pods, except the pod's own. Plain HTTP.
 - **When:** at once, and again after 30 seconds with a new lookup and a new notice, for a pod
@@ -675,15 +675,22 @@ replica, nothing listens and nothing is sent.
   that session has open by then, which a copy of the cookie may have opened since the logout.
   It ends nothing of another session's.
 - **If a notice never arrives,** that pod's responses go on until the session ends, or
-  `-max-response-duration` cuts them. Each failure is logged, and
-  [counted](bounds.md#what-is-measured).
+  `-max-response-duration` cuts them. Each failure is
+  [counted](bounds.md#what-is-measured), and the log has a line about them every 10 seconds at most.
 - **It is bounded.** An expired session has nothing open, and its logout sends nothing. However
   often one session's logout is repeated, it causes one round of notices a second at most, and
-  one second notice. A pod tells of 2000 sessions at once, 1000 of them waiting for their second
-  notice, and tells 32 other pods. What is past that is not sent, and is counted as failed.
+  one second notice. One request tells of 4 sessions; a browser holds one. A pod tells of 1000
+  sessions at once, 500 of them waiting for their second notice, and tells 15 other addresses.
+  What is past that is not sent, and is counted as failed.
+- **Those bounds are not shared out fairly.** Somebody who signs in a thousand times, and keeps
+  signing out of all of those sessions, can keep others' notices from being sent meanwhile. The
+  streams of those others then go on as when a notice never arrives. Their own pod still ends
+  what it has open at once.
 - **A pod that stops** sends the second notices that wait right away, since a pod that starts in
   the same rollout is one they are for. It listens until its own last stream has ended. All of
   that fits in the 25 seconds it takes to stop at most.
+- **Pods of two releases tell each other** during a rollout, so a change to the format of a
+  notice takes two releases, as one to a cookie does.
 
 ### Rotating the session keys
 

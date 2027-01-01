@@ -294,12 +294,57 @@ func TestForgedNoticesEndNothing(t *testing.T) {
 	}
 }
 
+// A notice may be 512 bytes, as docs/design.md says, and not one more.
+func TestTheSizeOfANotice(t *testing.T) {
+	l := listen(t)
+	ofSize := func(size int) []byte {
+		plain, _ := json.Marshal(notice{Version: 1, Handle: handleOf("alice"), Sent: time.Now().UnixMilli()})
+		sealer := parseKeys(t, keyText).For(session.PodNotice)
+		spaces := size - len(sealer.Seal(plain, noticeContext))
+		sealed := sealer.Seal(append(plain, bytes.Repeat([]byte(" "), spaces)...), noticeContext)
+		if len(sealed) != size {
+			t.Fatalf("%d bytes, want %d", len(sealed), size)
+		}
+		return sealed
+	}
+	if got := l.request(t, http.MethodPost, Path, ofSize(512)); got.status != http.StatusNoContent {
+		t.Errorf("512 bytes got %d", got.status)
+	}
+	l.refuses(t, http.MethodPost, Path, ofSize(513))
+}
+
+// In a rollout, pods of two releases tell each other. A notice as the first release sealed it
+// still opens, and this one writes the same. Changing a label or the format fails here, and
+// takes two releases.
+func TestTheFormatOfANotice(t *testing.T) {
+	const (
+		sealed = "AQCNvGw+of58hHu1fMpNdla+PuqoUfG+AjZElGkUnOO6NSmHhcG9rej/OIcwvoYkmJau0tv58HbOLQaPKxVXhFiBsflePy3MG8sfOg8oZCLWfwZeloY83nB6ATTaTQGOR20NHHSwBgz/ano3gjV7AQYXVvMgTAx9"
+		plain  = `{"v":1,"handle":"Qm37uBd9gMBCQheyS0yaux0ghyPEwBJwnvF4e8ktJEM","sent":1798804800000}`
+	)
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := parseKeys(t, keyText).For(session.PodNotice).Open(raw, noticeContext); err != nil || string(got) != plain {
+		t.Errorf("it opens as %q, %v", got, err)
+	}
+	if got, _ := json.Marshal(notice{Version: noticeVersion, Handle: handleOf("alice"), Sent: 1798804800000}); string(got) != plain {
+		t.Errorf("this release writes %s, and the first wrote %s", got, plain)
+	}
+	// Whole and genuine: its age is all that is wrong with it.
+	l := listen(t)
+	l.refuses(t, http.MethodPost, Path, raw)
+	if !strings.Contains(l.logs.String(), "older than a minute") {
+		t.Errorf("it was refused for another reason:\n%s", &l.logs)
+	}
+}
+
 // The listener has one method and one path, also for a genuine notice.
 func TestOnlyOneRoute(t *testing.T) {
 	l := listen(t)
 	genuine := noticeOf(t, handleOf("alice"), time.Now())
 	for _, route := range []string{
-		"GET /notice", "HEAD /notice", "PUT /notice", "PATCH /notice", "DELETE /notice", "OPTIONS /notice", "NOTICE /notice",
+		"OPTIONS *", "GET /notice", "HEAD /notice", "PUT /notice", "PATCH /notice", "DELETE /notice", "OPTIONS /notice", "NOTICE /notice",
 		"POST /", "POST /notice/", "POST //notice", "POST /./notice", "POST /%6eotice", "POST /Notice", "POST /notice?all=true", "POST /notice?",
 		"GET /", "GET /healthz", "GET /readyz", "GET /metrics", "GET /auth/session", "POST /auth/logout", "GET /k8s/api",
 		"GET /stream/v1", "GET /_foyer/foyer.js", "GET /debug/pprof/",
@@ -321,6 +366,9 @@ func TestASlowNoticeIsCutOff(t *testing.T) {
 			if d <= 0 || d > time.Minute {
 				t.Errorf("the %s timeout is %v", name, d)
 			}
+		}
+		if srv.ReadHeaderTimeout != 5*time.Second || srv.ReadTimeout != 5*time.Second { // docs/design.md says so
+			t.Errorf("a notice may take %v, its headers %v", srv.ReadTimeout, srv.ReadHeaderTimeout)
 		}
 		if srv.MaxHeaderBytes <= 0 || srv.MaxHeaderBytes > 16<<10 {
 			t.Errorf("headers may be %d bytes", srv.MaxHeaderBytes)

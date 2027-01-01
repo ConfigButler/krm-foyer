@@ -312,6 +312,129 @@ func TestRepeatsDoNotPileUp(t *testing.T) {
 	})
 }
 
+// That holds as well when the session cannot wait for a second notice, because too many do or
+// because the pod is stopping: it is not forgotten sooner, and told of anew each time.
+func TestRepeatsDoNotPileUpUnderLoad(t *testing.T) {
+	for name, load := range map[string]func(s sending){
+		"too many wait": func(s sending) {
+			for i := range maxWaiting {
+				s.Tell(handleOf(i))
+			}
+			synctest.Wait()
+		},
+		"stopping": func(s sending) { s.Hurry() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSending(t)
+				load(s)
+				before := int(s.lookups.Load())
+				for range 3000 { // for three seconds
+					s.Tell(handleOf("alice"))
+					time.Sleep(time.Millisecond)
+				}
+				if rounds := int(s.lookups.Load()) - before; rounds < 2 || rounds > 4 {
+					t.Errorf("%d rounds in three seconds, want about one a second", rounds)
+				}
+				began := time.Now()
+				s.Close(t.Context())
+				if took := time.Since(began); took != 0 {
+					t.Errorf("stopping waited %v for nothing", took)
+				}
+			})
+		})
+	}
+}
+
+// Failures that go on are a few log lines, not one for each logout and pod. Each is counted.
+func TestFailuresAreLoggedSeldom(t *testing.T) {
+	for name, fail := range map[string]func(s sending){
+		"a pod is gone": func(s sending) {
+			s.pods[podB] = func(context.Context) (int, error) { return 0, errors.New("connection refused") }
+		},
+		"DNS fails": func(s sending) {
+			s.answer(func(context.Context) ([]netip.Addr, error) { return nil, errors.New("no such host") })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSending(t)
+				fail(s)
+				for i := range 300 { // for thirty seconds
+					s.Tell(handleOf(i))
+					time.Sleep(100 * time.Millisecond)
+				}
+				if f := counted(t, s.metrics, "", "failed"); f < 300 {
+					t.Errorf("%d failures counted, want all 300", f)
+				}
+				if n := strings.Count(s.logs.String(), "\n"); n == 0 || n > 4 {
+					t.Errorf("%d log lines in thirty seconds, want one in ten", n)
+				}
+				s.Close(t.Context())
+			})
+		})
+	}
+}
+
+// A pod that answers with a redirect is not followed: it would take the notice elsewhere.
+// Nor does the environment's proxy get it, and a pod gets a bounded number of connections.
+func TestNoticesGoToThePodAlone(t *testing.T) {
+	ls, port := addresses(t, 2)
+	elsewhere := make(chan string, 10)
+	for i, h := range []http.HandlerFunc{
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "http://"+ls[1].Addr().String()+Path)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			elsewhere <- r.RequestURI
+			w.WriteHeader(http.StatusNoContent)
+		},
+	} {
+		srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: h}
+		go func() { _ = srv.Serve(ls[i]) }()
+		defer func() { _ = srv.Close() }()
+	}
+	m := metrics.New()
+	s := NewSender(SenderConfig{
+		Sealer: parseKeys(t, keyText).For(session.PodNotice), Service: Service{Host: "pods.test", Port: port},
+		Lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+		Self:   func() ([]netip.Addr, error) { return nil, nil },
+		Logger: (&logs{}).logger(), Metrics: m,
+	})
+	s.Tell(handleOf("alice"))
+	s.Close(t.Context())
+	if d, f := counted(t, m, "", "delivered"), counted(t, m, "", "failed"); d != 0 || f == 0 {
+		t.Errorf("%d delivered and %d failed, want a redirect to be a failure", d, f)
+	}
+	if len(elsewhere) != 0 {
+		t.Error("the redirect was followed")
+	}
+	// The environment's proxy is read once per process, so a test cannot set it.
+	if tr := s.client.Transport.(*http.Transport); tr.Proxy != nil || tr.MaxConnsPerHost != maxConnections {
+		t.Errorf("a proxy is asked for: %v, and a pod gets %d connections", tr.Proxy != nil, tr.MaxConnsPerHost)
+	}
+}
+
+// By its real interfaces a pod knows itself among the addresses DNS lists.
+func TestAPodKnowsItself(t *testing.T) {
+	m, log := metrics.New(), &logs{}
+	s := NewSender(SenderConfig{
+		Sealer: parseKeys(t, keyText).For(session.PodNotice), Service: Service{Host: "pods.test", Port: 1},
+		Lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1")}, nil
+		},
+		Logger: log.logger(), Metrics: m,
+	})
+	s.Tell(handleOf("alice"))
+	s.Close(t.Context())
+	if d, f := counted(t, m, "", "delivered"), counted(t, m, "", "failed"); d != 0 || f != 0 {
+		t.Errorf("it told itself: %d delivered and %d failed\n%s", d, f, log)
+	}
+}
+
 // A logout repeated while a round is under way may be for responses opened since, so it gets
 // a round of its own: also during the second, which is otherwise the last.
 func TestARepeatDuringARoundIsNotLost(t *testing.T) {
