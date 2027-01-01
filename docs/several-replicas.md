@@ -56,7 +56,8 @@ does not arrive. Three things about it matter here:
 
 **That is about streams.** Only with [Valkey](design.md#sessions-in-valkey) is the session itself over,
 on every pod and for a copied cookie. Every pod then also finds out by itself, so a notice that is lost
-costs one session check at most.
+costs one session check at most, or [10 minutes](design.md#sessions-in-valkey) at a pod that cannot reach
+Valkey.
 
 ### Limits stay per pod
 

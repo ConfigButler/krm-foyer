@@ -382,6 +382,29 @@ func TestChartAPIPath(t *testing.T) {
 	}
 }
 
+// A name can look like a number, and a key like a yes. They stay text.
+func TestChartWithOddValkeyNames(t *testing.T) {
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte(`valkey:
+  address: valkey:6379
+  auth: {secretName: "123", key: "true"}
+  tls: {caConfigMap: {name: "456", key: "1.0"}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, v := range render(t, []string{values}).deployment.Spec.Template.Spec.Volumes {
+		switch {
+		case v.Secret != nil && v.Secret.SecretName == "123" && v.Secret.Items[0].Key == "true",
+			v.ConfigMap != nil && v.ConfigMap.Name == "456" && v.ConfigMap.Items[0].Key == "1.0":
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("%d of the 2 volumes are there", found)
+	}
+}
+
 // A Valkey is used only if it is named, over TLS unless that is turned off by name, and with
 // a password that is mounted from a Secret: it is in no argument and no environment variable.
 func TestChartWithValkey(t *testing.T) {

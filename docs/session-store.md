@@ -11,8 +11,10 @@ tested with Valkey 9.2.
 
 ## What it costs
 
-- **One more thing to keep running.** With Valkey down, people who are signed in go on for 10 minutes, and
-  nobody can sign in. After that, everybody waits until it is back. Nobody is signed out by it.
+- **One more thing to keep running.** With Valkey down, nobody can sign in. Who is signed in goes on at a pod
+  until 10 minutes after that pod last asked about their session, which it does at every request and every 5
+  seconds for an open stream. After that, and at a pod that does not know the session, they wait until Valkey
+  is back. Nobody is signed out by it.
 - **One question for every request.** Valkey answers in well under a millisecond; the way there and back
   is most of it. Keep it in the same cluster.
 - **Little memory:** less than a kilobyte for each open session.
@@ -68,8 +70,13 @@ The same happens when `valkey.keyPrefix` changes, or the address of another, emp
 off signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
 ends. Remove [the session key](design.md#rotating-the-session-keys) then too, if that matters.
 
-**The password** is read at the start. To change it, give the user a second password in Valkey, change the
-Secret, restart krm-foyer, and then remove the first.
+**The password** is read at the start, and is in two Secrets: Valkey's (`valkey-users` above) and
+krm-foyer's. To change it without an interruption, go by way of a second user:
+
+1. Add a user with the same permissions to Valkey's values, and its password to Valkey's Secret. Upgrade
+   Valkey, and see that it has restarted.
+2. Set `valkey.auth.username` to the new user, put its password in krm-foyer's Secret, and restart krm-foyer.
+3. Remove the old user from Valkey's values and Secret.
 
 ## When it is down
 

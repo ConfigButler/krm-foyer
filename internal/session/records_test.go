@@ -860,6 +860,75 @@ func TestEndEverywhere(t *testing.T) {
 	wantSession(t, "once the store is down", one, cookies[3], ErrNoSession)
 }
 
+// The store does not always say which sessions it ended: here they had ended before, and after a
+// lost answer it is the same. This process must not take one for open when the store goes down.
+func TestEndEverywhereThatNamesNoSession(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.pod(), f.pod()
+	cookie, phone, bobs := p.start(t, p.user()), p.start(t, p.user()), p.start(t, p.bob())
+	s := p.mustLookup(t, cookie)
+	for _, at := range []pod{other, p} {
+		if err := at.m.EndEverywhere(httptest.NewRecorder(), request(http.MethodPost, cookie), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.way.breakIt()
+	wantSession(t, "this session", p, cookie, ErrNoSession)
+	wantSession(t, "another of theirs", p, phone, ErrUnavailable)
+	wantSession(t, "somebody else's", p, bobs, nil)
+}
+
+// A lower timeout ends sessions that the store still has. They are in no list.
+func TestSessionsUnderALowerTimeout(t *testing.T) {
+	f := newRecorded(t)
+	p := f.pod()
+	p.start(t, p.user())
+	f.advance(2 * time.Hour)
+	p.m.absolute = time.Hour
+	s := p.mustLookup(t, p.start(t, p.user()))
+	open, total, err := p.m.Sessions(t.Context(), s)
+	if err != nil || total != 1 || len(open) != 1 || open[0].Handle != s.Handle() {
+		t.Errorf("%d of %d sessions, %v, want only the one that is open", len(open), total, err)
+	}
+}
+
+// Requests that come together share what the store said, and each has a list of its own.
+func TestListsAreNotShared(t *testing.T) {
+	f := newRecorded(t)
+	p := f.pod()
+	s := p.mustLookup(t, p.start(t, p.user()))
+	asked := f.asked("ZRANGE")
+	p.way.hold()
+	lists := make(chan []sessionstore.Open)
+	ask := func() {
+		go func() {
+			open, _, err := p.m.Sessions(t.Context(), s)
+			if err != nil {
+				t.Error(err)
+			}
+			lists <- open
+		}()
+	}
+	ask()
+	eventually(t, "the first has asked", func() bool { return p.way.holds() == 1 })
+	ask()
+	ask()
+	time.Sleep(50 * time.Millisecond)
+	p.way.release()
+	var all [][]sessionstore.Open
+	for range 3 {
+		open := <-lists
+		if len(open) != 1 || open[0].Handle != s.Handle() {
+			t.Fatalf("%+v", open)
+		}
+		open[0].Handle = "changed by its caller"
+		all = append(all, open)
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("%d questions for %d lists, want 2", n, len(all))
+	}
+}
+
 // Only the answer got lost. So it may have happened, and trying again succeeds.
 func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 	f := newRecorded(t)

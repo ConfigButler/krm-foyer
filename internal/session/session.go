@@ -326,12 +326,17 @@ func (m *Manager) Sessions(ctx context.Context, s Session) (open []sessionstore.
 	if m.records == nil {
 		return nil, 0, ErrUnavailable
 	}
-	open, total, err = m.records.list(s)
-	for i := range open {
+	all, total, err := m.records.list(s)
+	for _, o := range all {
 		// A lower timeout than the one the session began under applies to it too.
-		if end := open[i].Began.Add(m.absolute); end.Before(open[i].Ends) {
-			open[i].Ends = end
+		if end := o.Began.Add(m.absolute); end.Before(o.Ends) {
+			o.Ends = end
 		}
+		if !m.now().Before(o.Ends) {
+			total--
+			continue
+		}
+		open = append(open, o)
 	}
 	return open, total, err
 }

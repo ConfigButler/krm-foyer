@@ -78,6 +78,7 @@ type records struct {
 
 // known is what is known about one session.
 type known struct {
+	person sessionstore.Person
 	// expires is when nobody has to know anything about it any more.
 	expires time.Time
 	// ended is that it was ended in this process, or that the store once said so. It stays,
@@ -209,7 +210,7 @@ func (rs *records) stream(ctx context.Context, s Session) error {
 		wait, fresh = min(wait, left/2), min(fresh, left/3)
 	}
 	rs.mu.Lock()
-	q := rs.known(s.Handle(), s.Expires).question.last
+	q := rs.known(s).question.last
 	if q == nil || rs.now().Sub(q.began) >= fresh {
 		q = rs.ask(s)
 	}
@@ -220,14 +221,14 @@ func (rs *records) stream(ctx context.Context, s Session) error {
 	rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	return rs.withoutStore(rs.known(s.Handle(), s.Expires))
+	return rs.withoutStore(rs.known(s))
 }
 
 // withoutAsking decides about s when there is nothing to ask, or nobody.
 func (rs *records) withoutAsking(s Session) (decided bool, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	k := rs.known(s.Handle(), s.Expires)
+	k := rs.known(s)
 	if k.ended {
 		return true, ErrNoSession
 	}
@@ -248,7 +249,7 @@ func (rs *records) withoutStore(k *known) error {
 // ask joins the next question about s. Its answer is the decision, and the record if the store
 // was asked for it. rs.mu is held.
 func (rs *records) ask(s Session) *call[*sessionstore.Record] {
-	return join(rs, &rs.known(s.Handle(), s.Expires).question, rs.asking, func() (*sessionstore.Record, error) {
+	return join(rs, &rs.known(s).question, rs.asking, func() (*sessionstore.Record, error) {
 		// Somebody else may have found out meanwhile.
 		if decided, err := rs.withoutAsking(s); decided {
 			return nil, err
@@ -263,7 +264,7 @@ func (rs *records) ask(s Session) *call[*sessionstore.Record] {
 
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
-		k := rs.known(s.Handle(), s.Expires)
+		k := rs.known(s)
 		switch {
 		case k.ended: // perhaps while the store was asked
 			return nil, ErrNoSession
@@ -298,7 +299,7 @@ func (rs *records) used(ctx context.Context, s Session, rec sessionstore.Record)
 		return
 	}
 	rs.mu.Lock()
-	k := rs.known(s.Handle(), s.Expires)
+	k := rs.known(s)
 	due := now.Sub(k.used) >= usedEvery
 	if due {
 		k.used = now
@@ -338,7 +339,7 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 		rs.wait(id, removal{expires: s.Expires})
 		return ErrUnavailable
 	}
-	rs.known(id.Handle, s.Expires).seen = now
+	rs.known(s).seen = now
 	return nil
 }
 
@@ -350,7 +351,7 @@ func (rs *records) end(sessions []Session) (confirmed bool) {
 	var ends []*call[struct{}]
 	rs.mu.Lock()
 	for _, s := range sessions {
-		k, id := rs.known(s.Handle(), s.Expires), recordID(s)
+		k, id := rs.known(s), recordID(s)
 		k.ended = true
 		rs.wait(id, removal{expires: s.Expires, logout: true})
 		ends = append(ends, join(rs, &k.end, rs.writing, func() (struct{}, error) {
@@ -372,20 +373,27 @@ func (rs *records) end(sessions []Session) (confirmed bool) {
 // it may or may not have happened.
 func (rs *records) endAll(s Session) error {
 	rs.mu.Lock()
-	e := join(rs, &rs.known(s.Handle(), s.Expires).everywhere, rs.writing, func() (struct{}, error) {
+	e := join(rs, &rs.known(s).everywhere, rs.writing, func() (struct{}, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 		defer cancel()
-		handles, err := rs.store.EndAll(ctx, recordID(s).Person)
+		person := recordID(s).Person
+		handles, err := rs.store.EndAll(ctx, person)
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
 		if err != nil {
 			rs.unwritten(err)
 			return struct{}{}, err
 		}
-		// Here too, so that they stay ended if the store goes down now.
+		// Here too, so that they stay ended if the store goes down now. It does not always say
+		// which it ended, so none of this person's counts as seen any more.
 		for _, h := range append(handles, s.Handle()) {
 			if k := rs.sessions[h]; k != nil {
 				k.ended = true
+			}
+		}
+		for _, k := range rs.sessions {
+			if k.person == person {
+				k.seen = time.Time{}
 			}
 		}
 		return struct{}{}, nil
@@ -404,15 +412,15 @@ type listed struct {
 }
 
 // list returns the open sessions of s's person, at most maxListed, and how many there are.
-// s is always among them.
+// s is always among them. Others can have the same answer: nobody may change it.
 func (rs *records) list(s Session) (open []sessionstore.Open, total int, err error) {
 	rs.mu.Lock()
-	l := join(rs, &rs.known(s.Handle(), s.Expires).list, rs.writing, func() (listed, error) { return rs.readList(s) })
+	l := join(rs, &rs.known(s).list, rs.writing, func() (listed, error) { return rs.readList(s) })
 	rs.mu.Unlock()
 	if !l.wait(patience) || l.err != nil {
 		return nil, 0, ErrUnavailable
 	}
-	return slices.Clone(l.answer.open), l.answer.total, nil
+	return l.answer.open, l.answer.total, nil
 }
 
 func (rs *records) readList(s Session) (listed, error) {
@@ -451,17 +459,18 @@ func (rs *records) readList(s Session) (listed, error) {
 	return l, nil
 }
 
-// known is what is known about the session that handle names. rs.mu is held.
-func (rs *records) known(handle string, expires time.Time) *known {
+// known is what is known about s. rs.mu is held.
+func (rs *records) known(s Session) *known {
 	now := rs.now()
 	if now.Sub(rs.swept) >= time.Minute {
 		rs.swept = now
 		maps.DeleteFunc(rs.sessions, func(_ string, k *known) bool { return !now.Before(k.expires) })
 	}
-	k := rs.sessions[handle]
+	id := recordID(s)
+	k := rs.sessions[id.Handle]
 	if k == nil {
-		k = &known{expires: expires}
-		rs.sessions[handle] = k
+		k = &known{person: id.Person, expires: s.Expires}
+		rs.sessions[id.Handle] = k
 	}
 	return k
 }

@@ -264,17 +264,17 @@ spec:
         {{- if .address }}
         - name: valkey
           secret:
-            secretName: {{ .auth.secretName }}
+            secretName: {{ .auth.secretName | quote }}
             items:
-              - key: {{ .auth.key }}
+              - key: {{ .auth.key | quote }}
                 path: password
         {{- end }}
         {{- if $valkeyCA }}
         - name: valkey-ca
           configMap:
-            name: {{ .tls.caConfigMap.name }}
+            name: {{ .tls.caConfigMap.name | quote }}
             items:
-              - key: {{ .tls.caConfigMap.key }}
+              - key: {{ .tls.caConfigMap.key | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}
