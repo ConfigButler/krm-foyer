@@ -1,0 +1,314 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// endsWithin is how soon a logout at one pod ends what the session has open at any: the
+// session check, twice at worst.
+const endsWithin = 10 * time.Second
+
+// What several pods have to do as one (docs/several-replicas.md). The fixture's main
+// krm-foyer runs two, and the specs reach each by a door of its own, so that none depends on
+// where a Service happens to send a request.
+var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
+	// each is a door to every pod, of which there must be two.
+	each := func(ctx context.Context) []door {
+		GinkgoHelper()
+		doors := fx.doorsTo(ctx, "krm-foyer")
+		Expect(len(doors)).To(BeNumerically(">=", 2), "the fixture runs one pod, which proves nothing here")
+		return doors
+	}
+	signOut := func(ctx context.Context, u user) {
+		GinkgoHelper()
+		out := u.b.do(ctx, http.MethodPost, "/auth/logout", nil, u.proof())
+		Expect(out.Code).To(Equal(http.StatusNoContent), "%s", out.Body)
+	}
+	signInAgain := func(ctx context.Context, u user) {
+		GinkgoHelper()
+		again := u.b.login(ctx, u.name, "/")
+		Expect(again.Code).To(Equal(http.StatusSeeOther), "%s", again.Body)
+	}
+
+	PIt("finishes at one pod a login that another started, and once only", func(ctx SpecContext) {
+		doors := each(ctx)
+		for i, started := range doors {
+			finished := doors[(i+1)%len(doors)]
+			b := started.browser()
+			authorize := b.startLogin(ctx, "/after")
+			name, value := b.loginCookie()
+			callback := b.atDex(ctx, authorize, alice)
+			back := b.by(finished.transport).get(ctx, callback)
+			Expect(back.Code).To(Equal(http.StatusSeeOther), "%s", back.Body)
+			Expect(back.Header.Get("Location")).To(Equal("/after"))
+			for _, d := range doors {
+				Expect(b.by(d.transport).session(ctx).Email).To(Equal(alice), "at %s", d.pod)
+			}
+
+			By("the used callback, with a copy of its login cookie, getting no session at any pod")
+			for _, d := range doors {
+				thief := d.browser()
+				thief.setCookie(name, value)
+				assertLoginRefused(thief.get(ctx, callback), http.StatusBadGateway, "token-exchange-failed")
+				Expect(thief.cookie(sessionCookie)).To(BeEmpty())
+			}
+		}
+	})
+
+	for how, leave := range map[string]func(context.Context, user){
+		"a logout":                        signOut,
+		"a new login in the same browser": signInAgain,
+	} {
+		PIt("ends what a session has open at every pod on "+how+" at any one, and nothing of anyone else's", func(ctx SpecContext) {
+			ns := fx.namespace()
+			fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
+			fx.grant(ns, bobK8sName, "configmaps", "get", "list", "watch")
+			doors := each(ctx)
+			// open gives u a stream and a native watch at every pod.
+			open := func(u user) (streams, watches []*stream) {
+				GinkgoHelper()
+				for _, d := range doors {
+					at := u
+					at.b = u.b.by(d.transport)
+					s := at.open(ctx, configMapStream(ns))
+					s.until("synced")
+					w := at.watch(ctx, "/api/v1/namespaces/"+ns+"/configmaps?watch=1&timeoutSeconds=600")
+					Expect(w.resp.StatusCode).To(Equal(http.StatusOK))
+					// The namespace's own, which a watch starts with.
+					Expect(w.event()).To(ContainSubstring("kube-root-ca.crt"))
+					streams, watches = append(streams, s), append(watches, w)
+				}
+				return streams, watches
+			}
+			staying := signInWith(ctx, doors[0].browser(), bob)
+			bobStreams, bobWatches := open(staying)
+
+			for _, d := range doors {
+				By("at " + d.pod)
+				leaving := signInWith(ctx, d.browser(), alice)
+				streams, watches := open(leaving)
+				before := fx.metric(cutForSessionEnded)
+				leave(ctx, leaving)
+				left := time.Now()
+
+				mine := append(streams, watches...)
+				inParallel(len(mine), len(mine), func(i int) {
+					at, err := mine[i].end(30 * time.Second)
+					Expect(err).To(HaveOccurred(), "%s ended cleanly; a response cut short is aborted", mine[i].target)
+					Expect(at.Sub(left)).To(BeNumerically("<=", endsWithin), mine[i].target)
+				})
+				Expect(fx.metric(cutForSessionEnded)).To(Equal(before+float64(len(mine))), "something else ended, or ended otherwise")
+				for _, s := range mine {
+					assertCancelledUpstream(ctx, s.Marker, aliceK8sName)
+				}
+			}
+
+			By("bob's, at every pod, still getting what happens")
+			createConfigMaps(ns, "after-alice")
+			for i := range doors {
+				added := bobStreams[i].until("added")
+				Expect(added[len(added)-1].Object.Metadata.Name).To(Equal("after-alice"))
+				Expect(bobWatches[i].event()).To(ContainSubstring("after-alice"))
+			}
+		}, SpecTimeout(4*time.Minute))
+	}
+
+	PIt("lets nobody but its own pods reach the port they tell each other on", func(ctx SpecContext) {
+		const port = "9091"
+		doors := each(ctx)
+		var ips []string
+		for _, d := range doors {
+			ips = append(ips, fx.kubectl("-n", fx.foyerNamespace, "get", "pod", d.pod, "-o", "jsonpath={.status.podIP}"))
+		}
+		own := "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer"
+		connect := func(ns, labels, host string) (string, error) {
+			return fx.probe(ctx, ns, labels, "nc", "-z", "-w", "5", host, port)
+		}
+
+		By("a pod that is one of them, by its labels: the policy's one way in, and the port is there")
+		for _, ip := range ips {
+			out, err := connect(fx.foyerNamespace, own, ip)
+			Expect(err).NotTo(HaveOccurred(), "%s", out)
+		}
+
+		By("any other pod: in this namespace, of another release, or in another namespace whatever its labels")
+		for _, from := range []struct{ ns, labels string }{
+			{fx.foyerNamespace, "app=not-krm-foyer"},
+			{fx.foyerNamespace, "app.kubernetes.io/name=krm-foyer"},
+			{fx.foyerNamespace, "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer-brief"},
+			{"fixture", own},
+		} {
+			for _, host := range append([]string{"krm-foyer-pods." + fx.foyerNamespace + ".svc"}, ips...) {
+				out, err := connect(from.ns, from.labels, host)
+				Expect(err).To(HaveOccurred(), "a pod in %s with %s connected to %s: %s", from.ns, from.labels, host, out)
+			}
+		}
+
+		By("the origin, where the path of a notice is like any other that is not there")
+		for _, d := range doors {
+			notice := d.browser().do(ctx, http.MethodPost, "/notice", []byte("x"), nil)
+			nothing := d.browser().do(ctx, http.MethodPost, "/no-such-path", []byte("x"), nil)
+			Expect(notice.Code).To(And(Equal(nothing.Code), BeNumerically(">=", 400)), "%s", notice.Body)
+		}
+
+		By("no Service but the headless one has the port, and the node has it nowhere")
+		var services struct {
+			Items []struct {
+				Metadata struct{ Name string }
+				Spec     struct {
+					ClusterIP string
+					Ports     []struct {
+						Port       int
+						TargetPort any
+					}
+				}
+			}
+		}
+		Expect(json.Unmarshal([]byte(fx.kubectl("-n", fx.foyerNamespace, "get", "services",
+			"-l", "app.kubernetes.io/instance=krm-foyer", "-o", "json")), &services)).To(Succeed())
+		var with []string
+		for _, s := range services.Items {
+			for _, p := range s.Spec.Ports {
+				if p.Port == 9091 || fmt.Sprint(p.TargetPort) == port || p.TargetPort == "notices" {
+					with = append(with, s.Metadata.Name+" "+s.Spec.ClusterIP)
+				}
+			}
+		}
+		Expect(with).To(ConsistOf("krm-foyer-pods None"))
+		node, _, err := net.SplitHostPort(fx.foyerAddr)
+		Expect(err).NotTo(HaveOccurred())
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(node, port))
+		if err == nil {
+			_ = c.Close()
+		}
+		Expect(err).To(HaveOccurred(), "the node answers on port %s", port)
+	}, SpecTimeout(4*time.Minute))
+
+	PIt("keeps tokens, cookies and session IDs out of the logs and the metrics of every pod", func(ctx SpecContext) {
+		doors := each(ctx)
+		secrets := map[string]string{}
+		var ofPods strings.Builder
+		for i, d := range doors {
+			other := doors[(i+1)%len(doors)]
+			b := d.browser()
+			authorize := b.startLogin(ctx, "/")
+			name, value := b.loginCookie()
+			secrets[name[len(loginCookiePrefix):]], secrets[value] = "a login cookie's name", "a login cookie"
+			back := b.by(other.transport).get(ctx, b.atDex(ctx, authorize, alice))
+			Expect(back.Code).To(Equal(http.StatusSeeOther), "%s", back.Body)
+			s := b.session(ctx)
+			secrets[b.cookie(sessionCookie)], secrets[s.CSRFToken] = "a session cookie", "a CSRF token"
+			signOut(ctx, user{name: alice, b: b, csrf: s.CSRFToken})
+		}
+		Expect(secrets).NotTo(HaveKey(""))
+		// The second notice of a logout goes out after 30 seconds.
+		time.Sleep(32 * time.Second)
+		ofPods.WriteString(fx.logsOf(fx.foyerNamespace, "krm-foyer"))
+		for _, d := range doors {
+			ofPods.WriteString(fx.metricsOn(d.pod))
+			Expect(ofPods.String()).To(ContainSubstring(d.pod), "nothing of %s was read", d.pod)
+		}
+		for secret, what := range secrets {
+			Expect(strings.Contains(ofPods.String(), secret)).To(BeFalse(), "%s in a log or the metrics", what)
+		}
+		leaks, _ := fx.credentialLeaks()
+		Expect(leaks).To(BeEmpty())
+	}, SpecTimeout(3*time.Minute))
+
+	PIt("takes a new session key in three steps, with no 401 for anyone signed in", func(ctx SpecContext) {
+		each(ctx)
+		const secret, entry = "krm-foyer-session-keys", "session-keys"
+		read, err := base64.StdEncoding.DecodeString(fx.kubectl("-n", fx.foyerNamespace, "get", "secret", secret,
+			"-o", `jsonpath={.data.`+entry+`}`))
+		Expect(err).NotTo(HaveOccurred())
+		original := strings.TrimSpace(string(read))
+		fresh := make([]byte, 32)
+		_, _ = rand.Read(fresh)
+		added := base64.StdEncoding.EncodeToString(fresh)
+		// roll makes lines the keys, and replaces the pods.
+		roll := func(ctx context.Context, lines ...string) {
+			GinkgoHelper()
+			patch, err := json.Marshal(map[string]any{"stringData": map[string]string{entry: strings.Join(lines, "\n")}})
+			Expect(err).NotTo(HaveOccurred())
+			fx.kubectl("-n", fx.foyerNamespace, "patch", "secret", secret, "--type=merge", "-p", string(patch))
+			fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")
+		}
+		DeferCleanup(func(ctx SpecContext) { roll(ctx, original) }, NodeTimeout(3*time.Minute))
+
+		// A new connection for each request, so that they go to every pod there is.
+		spread := fx.transportTo(fx.foyerAddr)
+		spread.DisableKeepAlives = true
+		// during asks as each of users, ten times a second, while work runs, and expects answers
+		// that know them. What else can go wrong in a rollout is not this spec's.
+		during := func(users []user, work func()) {
+			GinkgoHelper()
+			var mu sync.Mutex
+			codes := map[int]int{}
+			asking, stop := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			for _, u := range users {
+				wg.Go(func() {
+					client := u.b.by(spread).client
+					for asking.Err() == nil {
+						resp, err := client.Get(fx.foyerURL + "/k8s/version")
+						mu.Lock()
+						if err != nil {
+							codes[0]++
+						} else {
+							codes[resp.StatusCode]++
+							_ = resp.Body.Close()
+						}
+						mu.Unlock()
+						time.Sleep(100 * time.Millisecond)
+					}
+				})
+			}
+			work()
+			stop()
+			wg.Wait()
+			Expect(codes[http.StatusOK]).To(BeNumerically(">", 50), "too few answers to say anything: %v", codes)
+			Expect(codes).NotTo(HaveKey(http.StatusUnauthorized), "%v", codes)
+		}
+
+		old := signIn(ctx, alice)
+		By("step 1: the new key after the old one")
+		during([]user{old}, func() { roll(ctx, original, added) })
+
+		By("step 2: the new key first, while people sign in, whose cookies are of either key")
+		var newer []user
+		during([]user{old}, func() {
+			rolling, done := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				defer GinkgoRecover()
+				for rolling.Err() == nil {
+					newer = append(newer, signInWith(ctx, fx.browserVia(spread), bob))
+				}
+			})
+			roll(ctx, added, original)
+			done()
+			wg.Wait()
+		})
+		Expect(len(newer)).To(BeNumerically(">", 1))
+		during(append(newer, old), func() { time.Sleep(6 * time.Second) })
+
+		By("step 3: without the old key, once the sessions it sealed have ended")
+		now := signIn(ctx, alice)
+		during([]user{now}, func() { roll(ctx, added) })
+		Expect(old.b.by(spread).get(ctx, "/k8s/version").Code).To(Equal(http.StatusUnauthorized), "the old key is gone")
+	}, SpecTimeout(6*time.Minute))
+})
