@@ -21,7 +21,7 @@ auth:
       permissions: "resetchannels -@all +ping"
     # krm-foyer's own: its own keys, and the commands it uses (charts/krm-foyer/README.md).
     krm-foyer:
-      permissions: "~krm-foyer:* resetchannels -@all +hello +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
+      permissions: "~krm-foyer:* resetchannels -@all +hello +watch +unwatch +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
     # The suite's, to look at everything and to do harm. Not for a Valkey in use.
     admin:
       permissions: "~* &* +@all"

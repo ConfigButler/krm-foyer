@@ -160,10 +160,9 @@ func New(cfg Config) (*Store, error) {
 			// A connection that is refused is an answer: with the library's five tries, whoever
 			// finds out that Valkey is gone waits 0.4 seconds for it.
 			DialerRetries: 1,
-			// A restart of Valkey breaks every connection that was idle. Over TLS, each is found
-			// out only when it is used. So there are more attempts than idle connections.
-			PoolSize: connections, MaxIdleConns: idle, ConnMaxIdleTime: idleFor, PipelinePoolSize: -1,
-			MaxRetries: idleConnections + 1, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: 50 * time.Millisecond,
+			PoolSize:      connections, MaxIdleConns: idle, ConnMaxIdleTime: idleFor, PipelinePoolSize: -1,
+			// What is tried again, and how often, is for try to say.
+			MaxRetries:     -1,
 			ReadBufferSize: 4096, WriteBufferSize: 4096,
 			// Two things the library does on a new connection that krm-foyer has no use for,
 			// and that its user would need more commands for.
@@ -201,10 +200,15 @@ func (s *Store) personKey(p Person) string {
 // Record adds an open session, or replaces its record. The record removes itself at
 // rec.Ends, and the index when the last session in it ends.
 //
-// It may be written twice: if the connection breaks before the answer, it is sent again
-// (step). An EndAll can come between the two, and then the session is open after it. That is a
-// login that was still going on, and nobody has its cookie before Record returns. It is never
-// hidden: the record and its place in the index are written in one step.
+// It may be written twice: if no answer comes, it is sent again (try). An EndAll can come
+// between the two, and then the session is open after it. That is a login that was still going
+// on, and nobody has its cookie before Record returns. It is never hidden: the record and its
+// place in the index are written in one step.
+//
+// Once Record has succeeded, nothing of it is carried out any more. What an earlier attempt sent
+// can arrive minutes later, when the session may have ended already, and would bring it back. So
+// each attempt first has the server watch the record, and waits for the answer: then the server
+// drops the attempt if the record was written since, by another attempt.
 func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	now := s.now()
 	left := rec.Ends.Sub(now)
@@ -225,13 +229,13 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 		tx.ExpireNX(ctx, index, expire)
 		tx.ExpireGT(ctx, index, expire)
 	}
-	err := s.step(ctx, record)
+	err := s.step(ctx, record, s.recordKey(id))
 	if wrongType(err) {
 		// Somebody else wrote something there. No session of this person is open while it is
 		// there, so a new index takes nothing away, and without one they could not sign in until
 		// it expires, if it does. Of two logins that find it at the same moment, one can end the
 		// other's session.
-		err = s.step(ctx, func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) })
+		err = s.step(ctx, func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) }, s.recordKey(id))
 	}
 	return err
 }
@@ -300,19 +304,17 @@ func (s *Store) End(ctx context.Context, id ID) error {
 	return err
 }
 
-// step does everything fill asks for, or nothing. A connection that broke while it was idle
-// is found out only now, so it tries again with another one. The step may have run by then:
-// every step here may run twice. Its error is the one that says why.
-func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner)) error {
+// step does everything fill asks for, or nothing, and nothing if one of the watched keys was
+// changed since the attempt began. It may run twice, and what was sent may run later than step
+// returns (try): so every step here may run twice, and the late one does no harm. Its error is
+// the one that says why.
+func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner), watched ...string) error {
 	var commands []redis.Cmder
-	err := try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (err error) {
-		for range idleConnections + 1 {
-			commands, err = c.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
-			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.EPIPE) {
-				break
-			}
-		}
-		return err
+	err := try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) error {
+		return c.Watch(ctx, func(tx *redis.Tx) (err error) {
+			commands, err = tx.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
+			return err
+		}, watched...)
 	})
 	const aborted = "EXECABORT"
 	if redis.HasErrorPrefix(err, aborted) {
@@ -331,17 +333,35 @@ func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner)) error {
 // connections lead nowhere, and nothing says so: there can be many, and each would cost a login, or
 // have a question pass for a Valkey that is down. Those that were idle for idleFor are not used
 // again, so hardly anybody waits for one.
+//
+// Giving up on a connection takes nothing back that was sent on it. The network can hold it for
+// minutes, and then Valkey carries it out.
 func try(ctx context.Context, usual, fresh *redis.Client, do func(context.Context, *redis.Client) error) error {
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		return do(ctx, usual)
+		return repeat(ctx, usual, do)
 	}
 	half, cancel := context.WithTimeout(ctx, time.Until(deadline)/2)
 	defer cancel()
-	err := do(half, usual)
+	err := repeat(half, usual, do)
 	var silent net.Error
 	if errors.As(err, &silent) && silent.Timeout() && ctx.Err() == nil {
-		return do(ctx, fresh)
+		return repeat(ctx, fresh, do)
+	}
+	return err
+}
+
+// repeat does something again if the connection turned out to be broken, or if an earlier
+// attempt at the same step came between. A restart of Valkey breaks every connection that was
+// idle, and over TLS each is found out only when it is used. So it tries more often than there
+// are idle connections.
+func repeat(ctx context.Context, c *redis.Client, do func(context.Context, *redis.Client) error) (err error) {
+	for range idleConnections + 2 {
+		err = do(ctx, c)
+		if !slices.ContainsFunc([]error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE, redis.TxFailedErr},
+			func(again error) bool { return errors.Is(err, again) }) {
+			break
+		}
 	}
 	return err
 }

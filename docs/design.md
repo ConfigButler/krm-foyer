@@ -706,6 +706,11 @@ person, an index of their open sessions, and a record for each:
 - **A pod that has handled the end of a session, or has once heard of it from Valkey,** refuses it
   from then on, whatever Valkey says later, and even if an answer from before the logout arrives
   late.
+- **What gets no answer is sent once more,** on a new connection, after half the time it may take. The
+  first one can still reach Valkey, minutes later. A late login does nothing then: Valkey carries it
+  out only if nobody has written that session's record since it was sent (`WATCH`). So it never brings
+  a session back that has ended. A late logout ends what has already ended. A late logout
+  everywhere also ends what that person began after it: they sign in again.
 - **A question waits for its turn** when 32 are under way at a pod. After 1.5 seconds without one
   the request gets a 503, and an open answer ends, also for a session that was open a moment ago: a
   crowd must not keep a session open that ended elsewhere. That does not count as a Valkey that is

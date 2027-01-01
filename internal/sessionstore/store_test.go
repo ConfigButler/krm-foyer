@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -345,6 +346,13 @@ type lossy struct {
 	lose atomic.Pointer[func() bool]
 	// answered is how many bytes the server has sent.
 	answered atomic.Int64
+	// hold is called with an EXEC that is on its way, which goes on when it returns. Whoever sent
+	// it may have given up by then: that takes nothing back.
+	hold atomic.Pointer[func()]
+	// hangs is a server that takes connections and questions, and answers nothing.
+	hangs atomic.Bool
+	// open is how many connections there are, and most is how many there were at once.
+	open, most atomic.Int64
 	// gone is how many times the server was replaced by another at the same address. Whatever
 	// is sent on a connection from before that reaches nobody, and no answer says so.
 	gone atomic.Int64
@@ -377,21 +385,29 @@ func (l *lossy) pass(client net.Conn, server string) {
 		return
 	}
 	defer func() { _ = up.Close() }()
+	now := l.open.Add(1)
+	for most := l.most.Load(); now > most && !l.most.CompareAndSwap(most, now); most = l.most.Load() {
+	}
 	opened := l.gone.Load()
 	// The client sends a question and waits for the answer, so a question is in one piece.
 	var exec atomic.Bool
 	go func() {
-		defer func() { _ = up.Close() }()
+		defer l.open.Add(-1)
+		// The server still answers what it was sent before this.
+		defer func() { _ = up.(*net.TCPConn).CloseWrite() }()
 		in := make([]byte, 64<<10)
 		for {
 			n, err := client.Read(in)
 			if err != nil {
 				return
 			}
-			if l.gone.Load() != opened {
+			if l.gone.Load() != opened || l.hangs.Load() {
 				continue
 			}
 			exec.Store(bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")))
+			if hold := l.hold.Load(); exec.Load() && hold != nil {
+				(*hold)()
+			}
 			if _, err := up.Write(in[:n]); err != nil {
 				return
 			}
@@ -437,7 +453,7 @@ func TestEndAllWhoseAnswerIsLost(t *testing.T) {
 }
 
 // A login's record is written, its answer gets lost, somebody ends all sessions of the
-// person, and the library sends the record again. The login was still going on, so it may
+// person, and the record is sent again. The login was still going on, so it may
 // stay. But it is in the list, and the next "everywhere" ends it.
 func TestARetriedRecordIsNeverHidden(t *testing.T) {
 	f := newFixture(t)
@@ -869,6 +885,184 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The first attempt at a login got no answer in time, the second did, and then the first is
+// carried out after all: the network can hold it for minutes. Whatever ended the session in
+// between, it stays ended.
+func TestALateLoginBringsNothingBack(t *testing.T) {
+	id, other := sessionstore.ID{Person: jane, Handle: "laptop"}, sessionstore.ID{Person: jane, Handle: "phone"}
+	for kind, held := range map[string]int64{
+		"no index yet": 1, "an index": 1, "an index of another type": 1,
+		// That one is removed in a step of its own, the second.
+		"an index of another type, removed late": 2,
+	} {
+		for name, end := range map[string]func(context.Context, *sessionstore.Store, sessionstore.Record) error{
+			"this session": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error { return s.End(ctx, id) },
+			"everywhere": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error {
+				_, err := s.EndAll(ctx, jane)
+				return err
+			},
+			"everywhere, and then another login": func(ctx context.Context, s *sessionstore.Store, rec sessionstore.Record) error {
+				if _, err := s.EndAll(ctx, jane); err != nil {
+					return err
+				}
+				return s.Record(ctx, other, rec)
+			},
+		} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				between := newLossy(t, f.server.Addr())
+				s, direct := f.store(func(c *sessionstore.Config) { c.Address = between.addr }), f.store()
+				switch kind {
+				case "an index":
+					f.mustRecord(direct, other, f.record(time.Hour))
+				case "an index of another type", "an index of another type, removed late":
+					if err := f.server.Set(prefix+":{"+string(jane)+"}:sessions", "mine"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				release, late := make(chan struct{}), make(chan struct{})
+				var execs atomic.Int64
+				hold := func() {
+					if execs.Add(1) == held {
+						<-release
+						close(late)
+					}
+				}
+				between.hold.Store(&hold)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if err := s.Record(ctx, id, f.record(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				if execs.Load() <= held {
+					t.Fatal("there was no second attempt")
+				}
+				if _, err := direct.Ask(t.Context(), id); err != nil {
+					t.Fatalf("the login did not work: %v", err)
+				}
+				if err := end(t.Context(), direct, f.record(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+
+				// The late one arrives, and the server answers it.
+				before := between.answered.Load()
+				close(release)
+				<-late
+				for range 200 {
+					if between.answered.Load() > before {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				if between.answered.Load() == before {
+					t.Fatal("the late one did not arrive")
+				}
+				wantEnded(t, direct, id)
+				if slices.Contains(handles(t, direct, jane), id.Handle) {
+					t.Error("the session is in the list again")
+				}
+			})
+		}
+	}
+}
+
+// The first attempt arrives while the second is under way. The login works all the same.
+func TestTwoAttemptsAtOneLogin(t *testing.T) {
+	f := newFixture(t)
+	between := newLossy(t, f.server.Addr())
+	s, direct := f.store(func(c *sessionstore.Config) { c.Address = between.addr }), f.store()
+	id := sessionstore.ID{Person: jane, Handle: "laptop"}
+	release := make(chan struct{})
+	var execs atomic.Int64
+	hold := func() {
+		switch execs.Add(1) {
+		case 1:
+			<-release
+		case 2:
+			close(release)
+			for range 200 {
+				if _, err := direct.Ask(t.Context(), id); err == nil {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Error("the first attempt did not arrive")
+		}
+	}
+	between.hold.Store(&hold)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	rec := f.record(time.Hour)
+	if err := s.Record(ctx, id, rec); err != nil {
+		t.Fatal(err)
+	}
+	wantOpen(t, direct, id, rec)
+	if got := handles(t, direct, jane); len(got) != 1 {
+		t.Errorf("the list has %q", got)
+	}
+}
+
+// A second attempt takes its time out of what the caller gives, and its connections are
+// counted: neither a crowd nor a server that hangs costs more than that.
+func TestACrowdOpensFewConnections(t *testing.T) {
+	// The pools hold 96 connections at most. One that they closed counts here until the other
+	// side has seen it, so the limit is higher, and far below one for each of the crowd.
+	const crowd, wait, connections = 400, 600 * time.Millisecond, 96 * 2
+	id := sessionstore.ID{Person: jane, Handle: "laptop"}
+	for _, hangs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hangs: %v", hangs), func(t *testing.T) {
+			f := newFixture(t)
+			between := newLossy(t, f.server.Addr())
+			s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
+			rec := f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			between.hangs.Store(hangs)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if hangs {
+				ctx, cancel = context.WithTimeout(t.Context(), wait)
+				defer cancel()
+			}
+			start := time.Now()
+			errs := make(chan error)
+			for i := range crowd {
+				go func() {
+					var err error
+					switch mine := (sessionstore.ID{Person: joe, Handle: strconv.Itoa(i)}); i % 8 {
+					case 0:
+						err = s.Record(ctx, mine, rec)
+					case 1:
+						err = s.End(ctx, mine)
+					case 2:
+						_, err = s.EndAll(ctx, mine.Person)
+					case 3:
+						_, _, err = s.List(ctx, jane, 10)
+					case 4:
+						err = s.Used(ctx, id, rec)
+					default:
+						_, err = s.Ask(ctx, id)
+					}
+					errs <- err
+				}()
+			}
+			for range crowd {
+				if err := <-errs; (err != nil) != hangs {
+					t.Errorf("error = %v", err)
+				}
+			}
+			if took := time.Since(start); hangs && took > wait+wait/2 {
+				t.Errorf("it took %v, with %v to wait", took, wait)
+			}
+			if most := between.most.Load(); most > connections {
+				t.Errorf("%d connections at once, want at most %d", most, connections)
+			} else {
+				t.Logf("%d connections at once", most)
+			}
+		})
 	}
 }
 
