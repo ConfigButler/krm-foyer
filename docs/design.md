@@ -29,7 +29,7 @@ prefixes (`/auth/`, `/k8s/`, `/stream`, `/_foyer/`) to it and everything else to
 frontend and any domain backend; krm-foyer does not host application files or forward
 traffic outside its prefixes. Every service on that origin is inside the user's trust
 boundary, since it can act as the signed-in user; see
-[sharing one domain](ingress.md#decision-2026-10-01-sharing-one-domain-with-other-services).
+[sharing one domain](ingress.md#sharing-one-domain).
 A deployment has one configured OIDC provider, and one cluster or [several behind one
 host](clusters.md). No particular identity provider or frontend framework is required.
 
@@ -55,7 +55,7 @@ without a restart, open ones go on, and a pair that cannot be served leaves the 
 they are not equally safe: behind an ingress, the hop to krm-foyer carries session
 cookies, and in plain HTTP anything that can observe that hop can take a session. Plain HTTP is acceptable only
 where nothing but the ingress can reach krm-foyer; otherwise the ingress re-encrypts and
-verifies krm-foyer's certificate. See [both TLS models](ingress.md#decision-2026-10-01-both-tls-models).
+verifies krm-foyer's certificate. See [both TLS models](ingress.md#both-tls-models).
 Its public URL is configuration: the OIDC redirect URI, same-origin and CSRF checks and return
 paths use it, never `Host` or `X-Forwarded-*`. An ingress in front must be transparent: no
 buffering of streams, and no authentication or header rewriting of its own on krm-foyer's
@@ -63,7 +63,7 @@ routes. `/auth/check` lets an ingress's external-authentication feature
 (`auth_request`, ForwardAuth, Envoy's external authorization) act as a login gate for the application's pages, and tell a
 domain backend on the same origin who the user is, as the API server names them, never
 with the token. The helper's `requireSession()` handles the same navigation where no
-ingress gate is configured. The check never decides on `/k8s` or `/stream` traffic. The [ingress decision](ingress.md) explains why, and what would make
+ingress gate is configured. The check never decides on `/k8s` or `/stream` traffic. The [ingress decisions](ingress-decisions.md) explain why, and what would make
 more worth revisiting.
 
 krm-foyer has two halves. The **login half** (`/auth/...`) obtains the user's OIDC token
@@ -108,7 +108,7 @@ come from krm-stream, not from a reimplementation here.
 | `/auth/callback` | Validate the callback and establish a session, then `303` to the return path |
 | `/auth/session` | Return minimal identity/session state and CSRF information, never bearer tokens: `200` with `authenticated`, `issuer`, `subject`, `email`, `displayName`, `groups`, `connector` when configured, `expiresAt`, `csrfToken` and `csrfHeader`, or `401` with `{"authenticated":false}`. See [session claims](#session-claims) |
 | `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses in this process and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
-| `/auth/check` | For an ingress's forward-auth: `200` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `200` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. At `/auth/check/<options><page>`, for an ingress such as Envoy that puts a prefix before the page's path, it takes every method, as the browser's. See [the check](ingress.md#the-check) |
+| `/auth/check` | For an ingress's forward-auth: `200` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `200` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. At `/auth/check/<options><page>`, for an ingress such as Envoy that puts a prefix before the page's path, it takes every method, as the browser's. See [the check](auth-check.md#the-check) |
 | `/k8s/api/...` | Proxy core Kubernetes APIs after stripping the API path: `/k8s`, or [another](clusters.md), which may name a cluster |
 | `/k8s/apis/...` | Proxy grouped APIs, including CRDs and aggregated APIs |
 | `/k8s/api`, `/k8s/apis`, `/k8s/version`, `/k8s/openapi/...` | Proxy discovery and schema endpoints |
@@ -372,8 +372,7 @@ token still never reaches the page in a form it can use; krm-foyer stores nothin
 session, and a session survives a restart, or a replacement of the pod, with the same
 keys. The price is revocation: krm-foyer keeps no list of sessions, so logout clears
 the browser's cookie and ends what is open in the process, and a copy of the cookie is
-a session until it expires. The [audience release plan](investigations/audience-release-plan.md)
-records that choice. Refresh is planned, with its own lifecycle requirements below.
+a session until it expires. Refresh is planned, with its own lifecycle requirements below.
 
 **The session cookie is a bearer credential.** Whoever holds it can call krm-foyer as the
 user, from anywhere, until the session expires, logout or not. `HttpOnly` keeps it from
@@ -818,7 +817,7 @@ of partial success.
 | --- | --- |
 | Reuse | Two frontends using different API groups without application-specific backend handlers |
 | Authentication | Callback failure, expiry, refresh, restart and logout tests across replicas |
-| Session lifecycle | Every bound in [session lifecycle](#session-lifecycle) measured by a test, including logout racing refresh, store outage, streams open at logout and a refused refresh; a disablement bound is claimed only for issuer configurations where a test measured it |
+| Session lifecycle | Every bound in [session lifecycle](#session-lifecycle) measured by a test, including logout racing refresh, streams open at logout and a refused refresh; a disablement bound is claimed only for issuer configurations where a test measured it |
 | Credential custody | No token krm-foyer holds, including refreshed ones, in any collected response or log; session IDs appear only in the session cookie's issuing `Set-Cookie` header |
 | Access | Every answer through krm-foyer equals the API server's answer for the same token, except the [interruptions](#interruptions), each with a test that it happens exactly when the table says; non-canonical paths are rejected; nothing falls back to the service account |
 | Proxy semantics | Kubernetes errors and patch types preserved; conflicting writes and ambiguous create outcomes handled without automatic replay |
@@ -829,7 +828,7 @@ of partial success.
 | Streams | Cancellation, recovery, expiry, subscriber isolation and measured load under declared capacity targets |
 | Editing | Conditional saves and guarded reconciliation preserve newer state and drafts |
 | Example domain | Pending, accepted, rejected and failed processing demonstrated; protected status and restart/duplicate tests prove its declared guarantees |
-| Operations | Owned session storage, deployment/upgrade procedures, telemetry and tested failure behavior |
+| Operations | Deployment/upgrade procedures, telemetry and tested failure behavior |
 
 The domain operator's tests establish domain guarantees; the gateway's tests establish
 transport and access behavior. Publish the service with its own integration fixture,
@@ -843,8 +842,11 @@ versioned image and documented supported protocols.
   deployment chooses the path the API is at.
 - [Access that ends when it should](live-access.md): why every open answer is checked
   again, and a design for refresh that waits and is not built.
-- [Ingress and TLS](ingress.md): both TLS models, sharing one domain, the login gate,
-  and why an ingress never makes the access decision.
+- [Ingress and TLS](ingress.md): both TLS models, sharing one domain, and what was tested with
+  which gateway.
+- [`/auth/check`](auth-check.md): the login gate, identity for a domain backend, and their
+  recipes.
+- [Ingress decisions](ingress-decisions.md): why an ingress never makes the access decision.
 - [Bounds](bounds.md): what krm-foyer limits and why, what it leaves to the API server,
   and the metrics that show how close real traffic comes to each limit.
 - [Pages](frontend.md): which pages krm-foyer serves itself.

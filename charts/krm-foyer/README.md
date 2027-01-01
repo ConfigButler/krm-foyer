@@ -78,7 +78,8 @@ on them.
 
 The API server must accept ID tokens from that issuer for that client, and an ingress or
 gateway must route `/auth`, `/k8s`, `/stream` and `/_foyer` on the application's origin
-to the Service ([ingress](../../docs/ingress.md)).
+to the Service. [Deploy behind an existing Gateway](../../docs/gateway-api.md) goes through all
+of it, with manifests; [ingress](../../docs/ingress.md) has the rules behind them.
 
 Ask the issuer for every claim the API server's authentication configuration reads. The
 default scopes are `openid email profile`; with Dex, a configuration that reads groups

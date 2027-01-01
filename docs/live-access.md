@@ -187,7 +187,7 @@ keepSession();   // refreshes in time, for as long as this page is open
 
 ### What a domain backend sees
 
-`expiresAt` in [`Krm-Foyer-Identity`](ingress.md#identity-for-a-domain-backend) is when the
+`expiresAt` in [`Krm-Foyer-Identity`](auth-check.md#identity-for-a-domain-backend) is when the
 identity stops being valid: the token's expiry or the session's end, whichever is first. A
 backend with long responses of its own ends them then, and the browser's next request is
 checked with the new token.

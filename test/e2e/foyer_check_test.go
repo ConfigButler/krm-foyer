@@ -35,7 +35,7 @@ var forgedIdentity = base64.RawURLEncoding.EncodeToString(
 	[]byte(`{"userInfo":{"username":"system:admin","groups":["system:masters"]},"connector":"room-pass"}`))
 
 // The routes of traefik-routes.yaml: Traefik's ForwardAuth asking /auth/check, as
-// docs/ingress.md's Traefik recipe has it, through the real Traefik.
+// docs/auth-check.md's Traefik recipe has it, through the real Traefik.
 var _ = Describe("krm-foyer's check, behind Traefik", Label("foyer"), func() {
 	backend := func(ctx SpecContext, b *browser, method string, header http.Header) (answer, backendSaw) {
 		h := http.Header{"Krm-Foyer-Identity": {forgedIdentity}}

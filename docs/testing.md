@@ -82,7 +82,7 @@ bugs are here, where they are cheap to find:
   With an API server at a path, two more: no accepted request leaves that path, and the
   proxy and client-go write it as the same bytes.
   That is the
-  [one-parser rule](ingress.md#why-routing-by-path-is-safe-when-forward-auth-is-not)
+  [one-parser rule](ingress-decisions.md#why-routing-by-path-is-safe-when-forward-auth-is-not)
   in test form.
 - **The proxy** runs against an `httptest` server standing in for the API server,
   which records what reached it. That shows what e2e cannot see directly: the browser's
@@ -298,14 +298,36 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   read the files only at start failed it. The fixture's own pair is put back afterwards. Unit
   tests hold what must not be served (missing, cut off, swapped and mismatched pairs) against
   a directory laid out as the kubelet mounts a Secret, and look for the key in the log.
+- **Every ingress** (in the `foyer` label) gets the same two specs: nothing in front,
+  Traefik, nginx and Envoy Gateway. In the first, each request claims another address, in
+  `Forwarded` and the `X-Forwarded-*` and `X-Original-*` headers. The login still names the
+  configured redirect URI, a write from the configured origin is accepted, and one from the
+  claimed address is refused and never reaches the API server. With another `Host` as well, the
+  answers are the same, or the ingress has no route for it. In the second, a
+  watch and a stream are given one change at a time, and each has to arrive within 5 seconds,
+  before the next is made: an ingress that buffers would hold a small event back until more
+  followed it. A krm-foyer that believed `X-Forwarded-Host` failed the first behind every ingress
+  that passes the header on, and nginx with `proxy_buffering on` failed the second.
+- **The guide to an existing Gateway** (in the `foyer` label) is
+  [gateway-api.md](gateway-api.md), followed by
+  [gateway-guide.sh](../test/e2e/cluster/gateway-guide.sh) with the document's own manifests and
+  commands. A person signs in there, and a stream stays open past Envoy's 15 seconds. A route from
+  another namespace for the same host is refused by the listener, and a pod other than the
+  Gateway's gets no connection to krm-foyer, by the chart's own network policy.
 - **The check behind Envoy** (in the `foyer` label) runs the two recipes of
-  [ingress.md](ingress.md#recipes) as the document has them, on a real Envoy Gateway. A
+  [auth-check.md](auth-check.md#recipes) as the document has them, on a real Envoy Gateway. A
   signed-out visitor returns from the login to the exact page, with the queries the nginx recipe
   is held to and with parameters named like the check's own options. A write reaches the backend
   with the session's CSRF proof, and is refused without it, from another origin, and when the
   browser claims in a header that it is a `GET`. A domain backend is given exactly whom
   `/auth/whoami` names, once, whatever identities the browser forges, and a page's backend, or a
-  route that asks no check, is given none. With krm-foyer stopped, nothing gets through. A unit test compares the form with the
+  route that asks no check, is given none. With krm-foyer stopped, nothing gets through. Neither
+  backend is sent the session cookie, and a control route without the recipe's filter shows that
+  the browser did send it. A policy that expects another name on krm-foyer's certificate, or
+  another CA, makes Envoy answer 503, and the API server never sees the request, while the same
+  pod answers through a correct policy. Another pod that calls the domain backend directly, with
+  an identity of its choosing, gets no answer, and did get one once the policy was removed; the
+  same call to the file server, which no network policy guards, arrives and is believed. A unit test compares the form with the
   page appended with the query form, over hostile pages, methods and options: every answer is
   the same.
 - **Streams** (in the `foyer` label), of ConfigMaps, which are not shared: bob streams
@@ -345,7 +367,7 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   requests for its own cluster, under its own name for her. A grant on the second cluster to
   the name the first one uses lets her into nothing. Cluster names that are not served, in
   every disguise, never reach an API server. nginx and Traefik, as
-  [ingress.md](ingress.md#recipes-for-several-clusters) has them, tell a backend who she is on
+  [auth-check.md](auth-check.md#recipes-for-several-clusters) has them, tell a backend who she is on
   the cluster its route names.
 - **The rehearsal** (labels `foyer` and `rehearsal`) holds 1800 streams of 200 signed-in
   identities on one replica, twice: streams of ConfigMaps, each a watch of its user's
@@ -492,28 +514,32 @@ it). The Gateway API CRDs are the ones k3s brings.
 applies [gateway.yaml](../test/e2e/cluster/gateway.yaml): a Gateway for `foyer.localhost`,
 an `HTTPRoute` sending `/` to the file server without the `Cookie` header, one sending
 `/auth`, `/k8s`, `/stream` and `/_foyer` to krm-foyer, and a `BackendTLSPolicy` for each
-backend under which Traefik verifies its certificate (with a wrong hostname in it, every
-request fails). The file server answers 400 to any request that still carries a cookie,
+backend under which Traefik verifies its certificate. The file server answers 400 to any
+request that still carries a cookie,
 so every signed-in browser spec fails if the route stops removing it. It also applies
 [traefik-routes.yaml](../test/e2e/cluster/traefik-routes.yaml), the Traefik recipe of
-[the check](ingress.md#the-check): an `IngressRoute` on the same host with ForwardAuth
+[the check](auth-check.md#the-check): an `IngressRoute` on the same host with ForwardAuth
 middlewares to `/auth/check`, which Traefik reaches at krm-foyer's Service name (its
 certificate holds both names). `/public/whoami` stands in for a domain backend and
 echoes the `Krm-Foyer-Identity` it received, and `/members/` is a page behind the login
 gate. Specs reach them with `fx.frontDoorBrowser()`, through Traefik. The nginx
 recipe of the check runs too, as the document has it: front-door.sh copies its blocks
-out of [ingress.md](ingress.md#recipes) into
+out of [auth-check.md](auth-check.md#recipes) into
 [nginx-door.conf](../test/e2e/cluster/nginx-door.conf), an nginx in front of krm-foyer
 on a NodePort of its own, under the same public name, whose two backends echo what they
 receive. Specs reach it with `fx.nginxBrowser()`. One user, `long-token@example.com`, has a
 token about as large as a session cookie can hold, for the limit every ingress has on headers.
 
 [envoy-door.sh](../test/e2e/cluster/envoy-door.sh) does the same on Envoy Gateway, for the Gateway
-API recipe and for the `SecurityPolicy` one of `/auth/check`: it copies both out of ingress.md, and
-applies them with a Gateway and two backends of the fixture's
-([envoy-door.yaml](../test/e2e/cluster/envoy-door.yaml)), which echo the page, method and identity
-they were given. Beside them is a route that is in neither recipe: krm-foyer's without
-`timeouts`, which shows that Envoy does cut a stream there. `task
+API recipe and for the `SecurityPolicy` one of `/auth/check`: it copies both out of the document, and
+applies them with a Gateway ([envoy-door.yaml](../test/e2e/cluster/envoy-door.yaml)) and the two
+backends they name, the application's API and its files
+([envoy-backend.yaml](../test/e2e/cluster/envoy-backend.yaml), once for each). Both serve TLS, and
+echo the page, method and identity they were given and whether a cookie came along. The fixture
+adds control routes that are in neither recipe, chosen by a header of the suite's own: one without
+`timeouts`, where Envoy does cut a stream; one that leaves the cookie in; and three to krm-foyer
+under a correct `BackendTLSPolicy`, one with a wrong name and one with a wrong CA. The script ends
+with the document's own signed-out check of each route. `task
 test-e2e` runs it and `task demo` does not. Specs reach it with `fx.envoyBrowser()`.
 
 At the end of front-door.sh,
@@ -527,10 +553,10 @@ run `test/e2e/cluster/port-forward.sh` (or `task e2e-deploy`) again.
 
 [room-pass.sh](../test/e2e/cluster/room-pass.sh) adds Room Pass's QR login
 ([room-pass.md](room-pass.md)) on two more hosts through the same Traefik:
-`room.localhost`, which krm-foyer-room (a third release of the chart, signing in at Room
+`room.localhost`, which krm-foyer-room (another release of the chart, signing in at Room
 Pass's Dex), Room Pass's `/join`, `/bind` and `/logout`, and a test application with the
 QR entry point `/join-room` share; and `room-pass.localhost`, Room Pass's issuer. Room
-Pass 2.0.0 and its own Dex, with the `authproxy` connector, a NetworkPolicy that only
+Pass 2.2.0 and its own Dex, with the `authproxy` connector, a NetworkPolicy that only
 Room Pass passes, SQLite on a volume, Room Pass's CRDs and a Room, all in
 [room-pass/](../test/e2e/cluster/room-pass/). The API server trusts that Dex as a third
 JWT issuer, which it and krm-foyer-room reach at `room-pass.localhost:8443`: a Service
@@ -575,11 +601,17 @@ looking around.
 
 ## What remains to prove
 
-The [roadmap](roadmap.md#order-of-work) sets the next priorities. Pending e2e specs
-currently cover refused refresh and targeted ingress/login-gate behavior. They are
-listed by Ginkgo but do not fail the suite. Existing browser specs already exercise
-Traefik routing, verified backend TLS and live notes; a passing run does not mean the
-pending behaviors are implemented.
+Two e2e specs are pending. Ginkgo lists them and they do not fail the suite, so a passing run
+says nothing about them:
+
+- **A refused refresh.** krm-foyer does not refresh yet
+  ([roadmap](roadmap.md#login-and-sessions)). The spec becomes real with refresh, and so does
+  the scan for refresh tokens.
+- **A zero-loss rollout**, which is parked
+  ([rollout-connections.md](investigations/rollout-connections.md)).
+
+Only the [chart's tests](../cmd/krm-foyer/chart_test.go) reach krm-foyer over plain HTTP behind
+an ingress, as rendered manifests and not on a cluster.
 
 OIDC uses `coreos/go-oidc` and `golang.org/x/oauth2`; `/k8s` uses `net/http/httputil`.
 Streams and Kubernetes subject/access reviews use `client-go`, directly and through

@@ -86,16 +86,16 @@ kubectl -n fixture create secret generic foyer-check-ca \
 kubectl apply -f "$here/traefik-routes.yaml" >/dev/null
 
 echo "== the nginx recipe, in front of krm-foyer on a NodePort"
-# docs/ingress.md's nginx recipe as the document has it: its nginx block, and its njs
+# docs/auth-check.md's nginx recipe as the document has it: its nginx block, and its njs
 # script, copied out of the document, so a spec of the recipe is a spec of the text.
 stage="$E2E_DIR/nginx-door"
 mkdir -p "$stage"
 for_clusters() { sed 's/krm-foyer\.krm-foyer\.svc/krm-foyer-clusters.krm-foyer.svc/'; }
-recipe nginx "nginx, krm-foyer's own prefixes." > "$stage/prefixes.conf"
-recipe nginx "nginx, \`auth_request\`." > "$stage/recipe.conf"
-recipe js "nginx, \`auth_request\`." > "$stage/foyer.js"
+recipe auth-check.md nginx "nginx, krm-foyer's own prefixes." > "$stage/prefixes.conf"
+recipe auth-check.md nginx "nginx, \`auth_request\`." > "$stage/recipe.conf"
+recipe auth-check.md js "nginx, \`auth_request\`." > "$stage/foyer.js"
 for_clusters < "$stage/prefixes.conf" > "$stage/prefixes-clusters.conf"
-recipe nginx "nginx, several clusters." | for_clusters > "$stage/recipe-clusters.conf"
+recipe auth-check.md nginx "nginx, several clusters." | for_clusters > "$stage/recipe-clusters.conf"
 apply create configmap nginx-door \
   --from-file=nginx.conf="$here/nginx-door.conf" \
   --from-file=prefixes.conf="$stage/prefixes.conf" --from-file=prefixes-clusters.conf="$stage/prefixes-clusters.conf" \

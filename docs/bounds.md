@@ -59,7 +59,7 @@ They are not three other things:
 
 **Every bound is per replica.** krm-foyer keeps no shared counters. With one replica, as
 today, that is the whole deployment. Once there are several
-([shared storage on the roadmap](roadmap.md#order-of-work)), a session whose requests reach N replicas gets up
+([coordination, on the roadmap](roadmap.md#order-of-work)), a session whose requests reach N replicas gets up
 to N times its per-session limits, and the per-replica limits are what hold.
 
 The per-replica bounds on concurrent requests are the ones that protect krm-foyer itself,

@@ -153,7 +153,7 @@ browsers, one watch at the API server.
 | Shared watch ends (API server timeout) | Reopen from the last version, unseen; the history continues | |
 | Per-client `timeoutSeconds`, response bounds, logout | Applied per client, exactly as today; ending one client's response leaves the others | `internal/gate` |
 | Slow client | Drop that client alone (abort). The native connector resumes and joins again from its version, as the API server's own watch cache does with a slow watcher | `cache_watcher.go` |
-| Revocation | A native watch is authorized once and never rechecked. Rechecking like shared streams do is optional and stricter | |
+| Revocation | krm-foyer [asks again](../bounds.md#the-recheck) about every open answer, native watches included. The same, for each user who joined | `internal/recheck` |
 | Audit | The API server records the shared identity's watch and each user's SelfSubjectAccessReview, not each user's watch | **Visible to operators** |
 
 The identity that holds the shared watch is the one shared watches already use:
@@ -186,7 +186,7 @@ simplified the same way.
 | A subscriber can join | Any time: the gateway sends a snapshot from its cache | When its version ≥ S: the proxy sends what the API server would have |
 | Freshness defined by | krm-stream's protocol | The Kubernetes API |
 | Browser code | `connectResourceStream` (SSE) | `connectNativeWatch`, unchanged |
-| Per-user authorization | SubjectAccessReview by the shared identity, rechecked | SelfSubjectAccessReview with the user's token, at join |
+| Per-user authorization | SubjectAccessReview by the shared identity, rechecked | SelfSubjectAccessReview with the user's token, at join and at every recheck |
 | Projection, redaction, suppression | Yes | No: native objects |
 | Reconnect | Fresh snapshot | Resume from the client's version |
 

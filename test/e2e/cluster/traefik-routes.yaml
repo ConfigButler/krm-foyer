@@ -1,4 +1,4 @@
-# The Traefik recipe of docs/ingress.md, made real: the same origin as gateway.yaml,
+# The Traefik recipe of docs/auth-check.md, made real: the same origin as gateway.yaml,
 # with two routes Gateway API cannot express without an experimental filter, written as
 # Traefik's own IngressRoute and Middlewares, as a cluster that routes with Traefik
 # (Voter's does) would write them.

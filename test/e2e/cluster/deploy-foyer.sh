@@ -27,7 +27,7 @@ FOYER_URL="https://$FOYER_HOST:8443"
 NODE_PORT=30443
 # A second krm-foyer whose sessions end within a minute (foyer-brief-values.yaml).
 BRIEF_NODE_PORT=30444
-# docs/ingress.md's nginx recipe in front of the main krm-foyer (front-door.sh).
+# docs/auth-check.md's nginx recipe in front of the main krm-foyer (front-door.sh).
 NGINX_NODE_PORT=30445
 # A third krm-foyer, whose API server is at a path (foyer-path-values.yaml).
 PATH_NODE_PORT=30446
@@ -38,6 +38,8 @@ CLUSTERS_NGINX_NODE_PORT=30449
 # docs/ingress.md's Gateway API recipe on Envoy Gateway, in front of the main krm-foyer
 # (envoy-door.sh). kcp.sh has the ports in between.
 ENVOY_NODE_PORT=30455
+# docs/gateway-api.md, followed as it is written (gateway-guide.sh).
+GUIDE_NODE_PORT=30456
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -146,6 +148,7 @@ FOYER_PATH_ADDR=$server_ip:$PATH_NODE_PORT
 FOYER_CLUSTERS_ADDR=$server_ip:$CLUSTERS_NODE_PORT
 FOYER_CLUSTERS_NGINX_ADDR=$server_ip:$CLUSTERS_NGINX_NODE_PORT
 FOYER_ENVOY_ADDR=$server_ip:$ENVOY_NODE_PORT
+FOYER_GUIDE_ADDR=$server_ip:$GUIDE_NODE_PORT
 FOYER_NAMESPACE=krm-foyer
 FOYER_IMAGE=$tag
 FOYER_SERVICE_ACCOUNT=system:serviceaccount:krm-foyer:krm-foyer

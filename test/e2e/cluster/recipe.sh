@@ -1,17 +1,19 @@
 # shellcheck shell=bash
-# Sourced. The recipes of docs/ingress.md, copied out of the document, so that a spec of a
+# Sourced. The recipes in docs/, copied out of the document they are in, so that a spec of a
 # recipe is a spec of the text.
 
-# recipe LANGUAGE HEADING: the first block in LANGUAGE after the paragraph that starts with
-# **HEADING**. Fails when there is none.
+# recipe DOCUMENT LANGUAGE HEADING: the first block in LANGUAGE of docs/DOCUMENT after the
+# paragraph that starts with **HEADING**, or after the heading itself when HEADING starts with
+# a #. Fails when there is none.
 recipe() {
-  local text
-  text="$(awk -v fence='```'"$1" -v heading="**$2**" '
+  local text heading="**$3**"
+  case "$3" in "#"*) heading="$3" ;; esac
+  text="$(awk -v fence='```'"$2" -v heading="$heading" '
     index($0, heading) == 1 { section = 1 }
     section && $0 == fence { inside = 1; next }
     inside && $0 == "```" { exit }
     inside { print }
-  ' "$(dirname "${BASH_SOURCE[0]}")/../../../docs/ingress.md")"
-  [ -n "$text" ] || { echo "no $1 recipe under **$2** in docs/ingress.md" >&2; return 1; }
+  ' "$(dirname "${BASH_SOURCE[0]}")/../../../docs/$1")"
+  [ -n "$text" ] || { echo "no $2 recipe under $heading in docs/$1" >&2; return 1; }
   printf '%s\n' "$text"
 }

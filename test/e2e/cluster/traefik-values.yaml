@@ -2,7 +2,7 @@
 #
 # The fixture's routing is Gateway API (gateway.yaml): a Gateway and HTTPRoutes, the
 # portable form docs/ingress.md recommends. traefik-routes.yaml adds the routes behind
-# /auth/check, in Traefik's own IngressRoute, as its recipe there.
+# /auth/check, in Traefik's own IngressRoute, as docs/auth-check.md's recipe has them.
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
@@ -23,7 +23,7 @@ providers:
   kubernetesGateway:
     enabled: true
   # Traefik's own IngressRoute and Middleware too, for the Traefik recipe of
-  # docs/ingress.md (traefik-routes.yaml): ForwardAuth to /auth/check. Only from the
+  # docs/auth-check.md (traefik-routes.yaml): ForwardAuth to /auth/check. Only from the
   # namespace a resource is in.
   kubernetesCRD:
     enabled: true

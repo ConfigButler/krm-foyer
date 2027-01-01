@@ -7,7 +7,7 @@ to the service, not inside it.
 
 Amended (2026-10-01): krm-foyer does not host the application's own files either. The
 ingress routes `/` to the application and krm-foyer's prefixes to krm-foyer; see
-[sharing one domain](ingress.md#decision-2026-10-01-sharing-one-domain-with-other-services).
+[sharing one domain](ingress.md#sharing-one-domain).
 
 ## The problem
 
@@ -82,7 +82,7 @@ separate:
    knows that refusal by the `Krm-Foyer-Interruption` header, never by the body, which an
    aggregated API could copy (see [interruptions](design.md#interruptions)).
    `requireSession()` sends a signed-out page to login, for deployments whose ingress
-   cannot run the [login gate](ingress.md#decision-2026-10-01-a-login-gate-for-the-applications-pages).
+   cannot run the [login gate](auth-check.md).
    Every application needs these, and they are easy to get subtly wrong. Its tests run
    under `node --test` ([foyer.test.js](../internal/pages/foyer.test.js)), with no npm
    packages. There is no npm package until someone needs one outside a krm-foyer origin.

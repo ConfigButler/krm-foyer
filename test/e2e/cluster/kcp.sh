@@ -12,9 +12,6 @@
 #   env                     where the suite reaches kcp and the two krm-foyers
 set -euo pipefail
 
-CERT_MANAGER_CHART="oci://quay.io/jetstack/charts/cert-manager"
-# v1.21.3, https://github.com/cert-manager/cert-manager/releases/tag/v1.21.3
-CERT_MANAGER_DIGEST="sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240"
 # The chart's version. It installs operator v0.11.1, the pair gitops-reverser tests with.
 KCP_OPERATOR_CHART_VERSION="0.8.1"
 KCP_OPERATOR_CHART_SHA256="801bf463b502487d1f612b44b897e91fe84fe102da70cf47ece2b81aa5c5c867"
@@ -57,11 +54,7 @@ rollout() { # NAMESPACE DEPLOYMENT, which its operator may still have to create
   fi
 }
 
-echo "== cert-manager"
-# By digest alone, for the reason in install-traefik.sh.
-helm upgrade --install cert-manager "$CERT_MANAGER_CHART@$CERT_MANAGER_DIGEST" \
-  --namespace cert-manager --create-namespace --set crds.enabled=true \
-  --wait --timeout 4m >/dev/null || fail "cert-manager did not become ready" cert-manager
+"$here/cert-manager.sh"
 
 echo "== kcp-operator $KCP_OPERATOR_CHART_VERSION"
 chart="$stage/kcp-operator-$KCP_OPERATOR_CHART_VERSION.tgz"

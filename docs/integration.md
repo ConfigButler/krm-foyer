@@ -163,6 +163,66 @@ everything the page held in memory. So:
 
 `/auth/session` has the end of the session in `expiresAt`, for a page that wants to warn first.
 
+## During development: a dev-server proxy
+
+A frontend's development loop is its dev server, with hot reload. The dev server takes the
+ingress's place: it serves the application's files, and proxies krm-foyer's four prefixes
+to a krm-foyer on a local cluster, `task demo`'s for example. The browser still sees one
+origin, so cookies and CSRF work as they do in production, with nothing mocked.
+
+The one rule: **the browser's origin is krm-foyer's public URL.** The session cookie is
+`__Host-` and `Secure`, the login comes back to `<public URL>/auth/callback`, and a write
+needs an `Origin` equal to the public URL. A dev server on another origin breaks all
+three, and rewriting `Origin` in the proxy to make writes pass would hide exactly the
+bugs the loop should show. So the dev server takes the front door's address:
+`https://foyer.localhost:8443`, `task demo`'s public URL, with the fixture's certificate
+for that name (import `.e2e/ca.crt` into the browser, as for `task demo`).
+
+```ts
+// vite.config.ts: the application's files from Vite, krm-foyer's prefixes from the
+// task demo cluster, all on https://foyer.localhost:8443.
+import { readFileSync } from 'node:fs'
+import { Agent } from 'node:https'
+import { defineConfig } from 'vite'
+
+const e2e = '../krm-foyer/.e2e' // a krm-foyer checkout after `task demo`
+// FOYER_ADDR is krm-foyer's NodePort on the k3d node, reachable from where task demo
+// ran; the front door's Traefik is not used.
+const addr = /^FOYER_ADDR=(.*)$/m.exec(readFileSync(`${e2e}/foyer-env`, 'utf8'))![1]
+const foyer = {
+  target: `https://${addr}`,
+  // Verify krm-foyer by the name its certificate holds, against the fixture CA.
+  agent: new Agent({ ca: readFileSync(`${e2e}/ca.crt`), servername: 'foyer.localhost' }),
+  secure: true,
+  // The browser's own Host, Origin and Cookie go through unchanged.
+  changeOrigin: false,
+}
+
+export default defineConfig({
+  server: {
+    host: 'foyer.localhost',
+    port: 8443,
+    strictPort: true,
+    https: { cert: readFileSync(`${e2e}/foyer/tls.crt`), key: readFileSync(`${e2e}/foyer/tls.key`) },
+    proxy: { '/auth/': foyer, '/k8s/': foyer, '/stream/': foyer, '/_foyer/': foyer },
+  },
+})
+```
+
+Before starting Vite, stop the port-forward that puts Traefik on that port:
+`pkill -f 'kubectl port-forward .*svc/traefik '` (`test/e2e/cluster/port-forward.sh`
+brings it back). Dex stays on its own forward at `https://dex.localhost:5556`.
+
+What this leaves the application to decide is whether its own backend mock goes. Under
+krm-foyer, `/k8s` and `/stream` are the real API server, so a mock of Kubernetes is no
+longer needed for the loop. What remains to mock is the application's domain backend, if
+it has one, and it sees the same `Krm-Foyer-Identity` only when something asks
+`/auth/check` for it, which a dev server does not. Proxy it with a fixed identity
+header in development, or run it behind the fixture's Traefik.
+
+This recipe is written from the fixture's facts (its public URL, certificate and
+NodePort), but the e2e suite does not run Vite.
+
 ## Text from the cluster
 
 Other people write what you show. Put it in `textContent` or `value`, never into HTML: a script
