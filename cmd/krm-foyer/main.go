@@ -31,6 +31,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/server"
 	"github.com/ConfigButler/krm-foyer/internal/servingcert"
 	"github.com/ConfigButler/krm-foyer/internal/session"
+	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 	"github.com/ConfigButler/krm-foyer/internal/stream"
 )
 
@@ -81,8 +82,11 @@ type noticeConfig struct {
 // package keeps its own section. What handler wires (the sessions, the credentials,
 // the gate, the logger and the metrics) is left out here.
 type loginConfig struct {
-	auth       auth.Config
-	sessions   session.Config
+	auth     auth.Config
+	sessions session.Config
+	// store is where open sessions are recorded, without what seals the records. Nil
+	// records none.
+	store      *sessionstore.Config
 	gate       gate.Config
 	kubernetes proxy.Config
 	// shared is nil without shared watches.
@@ -115,6 +119,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		apiPath, clusterNames          string
 		sharedQPS                      float64
 		noticePeers                    string
+		valkey                         valkeyFlags
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
 	fs.StringVar(&cfg.tlsCert, "tls-cert-file", "", "serve TLS with this certificate (PEM); needs -tls-key-file. A renewed pair is served without a restart")
@@ -140,6 +145,15 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	fs.StringVar(&sessionKeysFile, "session-keys-file", "",
 		"a file of the keys session and login cookies are sealed with, one per line in standard base64, 32 bytes each: "+
 			"the first seals new cookies, every one opens them. See docs/design.md, \"Sessions\"")
+	fs.StringVar(&valkey.address, "valkey-address", "",
+		"the host:port of a Valkey that records the open sessions, so that a logout ends a session everywhere, for a copy of its cookie too; "+
+			"empty records none. See docs/session-store.md")
+	fs.StringVar(&valkey.username, "valkey-username", "", "krm-foyer's user at Valkey; empty is its default user")
+	fs.StringVar(&valkey.passwordFile, "valkey-password-file", "", "a file holding that user's password; required with -valkey-address")
+	fs.StringVar(&valkey.keyPrefix, "valkey-key-prefix", "krm-foyer",
+		"what the name of every key in Valkey starts with; one for each krm-foyer that shares a Valkey")
+	fs.BoolVar(&valkey.tls, "valkey-tls", true, "connect to Valkey with TLS, and check its certificate and name; =false sends the password in the clear")
+	fs.StringVar(&valkey.caFile, "valkey-ca-file", "", "the CA certificates (PEM) that sign Valkey's certificate, instead of the system's")
 	fs.StringVar(&loginFile, "login-config-file", "",
 		"a YAML file of extra authorization parameters for the issuer and the claims /auth/session shows; "+
 			"see docs/design.md, \"Login parameters\"")
@@ -214,6 +228,9 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		if noticePeers != "" {
 			return config{}, errors.New("-notice-listen and -notice-peers need the sign-in flags too")
 		}
+		if valkey != (valkeyFlags{keyPrefix: valkey.keyPrefix, tls: valkey.tls}) {
+			return config{}, errors.New("the -valkey flags need the sign-in flags too")
+		}
 		return cfg, nil // no sign-in and no API proxy: the start page and probes only
 	case len(missing) > 0:
 		slices.Sort(missing)
@@ -275,6 +292,11 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	}
 	if absolute <= 0 {
 		return config{}, fmt.Errorf("-session-absolute-timeout must be positive, got %v", absolute)
+	}
+
+	// Where open sessions are recorded.
+	if login.store, err = valkey.config(readFile); err != nil {
+		return config{}, err
 	}
 
 	// What the pods tell each other, sealed with keys derived from the session keys.
@@ -375,6 +397,53 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	return cfg, nil
 }
 
+// valkeyFlags are the -valkey flags as they were given.
+type valkeyFlags struct {
+	address, username, passwordFile, keyPrefix, caFile string
+	tls                                                bool
+}
+
+// config is the session store the flags describe, or nil without an address.
+func (v valkeyFlags) config(readFile func(string) ([]byte, error)) (*sessionstore.Config, error) {
+	if v.address == "" {
+		if v.username != "" || v.passwordFile != "" || v.caFile != "" {
+			return nil, errors.New("-valkey-username, -valkey-password-file and -valkey-ca-file need -valkey-address")
+		}
+		return nil, nil
+	}
+	host, port, err := net.SplitHostPort(v.address)
+	if err != nil || host == "" || port == "" {
+		return nil, fmt.Errorf("-valkey-address must be a host and a port, such as valkey.valkey.svc:6379, got %q", v.address)
+	}
+	// A Valkey without a password would let every pod that reaches it end sessions.
+	if v.passwordFile == "" {
+		return nil, errors.New("-valkey-address needs -valkey-password-file")
+	}
+	password, err := readFile(v.passwordFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading the Valkey password: %w", err)
+	}
+	cfg := &sessionstore.Config{Address: v.address, Username: v.username, KeyPrefix: v.keyPrefix,
+		Password: strings.TrimRight(string(password), "\r\n")}
+	if cfg.Password == "" {
+		return nil, errors.New("the Valkey password file is empty")
+	}
+	if !v.tls {
+		if v.caFile != "" {
+			return nil, errors.New("-valkey-ca-file is of no use with -valkey-tls=false")
+		}
+		return cfg, nil
+	}
+	cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+	if v.caFile != "" {
+		cfg.TLS.RootCAs = x509.NewCertPool()
+		if err := appendCAs(cfg.TLS.RootCAs, v.caFile, readFile); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
 func appendCAs(pool *x509.CertPool, file string, readFile func(string) ([]byte, error)) error {
 	pem, err := readFile(file)
 	if err != nil {
@@ -392,12 +461,23 @@ type notices struct {
 	in  *peers.Receiver
 }
 
-// handler builds every route from cfg, recording into m. With login configured it
-// returns a function that discovers the issuer in the background, and with other pods to
-// tell of logouts, what does that. The origin does not serve the other pods' notices.
-func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler, func(context.Context), *notices, error) {
+// service is krm-foyer, built from its configuration.
+type service struct {
+	// handler serves every route of the origin. It does not serve the other pods' notices.
+	handler http.Handler
+	// discover finds the issuer, in the background.
+	discover func(context.Context)
+	// others is nil with one replica.
+	others *notices
+	// sessions has work in the background (Run), and some to finish at the end (Finish).
+	// Nil without login.
+	sessions *session.Manager
+}
+
+// build builds the service that cfg describes, recording into m.
+func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error) {
 	if cfg.login == nil {
-		return server.New(server.Config{Version: version}), func(context.Context) {}, nil, nil
+		return &service{handler: server.New(server.Config{Version: version}), discover: func(context.Context) {}}, nil
 	}
 	l := *cfg.login
 	// A session that ends here ends at the other pods, and the other way round. What
@@ -409,10 +489,19 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 		})}
 		l.sessions.Ended = others.out.Tell
 	}
-	l.sessions.Metrics = m
+	if l.store != nil {
+		cfg := *l.store
+		cfg.Sealer = l.sessions.Keys.For(session.SessionRecord)
+		store, err := sessionstore.New(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("the session store: %w", err)
+		}
+		l.sessions.Store = store
+	}
+	l.sessions.Metrics, l.sessions.Logger = m, logger
 	sessions, err := session.New(l.sessions)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	if others != nil {
 		others.in = peers.NewReceiver(peers.ReceiverConfig{
@@ -423,7 +512,7 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 	l.auth.Keys, l.auth.Metrics = l.sessions.Keys, m
 	login, err := auth.New(l.auth)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	// Login is the API half's only credential source for what a user does: there is no
 	// other way to give krm-foyer a token, and no service-account fallback. Shared
@@ -432,33 +521,43 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 	l.gate.Credentials, l.gate.Logger, l.gate.Metrics = login, logger, m
 	g, err := gate.New(l.gate)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	l.recheck.RootCAs, l.recheck.Logger, l.recheck.Metrics = l.kubernetes.RootCAs, logger, m
 	again, err := recheck.New(l.recheck)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	l.kubernetes.Gate, l.kubernetes.Recheck = g, again
 	api, err := proxy.New(l.kubernetes)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	streams, err := stream.New(stream.Config{
 		API: l.kubernetes.API, RootCAs: l.kubernetes.RootCAs, Gate: g, Recheck: again, Shared: l.shared,
 		WriteTimeout: l.streamWrites,
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	may, err := access.New(access.Config{API: l.kubernetes.API, RootCAs: l.kubernetes.RootCAs, Gate: g})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	return server.New(server.Config{
+	routes := server.New(server.Config{
 		Version: version, API: l.kubernetes.API, Access: may, Kubernetes: api, Stream: streams, WhoAmI: streams.WhoAmI(),
-		Check: login.Check(l.kubernetes.API, streams.Identify), Auth: login.Handler(), Ready: login.Ready,
-	}), login.Run, others, nil
+		Check: login.Check(l.kubernetes.API, streams.Identify), Auth: login.Handler(),
+		WaitingFor: func() string {
+			switch {
+			case !login.Ready():
+				return "the OIDC issuer"
+			case !sessions.Ready():
+				return "the session store"
+			}
+			return ""
+		},
+	})
+	return &service{handler: routes, discover: login.Run, others: others, sessions: sessions}, nil
 }
 
 func run(cfg config, logger *slog.Logger) error {
@@ -466,11 +565,12 @@ func run(cfg config, logger *slog.Logger) error {
 	defer stop()
 
 	m := metrics.New()
-	h, discover, others, err := handler(cfg, logger, m)
+	foyer, err := build(cfg, logger, m)
 	if err != nil {
 		return err
 	}
-	srv, endRequests := newServer(cfg.listen, h, logger)
+	others := foyer.others
+	srv, endRequests := newServer(cfg.listen, foyer.handler, logger)
 	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.tlsCert != "" {
 		// Before anything listens: with no certificate to fall back on, a bad one stops
@@ -482,7 +582,13 @@ func run(cfg config, logger *slog.Logger) error {
 		srv.TLSConfig.GetCertificate = cert.GetCertificate
 		go cert.Run(ctx)
 	}
-	go discover(ctx)
+	go foyer.discover(ctx)
+	if foyer.sessions != nil {
+		// Not until ctx ends: requests are still served for a while after that.
+		background, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go foyer.sessions.Run(background)
+	}
 
 	// Any listener failing stops krm-foyer: running without the metrics it was configured
 	// to serve would hide that they are missing, and without the other pods' notices,
@@ -537,24 +643,27 @@ func run(cfg config, logger *slog.Logger) error {
 
 	// Kubernetes sends SIGTERM and waits terminationGracePeriodSeconds (30s by
 	// default) before killing the pod, so stop well inside that.
-	noticesBy, cancelNotices := context.WithTimeout(context.Background(), shutdownDrain+shutdownTimeout)
-	defer cancelNotices()
+	stopBy, cancel := context.WithTimeout(context.Background(), shutdownDrain+shutdownTimeout)
+	defer cancel()
 	if others != nil {
 		// The second notices that wait go out now, while requests in flight finish.
 		others.out.Hurry()
-	}
-	if metricsSrv != nil {
-		metricsCtx, cancel := context.WithTimeout(context.Background(), shutdownDrain)
-		_ = metricsSrv.Shutdown(metricsCtx)
-		cancel()
 	}
 	shutdown(srv, endRequests, shutdownDrain, shutdownTimeout, logger)
 	if others != nil {
 		// Only now: until its last request was answered, this pod could still handle a
 		// logout, and until its last stream ended, it had to hear of them. What is left to
 		// send goes first: a caller that lingers at the listener must not use up its time.
-		others.out.Close(noticesBy)
-		_ = noticeSrv.Shutdown(noticesBy)
+		others.out.Close(stopBy)
+		_ = noticeSrv.Shutdown(stopBy)
+	}
+	if foyer.sessions != nil {
+		// The same: what the session store does not know of by then, it never hears.
+		foyer.sessions.Finish(stopBy)
+	}
+	if metricsSrv != nil {
+		// Last, so that they show what happens until here.
+		_ = metricsSrv.Shutdown(stopBy)
 	}
 	if err := <-errs; !errors.Is(err, http.ErrServerClosed) {
 		return err

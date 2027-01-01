@@ -212,8 +212,10 @@ func (a *Auth) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/callback", a.callback)
 	mux.HandleFunc("GET /auth/session", a.session)
 	mux.HandleFunc("POST /auth/logout", a.logout)
-	mux.HandleFunc("GET /auth/logged-out", func(w http.ResponseWriter, _ *http.Request) {
-		pages.Render(w, http.StatusOK, "logged-out.html", nil)
+	mux.HandleFunc("GET /auth/logged-out", func(w http.ResponseWriter, r *http.Request) {
+		pages.Render(w, http.StatusOK, "logged-out.html", struct{ Unconfirmed bool }{
+			r.URL.Query().Get("confirmed") == "false",
+		})
 	})
 	return mux
 }
@@ -239,6 +241,7 @@ var (
 	errTooLarge      = loginError{http.StatusBadGateway, "session-too-large", "The sign-in service issued a token too large to keep in a session cookie."}
 	errParameter     = loginError{http.StatusBadRequest, "login-parameter-refused", "This sign-in link asks for an option this site does not offer."}
 	errLoginTooLarge = loginError{http.StatusBadRequest, "login-too-large", "This sign-in link is too long to keep while you sign in."}
+	errStore         = loginError{http.StatusServiceUnavailable, "session-store-unavailable", "This site keeps a record of who is signed in, and cannot reach it just now. Try again in a moment."}
 	errClaims        = loginError{http.StatusBadGateway, "session-claims-invalid", "The sign-in service issued a token whose claims krm-foyer cannot read."}
 )
 
@@ -484,6 +487,10 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, errTooLarge, t.ReturnTo, t.Params, "")
 		return
 	}
+	if errors.Is(err, session.ErrUnavailable) {
+		a.fail(w, errStore, t.ReturnTo, t.Params, "")
+		return
+	}
 	if err != nil {
 		a.fail(w, errIDToken, t.ReturnTo, t.Params, "")
 		return
@@ -542,24 +549,36 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// logout clears the session cookie, ends the responses the session has open, here and on
-// the other pods it tells, and answers 204 without waiting for those. It needs the same
-// proof as any mutation, so another site cannot sign the user out. Without a session there is nothing to protect: the
-// cookie is cleared and the answer is the same. It revokes nothing: a copy of the
-// cookie is a session until it expires (docs/design.md, "Sessions").
+// unconfirmed is the answer to a logout that the session store could not be told of.
+type unconfirmed struct {
+	// Confirmed is always false: the session has ended in this browser and in this
+	// process, and is not known to have ended everywhere.
+	Confirmed bool `json:"confirmed"`
+}
+
+// logout ends the session. It needs the same proof as any mutation, so another site cannot
+// sign the user out. Without a session there is nothing to protect: the cookie is cleared
+// and the answer is the same.
+//
+// 204 says that it is done. With a session store, that is for every copy of the cookie too;
+// 202 says that the store could not be reached, and krm-foyer goes on trying. Without a
+// store, a copy of the cookie is a session until it expires (docs/design.md, "Sessions").
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if _, err := a.cfg.Sessions.Use(r); err != nil && !errors.Is(err, session.ErrNoSession) {
+	if err := a.cfg.Sessions.CheckEnd(r); err != nil {
 		a.refusal(err).Write(w)
 		return
 	}
-	a.cfg.Sessions.End(w, r)
+	if !a.cfg.Sessions.End(w, r) && a.cfg.Sessions.Recorded() {
+		writeJSON(w, http.StatusAccepted, unconfirmed{})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // Token is the API half's credential (gate.Credentials): the ID token of the session
 // r may use, or the interruption to answer r with instead. Its Live says whether the
-// session has expired, or been ended in this process, since.
+// session has expired, or ended, since.
 func (a *Auth) Token(r *http.Request) (gate.Credential, *interruption.Interruption) {
 	s, err := a.cfg.Sessions.Use(r)
 	if err != nil {
@@ -571,7 +590,7 @@ func (a *Auth) Token(r *http.Request) (gate.Credential, *interruption.Interrupti
 	}
 	live := a.cfg.Sessions.Watch(r.Context(), s)
 	return gate.Credential{Token: s.IDToken, User: user, Session: s.Handle(), Issuer: s.Issuer, Expires: s.Expires, Live: func(ctx context.Context) bool {
-		return live() && ctx.Err() == nil
+		return live(ctx) && ctx.Err() == nil
 	}}, nil
 }
 
@@ -592,6 +611,13 @@ func (a *Auth) refusal(err error) *interruption.Interruption {
 		return &interruption.Interruption{
 			Status: http.StatusForbidden, Reason: "CSRFProofRequired",
 			Message: "this request needs the session's CSRF token in the " + session.CSRFHeader + " header; see /auth/session",
+		}
+	case errors.Is(err, session.ErrUnavailable):
+		// Not logged here: the store is down for everybody, and that is in the log once.
+		return &interruption.Interruption{
+			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
+			Message:    "krm-foyer cannot reach its record of who is signed in; you are not signed out, try again in a moment",
+			RetryAfter: 5,
 		}
 	default:
 		a.logger.Error("session check failed", "err", err)

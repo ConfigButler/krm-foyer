@@ -8,6 +8,9 @@
 //	<prefix>:{<person>}:sessions          the handles of the open sessions, by when they end
 //	<prefix>:{<person>}:session:<handle>  one Record, sealed for this name
 //
+// A session is open only if it is in the index and its record opens. So removing the index
+// ends every session of a person, and whatever reads the store has to look at both.
+//
 // Both expire by themselves. The braces put the keys of one person in one slot of a
 // cluster, so that they can change in one step. docs/design.md, "Sessions in Valkey", is
 // the contract.
@@ -24,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -171,6 +175,11 @@ func (s *Store) personKey(p Person) string {
 
 // Record adds an open session, or replaces its record. The record removes itself at
 // rec.Ends, and the index when the last session in it ends.
+//
+// It may be written twice: if the connection breaks before the answer, it is sent again. An
+// EndAll can come between the two, and then the session is open after it. That is a login
+// that was still going on, and nobody has its cookie before Record returns. It is never
+// hidden: the record and its place in the index are written in one step.
 func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	now := s.now()
 	left := rec.Ends.Sub(now)
@@ -236,55 +245,68 @@ func (s *Store) End(ctx context.Context, id ID) error {
 	return err
 }
 
-// endAllTries is how often EndAll starts again because the person signed in meanwhile.
-const endAllTries = 10
+// batch is how many keys one command names.
+const batch = 500
 
-// EndAll ends every session of a person in one step, and returns their handles. A login
-// that is recorded after that step is a new session, and stays.
+// EndAll ends every session of a person in one step, however many there are, and returns
+// their handles. A login that is recorded after that step is a new session, and stays.
+//
+// An error means that it is not known whether it happened: only the answer may be lost.
+// Ending them again is always right, and then succeeds.
 func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 	index := s.indexKey(p)
-	var handles []string
-	for range endAllTries {
-		err := s.client.Watch(ctx, func(tx *redis.Tx) error {
-			var err error
-			if handles, err = tx.ZRange(ctx, index, 0, -1).Result(); err != nil {
-				return err
-			}
-			keys := []string{index}
-			for _, h := range handles {
-				keys = append(keys, s.recordKey(ID{Person: p, Handle: h}))
-			}
-			// Fails if the index changed since Watch: a session would be missed.
-			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.Del(ctx, keys...)
-				return nil
-			})
-			return err
-		}, index)
-		if !errors.Is(err, redis.TxFailedErr) {
-			return handles, err
-		}
-	}
-	return nil, errors.New("the person's sessions kept changing")
-}
-
-// List returns a person's open sessions, the one that ends first at the front.
-func (s *Store) List(ctx context.Context, p Person) ([]Open, error) {
-	handles, err := s.client.ZRange(ctx, s.indexKey(p), 0, -1).Result()
-	if err := answer(err); err != nil && !errors.Is(err, ErrEnded) {
+	var members *redis.StringSliceCmd
+	if _, err := s.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		members = tx.ZRange(ctx, index, 0, -1)
+		tx.Del(ctx, index)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	if len(handles) == 0 {
-		return nil, nil
-	}
+	handles := members.Val()
+	// That was the step: without a place in the index, none of them is open. Their records
+	// mean nothing now, and would expire. So it is no failure if this does not remove them.
 	pipe := s.client.Pipeline()
+	for some := range slices.Chunk(handles, batch) {
+		keys := make([]string, len(some))
+		for i, h := range some {
+			keys[i] = s.recordKey(ID{Person: p, Handle: h})
+		}
+		pipe.Del(ctx, keys...)
+	}
+	if pipe.Len() > 0 {
+		_, _ = pipe.Exec(ctx)
+	}
+	return handles, nil
+}
+
+// List returns a person's open sessions, at most limit of them, and how many there are in
+// all. The one that ends last comes first: that is the latest login, unless the lifetime
+// of a session was changed meanwhile.
+func (s *Store) List(ctx context.Context, p Person, limit int) (open []Open, total int, err error) {
+	index, now := s.indexKey(p), s.now()
+	pipe := s.client.Pipeline()
+	members := pipe.ZRangeArgs(ctx, redis.ZRangeArgs{Key: index, Start: 0, Stop: limit - 1, Rev: true})
+	count := pipe.ZCount(ctx, index, "("+strconv.FormatInt(now.Unix(), 10), "+inf")
+	_, _ = pipe.Exec(ctx) // each answer has its own error
+	for _, err := range []error{members.Err(), count.Err()} {
+		if err = answer(err); errors.Is(err, ErrEnded) {
+			return nil, 0, nil // no index, so no sessions
+		} else if err != nil {
+			return nil, 0, err
+		}
+	}
+	handles := members.Val()
+	if len(handles) == 0 {
+		return nil, 0, nil
+	}
+	pipe = s.client.Pipeline()
 	gets := make([]*redis.StringCmd, len(handles))
 	for i, h := range handles {
 		gets[i] = pipe.Get(ctx, s.recordKey(ID{Person: p, Handle: h}))
 	}
 	_, _ = pipe.Exec(ctx) // each answer has its own error
-	var open []Open
-	now := s.now()
+	total = int(count.Val())
 	for i, h := range handles {
 		sealed, err := gets[i].Bytes()
 		err = answer(err)
@@ -293,14 +315,15 @@ func (s *Store) List(ctx context.Context, p Person) ([]Open, error) {
 			rec, err = s.open(ID{Person: p, Handle: h}, sealed)
 		}
 		switch {
-		case errors.Is(err, ErrEnded):
-		case err != nil:
-			return nil, err
-		case now.Before(rec.Ends):
+		case err != nil && !errors.Is(err, ErrEnded):
+			return nil, 0, err
+		case err == nil && now.Before(rec.Ends):
 			open = append(open, Open{Handle: h, Record: rec})
+		case err != nil:
+			total-- // in the index, and not a session all the same
 		}
 	}
-	return open, nil
+	return open, max(total, len(open)), nil
 }
 
 // Check does everything a Store does, on a person who does not exist, and returns what
@@ -319,7 +342,7 @@ func (s *Store) Check(ctx context.Context) error {
 		{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
 		{"change it", func() error { return s.Used(ctx, one, rec) }},
 		{"remove it", func() error { return s.End(ctx, one) }},
-		{"list sessions", func() error { _, err := s.List(ctx, p); return err }},
+		{"list sessions", func() error { _, _, err := s.List(ctx, p, 1); return err }},
 		{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }},
 	} {
 		if err := step.do(); err != nil {

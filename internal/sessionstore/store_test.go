@@ -1,10 +1,13 @@
 package sessionstore_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -110,9 +113,12 @@ func wantOpen(t *testing.T, s *sessionstore.Store, id sessionstore.ID, want sess
 
 func handles(t *testing.T, s *sessionstore.Store, p sessionstore.Person) []string {
 	t.Helper()
-	open, err := s.List(t.Context(), p)
+	open, total, err := s.List(t.Context(), p, 10)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if total != len(open) {
+		t.Errorf("List says there are %d sessions, and returns %d", total, len(open))
 	}
 	got := []string{}
 	for _, o := range open {
@@ -161,10 +167,10 @@ func TestEverythingExpiresByItself(t *testing.T) {
 	short, long := sessionstore.ID{Person: jane, Handle: "short"}, sessionstore.ID{Person: jane, Handle: "long"}
 	// Recorded longest first: a later, shorter session must not shorten the index.
 	f.mustRecord(s, long, f.record(3*time.Hour))
-	f.mustRecord(s, short, f.record(time.Hour+time.Millisecond))
+	f.mustRecord(s, short, f.record(time.Hour+time.Second))
 
 	f.wait(time.Hour)
-	if got := handles(t, s, jane); !slices.Equal(got, []string{"short", "long"}) {
+	if got := handles(t, s, jane); !slices.Equal(got, []string{"long", "short"}) {
 		t.Errorf("a moment before the short session ends, List = %q", got)
 	}
 	f.wait(time.Second)
@@ -254,8 +260,7 @@ func TestEndAllLeavesOthersAlone(t *testing.T) {
 }
 
 // A person signs in while all their sessions are being ended. Either the new session is
-// ended too, or it stays and is in the list: never one that is open and that the next
-// "everywhere" would miss.
+// ended too, or it stays: it is never ended without EndAll saying so.
 func TestALoginDuringEndAll(t *testing.T) {
 	f := newFixture(t)
 	s, other := f.store(), f.store()
@@ -264,8 +269,7 @@ func TestALoginDuringEndAll(t *testing.T) {
 	f.mustRecord(s, before, rec)
 	var once atomic.Bool
 	f.server.Server().SetPreHook(func(_ *server.Peer, command string, _ ...string) bool {
-		// EndAll has read the list, and is about to remove what was in it.
-		if command == "MULTI" && once.CompareAndSwap(false, true) {
+		if command == "DEL" && once.CompareAndSwap(false, true) {
 			f.mustRecord(other, during, rec)
 		}
 		return false
@@ -280,13 +284,174 @@ func TestALoginDuringEndAll(t *testing.T) {
 		wantEnded(t, s, during)
 	} else {
 		wantOpen(t, s, during, rec)
-		if got := handles(t, s, jane); !slices.Equal(got, []string{"during"}) {
-			t.Errorf("List = %q, and the new session is open", got)
-		}
 	}
 	// One after it stays.
-	f.mustRecord(other, during, rec)
-	wantOpen(t, s, during, rec)
+	after := sessionstore.ID{Person: jane, Handle: "after"}
+	f.mustRecord(other, after, rec)
+	wantOpen(t, s, after, rec)
+}
+
+// Somebody can sign in very often. The list stays short and says how many there are, and
+// "everywhere" still means all of them.
+func TestManySessions(t *testing.T) {
+	f := newFixture(t)
+	s := f.store()
+	const many, limit = 1234, 20
+	ids := make([]sessionstore.ID, many)
+	for i := range ids {
+		ids[i] = sessionstore.ID{Person: jane, Handle: fmt.Sprintf("session-%04d", i)}
+		f.mustRecord(s, ids[i], f.record(time.Hour+time.Duration(i)*time.Second))
+	}
+	open, total, err := s.List(t.Context(), jane, limit)
+	if err != nil || len(open) != limit || total != many {
+		t.Fatalf("List returns %d sessions of %d, %v, want %d of %d", len(open), total, err, limit, many)
+	}
+	for i, o := range open {
+		if want := ids[many-1-i].Handle; o.Handle != want {
+			t.Errorf("session %d in the list is %s, want %s: the one that ends last comes first", i, o.Handle, want)
+		}
+	}
+	// The expired ones are not counted, also while their place in the index is still there.
+	f.wait(time.Hour + 999*time.Second)
+	if _, total, err := s.List(t.Context(), jane, limit); err != nil || total != many-1000 {
+		t.Errorf("after 1000 of them expired, List counts %d, %v", total, err)
+	}
+
+	ended, err := s.EndAll(t.Context(), jane)
+	if err != nil || len(ended) != many {
+		t.Fatalf("EndAll ended %d, %v, want %d", len(ended), err, many)
+	}
+	for _, id := range ids {
+		wantEnded(t, s, id)
+	}
+	if left := f.server.Keys(); len(left) != 0 {
+		t.Errorf("EndAll left %d keys", len(left))
+	}
+}
+
+// lossy passes connections on to the server, and can lose the answer to an EXEC: the server
+// has done it, and the client does not hear so.
+type lossy struct {
+	addr string
+	// lose says whether this answer gets lost. It is called when the server has answered.
+	lose atomic.Pointer[func() bool]
+}
+
+func newLossy(t *testing.T, server string) *lossy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // closed below
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	l := &lossy{addr: ln.Addr().String()}
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go l.pass(client, server)
+		}
+	}()
+	return l
+}
+
+func (l *lossy) pass(client net.Conn, server string) {
+	defer func() { _ = client.Close() }()
+	up, err := net.Dial("tcp", server) //nolint:noctx // closed below
+	if err != nil {
+		return
+	}
+	defer func() { _ = up.Close() }()
+	// The client sends a question and waits, so one read is a question or a part of one.
+	in, out := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, err := client.Read(in)
+		if err != nil {
+			return
+		}
+		if _, err := up.Write(in[:n]); err != nil {
+			return
+		}
+		if bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")) {
+			n, err := up.Read(out)
+			if lose := l.lose.Load(); err != nil || lose != nil && (*lose)() {
+				return
+			}
+			if _, err := client.Write(out[:n]); err != nil {
+				return
+			}
+			continue
+		}
+		n, err = up.Read(out)
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(out[:n]); err != nil {
+			return
+		}
+	}
+}
+
+// The step ran, and its answer got lost. So an error is not "nothing was ended", and trying
+// again succeeds.
+func TestEndAllWhoseAnswerIsLost(t *testing.T) {
+	f := newFixture(t)
+	between := newLossy(t, f.server.Addr())
+	s, other := f.store(func(c *sessionstore.Config) { c.Address = between.addr }), f.store()
+	id := sessionstore.ID{Person: jane, Handle: "laptop"}
+	f.mustRecord(other, id, f.record(time.Hour))
+
+	always := func() bool { return true }
+	between.lose.Store(&always)
+	if ended, err := s.EndAll(t.Context(), jane); err == nil {
+		t.Fatalf("EndAll = %q without an answer", ended)
+	}
+	wantEnded(t, other, id)
+	between.lose.Store(nil)
+	if _, err := s.EndAll(t.Context(), jane); err != nil {
+		t.Errorf("trying again: %v", err)
+	}
+	wantEnded(t, other, id)
+}
+
+// A login's record is written, its answer gets lost, somebody ends all sessions of the
+// person, and the library sends the record again. The login was still going on, so it may
+// stay. But it is in the list, and the next "everywhere" ends it.
+func TestARetriedRecordIsNeverHidden(t *testing.T) {
+	f := newFixture(t)
+	between := newLossy(t, f.server.Addr())
+	s, other := f.store(func(c *sessionstore.Config) { c.Address = between.addr }), f.store()
+	before, during := sessionstore.ID{Person: jane, Handle: "before"}, sessionstore.ID{Person: jane, Handle: "during"}
+	rec := f.record(time.Hour)
+	f.mustRecord(other, before, rec)
+
+	tries := 0
+	first := func() bool {
+		tries++
+		if tries > 1 {
+			return false
+		}
+		if _, err := other.EndAll(context.Background(), jane); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	between.lose.Store(&first)
+	f.mustRecord(s, during, rec)
+	if tries != 2 {
+		t.Fatalf("the record was sent %d times, so this tests nothing", tries)
+	}
+	wantEnded(t, other, before)
+	wantOpen(t, other, during, rec)
+	if got := handles(t, other, jane); !slices.Equal(got, []string{"during"}) {
+		t.Errorf("List = %q, and the session is open", got)
+	}
+	if _, err := other.EndAll(t.Context(), jane); err != nil {
+		t.Fatal(err)
+	}
+	wantEnded(t, other, during)
 }
 
 // What somebody can do who can write to the store, and does not have the session keys.
@@ -391,7 +556,7 @@ func TestAStoreThatCannotBeAsked(t *testing.T) {
 			"Used":   func() error { return s.Used(ctx, id, rec) },
 			"End":    func() error { return s.End(ctx, id) },
 			"EndAll": func() error { _, err := s.EndAll(ctx, jane); return err },
-			"List":   func() error { _, err := s.List(ctx, jane); return err },
+			"List":   func() error { _, _, err := s.List(ctx, jane, 10); return err },
 			"Check":  func() error { return s.Check(ctx) },
 		} {
 			if err := do(); err == nil || errors.Is(err, sessionstore.ErrEnded) {
@@ -486,7 +651,7 @@ func TestCheck(t *testing.T) {
 		_ = s.Record(t.Context(), id, rec)
 		_, _ = s.Ask(t.Context(), id)
 		_ = s.Used(t.Context(), id, rec)
-		_, _ = s.List(t.Context(), jane)
+		_, _, _ = s.List(t.Context(), jane, 10)
 		_ = s.End(t.Context(), id)
 		_, _ = s.EndAll(t.Context(), jane)
 	})
@@ -557,4 +722,3 @@ func TestThePassword(t *testing.T) {
 		}
 	}
 }
-

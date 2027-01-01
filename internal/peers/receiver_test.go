@@ -447,15 +447,15 @@ func TestAReplayEndsOnlyThatSession(t *testing.T) {
 	genuine, bobs := noticeOf(t, alice.Handle(), time.Now()), sessions.Watch(t.Context(), bob)
 	for range 3 {
 		open := sessions.Watch(t.Context(), alice)
-		if !open() {
+		if !open(t.Context()) {
 			t.Fatal("a response opened after the notice is not live")
 		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, Path, bytes.NewReader(genuine)))
-		if w.Code != http.StatusNoContent || open() {
-			t.Errorf("answered %d, and the session's response is live: %v", w.Code, open())
+		if w.Code != http.StatusNoContent || open(t.Context()) {
+			t.Errorf("answered %d, and the session's response is live: %v", w.Code, open(t.Context()))
 		}
-		if !bobs() {
+		if !bobs(t.Context()) {
 			t.Fatal("another session's response ended")
 		}
 	}

@@ -98,15 +98,15 @@ func TestParseConfigNotices(t *testing.T) {
 	if err != nil || cfg.notices != (noticeConfig{}) {
 		t.Fatalf("without the flags: %+v, %v", cfg.notices, err)
 	}
-	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others != nil {
-		t.Errorf("without the flags: %+v, %v; want nobody to tell", others, err)
+	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others != nil {
+		t.Errorf("without the flags: %+v, %v; want nobody to tell", s, err)
 	}
 	cfg, err = parseConfig(append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "krm-foyer-pods.krm-foyer.svc:9091"), secret, io.Discard)
 	if want := (noticeConfig{":9091", peers.Service{Host: "krm-foyer-pods.krm-foyer.svc", Port: 9091}}); err != nil || cfg.notices != want {
 		t.Fatalf("%+v, %v; want %+v", cfg.notices, err, want)
 	}
-	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others == nil {
-		t.Errorf("with the flags: %+v, %v; want the other pods told", others, err)
+	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others == nil {
+		t.Errorf("with the flags: %+v, %v; want the other pods told", s, err)
 	}
 }
 
@@ -290,13 +290,13 @@ func TestParseConfigRefuses(t *testing.T) {
 
 // Without login there is no /k8s and no /auth: the start page and probes only.
 func TestHandlerWithoutLogin(t *testing.T) {
-	h, _, _, err := handler(config{}, slog.New(slog.DiscardHandler), nil)
+	s, err := build(config{}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]int{"/": 200, "/healthz": 200, "/readyz": 200, "/auth/login": 404, "/k8s/api": 404} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if w.Code != want {
 			t.Errorf("GET %s = %d, want %d", path, w.Code, want)
 		}
@@ -318,7 +318,7 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 			r.Header = http.Header{}
 		}
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		s.handler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("with %v: %d, want 401", header, w.Code)
 		}
@@ -345,12 +345,12 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("/readyz = %d before the issuer was discovered", w.Code)
 	}
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("/auth/login = %d before the issuer was discovered", w.Code)
 	}
@@ -363,7 +363,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Sec-Fetch-Dest", "document")
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		s.handler.ServeHTTP(w, r)
 		body := w.Body.String()
 		i := strings.Index(body, `href="/auth/login?`)
 		if w.Code != http.StatusUnauthorized || i < 0 {
@@ -386,7 +386,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 		link = strings.ReplaceAll(link[:strings.IndexByte(link, '"')], "&amp;", "&")
 
 		w = httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, link, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, link, nil))
 		// Not yet discovered, so 503; a return path login refused would be 400.
 		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "issuer-unavailable") {
 			t.Errorf("%s: login answered %d to its sign-in link %s", target, w.Code, link)
@@ -402,18 +402,18 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := metrics.New()
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), m)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("/k8s without a session = %d", w.Code)
 	}
 	for _, path := range []string{"/metrics", "/k8s/metrics", "/_foyer/metrics"} {
 		w = httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if strings.Contains(w.Body.String(), "krm_foyer_") {
 			t.Errorf("the origin serves metrics at %s", path)
 		}
@@ -440,13 +440,13 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 				r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil)
 			}
 			r.AddCookie(&http.Cookie{Name: name, Value: base64.RawURLEncoding.EncodeToString(keys.For(purpose).Seal([]byte("{}"), name))}) //nolint:gosec // a request cookie has no attributes
-			h.ServeHTTP(httptest.NewRecorder(), r)
+			s.handler.ServeHTTP(httptest.NewRecorder(), r)
 		}
 	}
 
 	mh := metricsHandler(m)
 	w = httptest.NewRecorder()
-	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	ms.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	for _, want := range []string{
 		`krm_foyer_interruptions_total{reason="Unauthorized"} 3`,
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 1`,
@@ -457,7 +457,7 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		}
 	}
 	w = httptest.NewRecorder()
-	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	ms.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	if w.Code != http.StatusNotFound {
 		t.Errorf("the metrics listener serves / with %d", w.Code)
 	}

@@ -182,10 +182,15 @@ func TestKubernetesRoutesReachTheProxy(t *testing.T) {
 	}
 }
 
-// Liveness never waits for the issuer; readiness does.
+// Liveness never waits for the issuer or the session store; readiness does, and says so.
 func TestReadiness(t *testing.T) {
 	ready := false
-	h := New(Config{Version: "test", Ready: func() bool { return ready }})
+	h := New(Config{Version: "test", WaitingFor: func() string {
+		if ready {
+			return ""
+		}
+		return "the one thing"
+	}})
 	for _, tc := range []struct {
 		ready bool
 		path  string
@@ -200,6 +205,9 @@ func TestReadiness(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil))
 		if rec.Code != tc.code {
 			t.Errorf("ready=%v GET %s = %d, want %d", tc.ready, tc.path, rec.Code, tc.code)
+		}
+		if got := rec.Body.String(); tc.code != http.StatusOK && got != "waiting for the one thing\n" {
+			t.Errorf("GET %s says %q, and not what it waits for", tc.path, got)
 		}
 	}
 }

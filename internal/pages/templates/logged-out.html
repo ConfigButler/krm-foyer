@@ -1,6 +1,12 @@
 {{template "top" "Signed out"}}
     <h1>You are signed out</h1>
+    {{- if .Unconfirmed}}
+    <p class="lede">You are signed out in this browser. That is not confirmed everywhere yet.</p>
+    <p>This site cannot reach its record of who is signed in just now. It keeps trying. Until
+      it succeeds, a copy of this browser's cookie, if anybody made one, could still be used.</p>
+    {{- else}}
     <p class="lede">Your session on this site has ended.</p>
+    {{- end}}
     <p>You may still be signed in at the sign-in service itself, so signing in again
       can happen without asking for your password.</p>
     <p><a href="/auth/login">Sign in again</a></p>

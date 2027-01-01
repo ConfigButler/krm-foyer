@@ -37,6 +37,11 @@ type Metrics struct {
 	noticesSent   *prometheus.CounterVec
 	noticesCame   *prometheus.CounterVec
 	unknownKeys   *prometheus.CounterVec
+	storeAsked    *prometheus.CounterVec
+	storeSeconds  prometheus.Histogram
+	storeUp       *prometheus.GaugeVec
+	logoutsWait   *prometheus.GaugeVec
+	logoutsLost   *prometheus.CounterVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -110,6 +115,14 @@ const (
 const (
 	CookieSession = "session"
 	CookieLogin   = "login"
+)
+
+// What the session store said about a session: the result label of
+// krm_foyer_session_store_questions_total.
+const (
+	StoreOpen   = "open"
+	StoreEnded  = "ended"
+	StoreFailed = "failed"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -195,6 +208,31 @@ func New() *Metrics {
 			Help: "Cookies that name a key this krm-foyer does not have, by which cookie: a session, or a login in progress. " +
 				"Anyone can send one; a steady rate means pods with different session keys, or a key removed early.",
 		}, []string{"cookie"}),
+		storeAsked: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_session_store_questions_total",
+			Help: "Times krm-foyer asked the session store whether a session is still open, by result: open, ended, " +
+				"or failed when there was no answer.",
+		}, []string{"result"}),
+		storeSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "krm_foyer_session_store_question_duration_seconds",
+			Help:    "How long such a question took, answered or not. Every request waits for one.",
+			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1},
+		}),
+		// Without labels, like the certificate's: no sample without a store.
+		storeUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_session_store_reachable",
+			Help: "1 when the session store answered last, 0 when it did not. Absent without a session store.",
+		}, nil),
+		logoutsWait: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_logouts_waiting",
+			Help: "Logouts that the session store could not be told of yet. Until it is, other pods accept a copy of those " +
+				"cookies. Absent without a session store.",
+		}, nil),
+		logoutsLost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_logouts_lost_total",
+			Help: "Logouts that were still waiting when krm-foyer stopped: a copy of those cookies works until its session " +
+				"expires. It counts in the last moment of a pod, so a scrape can miss it; the log has it too.",
+		}, nil),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -216,6 +254,11 @@ func New() *Metrics {
 		m.noticesSent,
 		m.noticesCame,
 		m.unknownKeys,
+		m.storeAsked,
+		m.storeSeconds,
+		m.storeUp,
+		m.logoutsWait,
+		m.logoutsLost,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
@@ -245,6 +288,9 @@ func New() *Metrics {
 	}
 	for _, cookie := range []string{CookieSession, CookieLogin} {
 		m.unknownKeys.WithLabelValues(cookie)
+	}
+	for _, result := range []string{StoreOpen, StoreEnded, StoreFailed} {
+		m.storeAsked.WithLabelValues(result)
 	}
 	return m
 }
@@ -409,4 +455,42 @@ func (m *Metrics) UnknownKeyCookie(cookie string) {
 		return
 	}
 	m.unknownKeys.WithLabelValues(cookie).Inc()
+}
+
+// StoreQuestion counts one question to the session store, by result, and how long it took.
+func (m *Metrics) StoreQuestion(result string, seconds float64) {
+	if m == nil {
+		return
+	}
+	m.storeAsked.WithLabelValues(result).Inc()
+	m.storeSeconds.Observe(seconds)
+}
+
+// StoreReachable records whether the session store answered last.
+func (m *Metrics) StoreReachable(yes bool) {
+	if m == nil {
+		return
+	}
+	up := 0.0
+	if yes {
+		up = 1
+	}
+	m.storeUp.WithLabelValues().Set(up)
+}
+
+// LogoutsWaiting records how many logouts the session store does not have yet.
+func (m *Metrics) LogoutsWaiting(n int) {
+	if m == nil {
+		return
+	}
+	m.logoutsWait.WithLabelValues().Set(float64(n))
+	m.logoutsLost.WithLabelValues()
+}
+
+// LogoutsLost counts the logouts that are given up when krm-foyer stops.
+func (m *Metrics) LogoutsLost(n int) {
+	if m == nil {
+		return
+	}
+	m.logoutsLost.WithLabelValues().Add(float64(n))
 }
