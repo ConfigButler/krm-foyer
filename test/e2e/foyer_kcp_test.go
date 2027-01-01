@@ -574,6 +574,10 @@ var _ = Describe("krm-foyer in front of kcp", Label("kcp"), Ordered, ContinueOnF
 			Expect(last.Terminal).To(BeFalse())
 
 			By("a retry getting kcp's no: a workspace that is gone is one nobody is let into")
+			// Until the workspace is gone, kcp can answer a watch with an empty 200, also after a no.
+			eventually(ctx, func() string {
+				return fx.kcp.root.kubectl("get", "workspaces", "-o", "jsonpath={.items[*].spec.cluster}")
+			}).ShouldNot(ContainSubstring(gone.name))
 			gone.answers(ctx, alice.token, configMapsOf(ns), http.StatusForbidden)
 			sameAnswer(ctx, alice, gone, http.MethodGet, inWorkspace(gone, ""), configMapsOf(ns), nil, http.StatusForbidden)
 			e := alice.open(ctx, configMapStream(ns)+"&target="+gone.name).krmEvent()
