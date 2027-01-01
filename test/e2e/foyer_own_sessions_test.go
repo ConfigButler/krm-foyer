@@ -85,10 +85,12 @@ func cleared(ctx context.Context, emails ...string) {
 
 // What people can see of their own sessions, and end (docs/design.md, "Your own sessions").
 var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
-	answers := func(ctx context.Context, want int, us ...user) {
+	// answers checks what each of us gets at every door. It takes the doors, since looking for
+	// them takes seconds, and what has ended is to be refused at once.
+	answers := func(ctx context.Context, doors []door, want int, us ...user) {
 		GinkgoHelper()
 		for _, u := range us {
-			for _, d := range fx.doorsTo(ctx, "krm-foyer") {
+			for _, d := range doors {
 				a := u.b.by(d.transport).get(ctx, "/k8s/version")
 				Expect(a.Code).To(Equal(want), "%s at %s: %s", u.name, d.pod, a.Body)
 			}
@@ -152,13 +154,23 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 			}
 			return all
 		}
-		endSoon := func(since time.Time, all []*stream) {
-			GinkgoHelper()
-			inParallel(len(all), len(all), func(i int) {
-				at, err := all[i].end(30 * time.Second)
-				Expect(err).To(HaveOccurred(), "ended cleanly; a response cut short is aborted")
-				Expect(at.Sub(since)).To(BeNumerically("<=", endsWithin), all[i].target)
-			})
+		// endSoon reads all of them from now on, since a stream is seen to end only by who reads
+		// it. What it returns waits for that, and checks that they ended within the session check.
+		endSoon := func(all []*stream) (check func()) {
+			since, done := time.Now(), make(chan struct{})
+			at, errs := make([]time.Time, len(all)), make([]error, len(all))
+			go func() {
+				defer close(done)
+				inParallel(len(all), len(all), func(i int) { at[i], errs[i] = all[i].end(30 * time.Second) })
+			}()
+			return func() {
+				GinkgoHelper()
+				<-done
+				for i, s := range all {
+					Expect(errs[i]).To(HaveOccurred(), "ended cleanly; a response cut short is aborted")
+					Expect(at[i].Sub(since)).To(BeNumerically("<=", endsWithin), s.target)
+				}
+			}
 		}
 		goOn := func(all []*stream) {
 			GinkgoHelper()
@@ -169,7 +181,9 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 					added := s.until("added")
 					Expect(added[len(added)-1].Object.Metadata.Name).To(Equal(name))
 				} else {
-					Expect(s.event()).To(ContainSubstring(name))
+					// A watch starts with what is there already, such as the news of before.
+					for !strings.Contains(s.event(), name) {
+					}
 				}
 			}
 		}
@@ -199,20 +213,20 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 			firstOpen, secondOpen, thirdOpen := open(first), open(second), open(third)
 
 			out := submit(ctx, first.b, url.Values{"end": {"here"}, "csrf": {first.csrf}}, nil)
-			ended := time.Now()
+			firstEnds := endSoon(firstOpen)
 			Expect(out.Code).To(Equal(http.StatusOK), "%s", out.Body)
 			Expect(string(out.Body)).To(ContainSubstring("<h1>You are signed out</h1>"))
-			answers(ctx, http.StatusUnauthorized, first, copies[0])
-			answers(ctx, http.StatusOK, second, third, bobs)
-			endSoon(ended, firstOpen)
+			answers(ctx, doors, http.StatusUnauthorized, first, copies[0])
+			answers(ctx, doors, http.StatusOK, second, third, bobs)
+			firstEnds()
 			goOn(append(append(append([]*stream{}, secondOpen...), thirdOpen...), bobsOpen...))
 
 			Expect(end(second)).To(BeZero(), "not the answer that says it is done")
-			ended = time.Now()
+			restEnds := endSoon(append(secondOpen, thirdOpen...))
 			again := signInAs(ctx, doors[1].browser(), alice, firefoxAgent)
-			answers(ctx, http.StatusUnauthorized, append(copies, second, third)...)
-			answers(ctx, http.StatusOK, again, bobs)
-			endSoon(ended, append(secondOpen, thirdOpen...))
+			answers(ctx, doors, http.StatusUnauthorized, append(copies, second, third)...)
+			answers(ctx, doors, http.StatusOK, again, bobs)
+			restEnds()
 			goOn(bobsOpen)
 			Expect(sessionsOf(ctx, again).devices()).To(Equal([]string{"[Firefox on Linux]"}))
 			Expect(everywhere(ctx, again).Code).To(Equal(http.StatusNoContent))
@@ -223,6 +237,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		cleared(ctx, alice, bob)
 		ns := fx.namespace()
 		fx.grant(ns, aliceK8sName, "configmaps", "create")
+		doors := fx.doorsTo(ctx, "krm-foyer")
 		alices, sibling := signInAs(ctx, fx.browser(), alice, firefoxAgent), signInAs(ctx, fx.browser(), alice, iphoneAgent)
 		bobs := signInAs(ctx, fx.browser(), bob, firefoxAgent)
 		for _, end := range []string{"here", "everywhere"} {
@@ -247,7 +262,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 				Expect(a.Header.Values("Set-Cookie")).To(BeEmpty())
 			}
 		}
-		answers(ctx, http.StatusOK, alices, sibling, bobs)
+		answers(ctx, doors, http.StatusOK, alices, sibling, bobs)
 
 		By("a proof in the body of any other mutation")
 		object := []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"forged"},"csrf":"` + alices.csrf + `"}`)
@@ -260,7 +275,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 			Expect(a.Code).To(Equal(http.StatusForbidden), "%s: %s", target, a.Body)
 			assertNeverAudited(ctx, a.Marker)
 		}
-		answers(ctx, http.StatusOK, alices, sibling, bobs)
+		answers(ctx, doors, http.StatusOK, alices, sibling, bobs)
 
 		By("bob, naming alice in every way he can think of")
 		who := alices.b.session(ctx)
@@ -271,8 +286,8 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		names.Set("end", "everywhere")
 		names.Set("csrf", bobs.csrf)
 		Expect(submit(ctx, bobs.b, names, nil).Code).To(Equal(http.StatusOK))
-		answers(ctx, http.StatusUnauthorized, bobs)
-		answers(ctx, http.StatusOK, alices, sibling)
+		answers(ctx, doors, http.StatusUnauthorized, bobs)
+		answers(ctx, doors, http.StatusOK, alices, sibling)
 
 		By("the cookie of a session that ended")
 		thief := user{name: "a thief", b: fx.browser(), csrf: alices.csrf}
@@ -284,7 +299,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 			Expect(string(a.Body)).NotTo(ContainSubstring("iPhone"))
 		}
 		Expect(everywhere(ctx, thief).Code).To(Equal(http.StatusUnauthorized))
-		answers(ctx, http.StatusOK, sibling)
+		answers(ctx, doors, http.StatusOK, sibling)
 	}, SpecTimeout(3*time.Minute))
 
 	It("Attack: a User-Agent with markup in it, or of 100 kB, puts nothing in the page", func(ctx SpecContext) {
@@ -301,6 +316,7 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 	It("Somebody with more sessions than the page shows is told how many more there are, and signing out everywhere ends every one", func(ctx SpecContext) {
 		const many = 110
 		cleared(ctx, alice, bob)
+		doors := fx.doorsTo(ctx, "krm-foyer")
 		bobs := signInAs(ctx, fx.browser(), bob, firefoxAgent)
 		all := make([]user, many)
 		inParallel(many, 8, func(i int) { all[i] = signInAs(ctx, fx.browser(), alice, firefoxAgent) })
@@ -314,13 +330,13 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 		inParallel(many, 8, func(i int) {
 			Expect(all[i].b.get(ctx, "/auth/session").Code).To(Equal(http.StatusUnauthorized), "session %d goes on", i)
 		})
-		answers(ctx, http.StatusOK, bobs)
+		answers(ctx, doors, http.StatusOK, bobs)
 	}, SpecTimeout(4*time.Minute))
 
 	It("Valkey down: everywhere ends nothing and says that it is not confirmed, and the page claims no more than is true", func(ctx SpecContext) {
 		cleared(ctx, alice)
-		door := fx.doorsTo(ctx, "krm-foyer")[0]
-		here, there := signInAs(ctx, door.browser(), alice, firefoxAgent), signInAs(ctx, door.browser(), alice, iphoneAgent)
+		doors := fx.doorsTo(ctx, "krm-foyer")
+		here, there := signInAs(ctx, doors[0].browser(), alice, firefoxAgent), signInAs(ctx, doors[0].browser(), alice, iphoneAgent)
 		fx.stopValkey(ctx)
 		page := here.b.get(ctx, "/auth/sessions")
 		Expect(page.Code).To(Equal(http.StatusServiceUnavailable), "%s", page.Body)
@@ -341,9 +357,9 @@ var _ = Describe("People's own sessions", Label("foyer", "sessions"), func() {
 
 		By("and once it is back, a new try does it")
 		fx.startValkey(ctx)
-		answers(ctx, http.StatusOK, there)
+		answers(ctx, doors, http.StatusOK, there)
 		Expect(everywhere(ctx, there).Code).To(Equal(http.StatusNoContent))
-		answers(ctx, http.StatusUnauthorized, there)
+		answers(ctx, doors, http.StatusUnauthorized, there)
 	}, SpecTimeout(4*time.Minute))
 
 	It("Without a session store the page says that there is no list, and everywhere is refused", func(ctx SpecContext) {
