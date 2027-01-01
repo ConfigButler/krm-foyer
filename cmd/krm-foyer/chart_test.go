@@ -181,7 +181,7 @@ func parseRendered(t *testing.T, r rendered) config {
 	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 	mounted := map[string]string{}
 	for _, m := range r.container(t).VolumeMounts {
-		for _, name := range []string{"tls.crt", "tls.key", "client-secret", "ca.crt", "token"} {
+		for _, name := range []string{"tls.crt", "tls.key", "client-secret", "ca.crt", "token", "password"} {
 			mounted[m.MountPath+"/"+name] = ca
 		}
 		mounted[m.MountPath+"/keys"] = "c2Vzc2lvbi1rZXktZm9yLWtybS1mb3llci10ZXN0cyE=\n"
@@ -240,6 +240,13 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 		if s := cfg.login.shared; s == nil || len(s.Resources) != 1 || s.Resources[0].Resource != "notes" ||
 			s.Resources[0].Group != "hello.krm-foyer.example" {
 			t.Fatalf("shared %+v", cfg.login.shared)
+		}
+	})
+	t.Run("e2e fixture with Valkey", func(t *testing.T) {
+		cfg := parseRendered(t, render(t, []string{e2e + "foyer-values.yaml", e2e + "foyer-valkey-values.yaml"}))
+		if s := cfg.login.store; s == nil || s.Address != "valkey.valkey.svc:6379" || s.Username != "krm-foyer" ||
+			s.Password == "" || s.KeyPrefix != "krm-foyer" || s.TLS == nil || s.TLS.RootCAs == nil || s.TLS.InsecureSkipVerify {
+			t.Fatal("the store is not the fixture's")
 		}
 	})
 	t.Run("e2e brief fixture", func(t *testing.T) {
@@ -375,6 +382,71 @@ func TestChartAPIPath(t *testing.T) {
 	}
 }
 
+// A Valkey is used only if it is named, over TLS unless that is turned off by name, and with
+// a password that is mounted from a Secret: it is in no argument and no environment variable.
+func TestChartWithValkey(t *testing.T) {
+	const address, secret = "valkey.address=valkey.valkey.svc:6379", "valkey.auth.secretName=foyer-valkey"
+	for name, tc := range map[string]struct {
+		set            []string
+		username       string
+		prefix         string
+		tls, ca        bool
+		want, wantNone string // in the notes
+	}{
+		"none":                       {nil, "", "", false, false, "It records no sessions", "in Valkey at"},
+		"none, in an older release":  {[]string{"valkey=null"}, "", "", false, false, "It records no sessions", "in Valkey at"},
+		"with no more than it needs": {[]string{address, secret}, "", "krm-foyer", true, false, "in Valkey at valkey.valkey.svc:6379", "without TLS"},
+		"with everything": {[]string{address, secret, "valkey.auth.username=foyer", "valkey.auth.key=foyer-password", "valkey.keyPrefix=app:foyer",
+			"valkey.tls.caConfigMap.name=ca", "valkey.tls.caConfigMap.key=valkey.crt"}, "foyer", "app:foyer", true, true, "app.kubernetes.io/name: krm-foyer", "without TLS"},
+		"without TLS": {[]string{address, secret, "valkey.tls.enabled=false"}, "", "krm-foyer", false, false, "connects without TLS", "It records no sessions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := render(t, nil, tc.set...)
+			got := parseRendered(t, r).login.store
+			if tc.prefix == "" {
+				if got != nil || strings.Contains(strings.Join(r.container(t).Args, " "), "valkey") {
+					t.Fatalf("a store: %q", r.container(t).Args)
+				}
+			} else if got == nil || got.Address != "valkey.valkey.svc:6379" || got.Username != tc.username || got.Password == "" ||
+				got.KeyPrefix != tc.prefix || (got.TLS != nil) != tc.tls || tc.tls && (got.TLS.RootCAs != nil) != tc.ca {
+				t.Fatalf("arguments %q give another store", r.container(t).Args)
+			}
+			mounts := map[string]string{} // by the key and the file it is mounted as
+			for _, v := range r.deployment.Spec.Template.Spec.Volumes {
+				if v.Secret != nil && v.Secret.SecretName == "foyer-valkey" && len(v.Secret.Items) == 1 {
+					mounts["password"] = v.Secret.Items[0].Key + " as " + v.Secret.Items[0].Path
+				}
+				if v.ConfigMap != nil && v.ConfigMap.Name == "ca" && len(v.ConfigMap.Items) == 1 {
+					mounts["ca"] = v.ConfigMap.Items[0].Key + " as " + v.ConfigMap.Items[0].Path
+				}
+			}
+			want := map[string]string{}
+			if tc.prefix != "" {
+				want["password"] = "password as password"
+			}
+			if tc.ca {
+				want = map[string]string{"password": "foyer-password as password", "ca": "valkey.crt as ca.crt"}
+			}
+			if !maps.Equal(mounts, want) {
+				t.Errorf("mounts %q, want %q", mounts, want)
+			}
+			for _, e := range r.container(t).Env {
+				if strings.Contains(strings.ToLower(e.Name), "valkey") {
+					t.Errorf("%s in the environment", e.Name)
+				}
+			}
+			args := []string{"install", "krm-foyer", chartDir, "--dry-run=client", "--namespace", "krm-foyer"}
+			for _, s := range append(slices.Clone(chartValues), tc.set...) {
+				args = append(args, "--set", s)
+			}
+			out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput() //nolint:gosec // the test's own arguments
+			if _, notes, ok := strings.Cut(string(out), "NOTES:"); err != nil || !ok || !strings.Contains(notes, tc.want) || strings.Contains(notes, tc.wantNone) {
+				t.Errorf("the notes do not say %q, or say %q: %v\n%s", tc.want, tc.wantNone, err, notes)
+			}
+		})
+	}
+}
+
 // Rechecks can be turned off with the chart too.
 func TestChartTurnsRechecksOff(t *testing.T) {
 	values := filepath.Join(t.TempDir(), "values.yaml")
@@ -425,6 +497,18 @@ func TestChartRefusesValues(t *testing.T) {
 		"cluster names without clusters": {[]string{"kubernetes.clusterNamePattern=team-.*"}, "kubernetes.clusterNamePattern needs"},
 		"shared watches with several clusters": {[]string{"kubernetes.server=https://api.example/\\{cluster\\}", "sharedWatches.resources={configmaps}"},
 			"sharedWatches needs one API server"},
+		"Valkey without a password":    {[]string{"valkey.address=valkey:6379"}, "valkey.address needs valkey.auth.secretName"},
+		"Valkey's password without it": {[]string{"valkey.auth.secretName=valkey"}, "need valkey.address"},
+		"Valkey's CA without it":       {[]string{"valkey.tls.caConfigMap.name=ca"}, "need valkey.address"},
+		"Valkey by a URL":              {[]string{"valkey.address=redis://valkey:6379", "valkey.auth.secretName=valkey"}, "/valkey/address"},
+		"Valkey without a port":        {[]string{"valkey.address=valkey", "valkey.auth.secretName=valkey"}, "/valkey/address"},
+		"a password among the values":  {[]string{"valkey.auth.password=secret"}, "password"},
+		"a key prefix with a brace":    {[]string{"valkey.keyPrefix=a\\{b"}, "/valkey/keyPrefix"},
+		"no key prefix":                {[]string{"valkey.keyPrefix="}, "/valkey/keyPrefix"},
+		"TLS turned off in words":      {[]string{"valkey.tls.enabled=off"}, "/valkey/tls/enabled"},
+		"TLS that is not checked":      {[]string{"valkey.tls.insecureSkipVerify=true"}, "insecureSkipVerify"},
+		"a CA without TLS": {[]string{"valkey.address=valkey:6379", "valkey.auth.secretName=valkey", "valkey.tls.enabled=false",
+			"valkey.tls.caConfigMap.name=ca"}, "of no use with valkey.tls.enabled=false"},
 		"no replicas":                    {[]string{"replicaCount=0"}, "/replicaCount"},
 		"fewer than no replicas":         {[]string{"replicaCount=-1"}, "/replicaCount"},
 		"a number of replicas in words":  {[]string{"replicaCount=two"}, "/replicaCount"},

@@ -40,9 +40,18 @@ func TestNamesAsScraped(t *testing.T) {
 		"# TYPE krm_foyer_unknown_key_cookies_total counter",
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 0`,
 		`krm_foyer_unknown_key_cookies_total{cookie="login"} 0`,
+		`krm_foyer_session_store_questions_total{result="open"} 0`,
+		`krm_foyer_session_store_questions_total{result="ended"} 0`,
+		`krm_foyer_session_store_questions_total{result="failed"} 0`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("scrape lacks %q", want)
+		}
+	}
+	// A 0 would say that it is down, or that nothing waits, where there is none.
+	for _, absent := range []string{"krm_foyer_session_store_reachable", "krm_foyer_logouts_waiting", "krm_foyer_logouts_lost_total"} {
+		if strings.Contains(got, absent) {
+			t.Errorf("%s is there without a session store", absent)
 		}
 	}
 	m.CutShort(CauseSessionEnded)
@@ -63,6 +72,13 @@ func TestNamesAsScraped(t *testing.T) {
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultDenied, 0.03)
 	m.AccessCheck(IdentityShared, SourceAPIServer, ResultAllowed, 0.02)
 	m.SubjectReview(SubjectResolved)
+	m.StoreQuestion(StoreOpen, 0.0007)
+	m.StoreQuestion(StoreOpen, 0.0007)
+	m.StoreQuestion(StoreEnded, 0.0007)
+	m.StoreQuestion(StoreFailed, 1)
+	m.StoreReachable(true)
+	m.LogoutsWaiting(3)
+	m.LogoutsLost(2)
 	m.LogoutNotice(NoticeDelivered)
 	m.LogoutNotice(NoticeDelivered)
 	m.LogoutNotice(NoticeFailed)
@@ -119,6 +135,19 @@ func TestNamesAsScraped(t *testing.T) {
 		"# TYPE krm_foyer_subject_reviews_total counter",
 		`krm_foyer_subject_reviews_total{result="resolved"} 1`,
 		`krm_foyer_subject_reviews_total{result="refused"} 0`,
+		"# TYPE krm_foyer_session_store_questions_total counter",
+		`krm_foyer_session_store_questions_total{result="open"} 2`,
+		`krm_foyer_session_store_questions_total{result="ended"} 1`,
+		`krm_foyer_session_store_questions_total{result="failed"} 1`,
+		"# TYPE krm_foyer_session_store_question_duration_seconds histogram",
+		`krm_foyer_session_store_question_duration_seconds_bucket{le="0.001"} 3`,
+		"krm_foyer_session_store_question_duration_seconds_count 4",
+		"# TYPE krm_foyer_session_store_reachable gauge",
+		"krm_foyer_session_store_reachable 1",
+		"# TYPE krm_foyer_logouts_waiting gauge",
+		"krm_foyer_logouts_waiting 3",
+		"# TYPE krm_foyer_logouts_lost_total counter",
+		"krm_foyer_logouts_lost_total 2",
 		"# TYPE krm_foyer_logout_notices_total counter",
 		`krm_foyer_logout_notices_total{result="delivered"} 2`,
 		`krm_foyer_logout_notices_total{result="failed"} 1`,
@@ -162,4 +191,8 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.LogoutNoticeReceived(NoticeAccepted)
 	m.TLSCertificateExpiry(time.Unix(1, 0))
 	m.UnknownKeyCookie(CookieSession)
+	m.StoreQuestion(StoreOpen, 1)
+	m.StoreReachable(true)
+	m.LogoutsWaiting(1)
+	m.LogoutsLost(1)
 }
