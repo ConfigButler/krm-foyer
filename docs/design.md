@@ -771,8 +771,8 @@ after that, so it is found out within about a second however many ask, also if a
 still come in; two at worst, if those had every turn.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
-signing in, signing out, here or everywhere, and a pod that starts go as in the table: nobody signs in, and no new pod becomes
-ready. Everybody who is signed in goes on, for as long as it lasts: a write that is refused never
+signing in, signing out, here or everywhere, and a pod that starts go as in the table: nobody signs
+in, and no new pod becomes ready. Everybody who is signed in goes on, for as long as it lasts: a write that is refused never
 counts as a Valkey that is down. **A logout then does not reach the other pods for as long as that
 lasts,** and not for 10 minutes only: they ask Valkey, and it still says that the session is open. So a
 copy of the cookie goes on working there, until Valkey takes writes again or the session expires.
@@ -823,7 +823,8 @@ everywhere. It works for every application on the origin.
   Signing out everywhere ends all of them, shown or not.
 - **Signing out here** is the [logout](#sessions) of this session. **Signing out everywhere**
   ends every session of the person in one step, and clears this browser's cookie. A login after
-  it is a new session, and stays. What the other browsers have open ends at their next
+  it is a new session, and stays, but for [one rare case](#sessions-in-valkey): a request that reaches
+  Valkey late. What the other browsers have open ends at their next
   [session check](bounds.md#the-session-check).
 - **Signing out everywhere has a route of its own,** `/auth/logout/everywhere`, and is no option
   of `/auth/logout`. A krm-foyer that does not know it, such as an old pod during a rollout,
