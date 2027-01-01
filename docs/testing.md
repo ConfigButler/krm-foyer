@@ -491,13 +491,15 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   the front door's port-forward, so every connection through it breaks, and the session
   lives on), the page shows it is reconnecting; once the way is back it has a change
   made meanwhile, and alice's unsaved text is still hers. Signing out in another tab
-  ends the live view with the page saying so. Its specs were each seen to fail against a broken build:
+  ends the live view with the page saying so. When bob signs in under alice's open page, her pages end
+  their live view and say so, show nothing that he makes, and save nothing as him, though he may do all
+  that she may. Its specs were each seen to fail against a broken build:
   the browser not trusting Dex, the example not reconnecting after a dropped connection,
   the example saving again on its own after a 409 or
   saving without its `resourceVersion`, a change from elsewhere replacing what alice
   typed, the page ignoring the end of its stream, the helper leaving out the CSRF header,
-  and the helper not reading a new CSRF token after the user signed in again in another
-  tab.
+  the helper not reading a new CSRF token after the user signed in again in another
+  tab, the helper sending alice's save as bob, and her live view going on as him.
 - **The oldest krm-stream library supported** (label `browser`) is the hello example once more, on
   the [oldest version](integration.md#which-krm-stream-library-fits) of krm-stream's browser
   library that a page may use with this krm-foyer: a snapshot, changes, a conflict, a save, a
