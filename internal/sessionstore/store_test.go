@@ -682,7 +682,8 @@ func TestCheck(t *testing.T) {
 				return true
 			})
 			defer f.server.Server().SetPreHook(nil)
-			if err := s.Check(t.Context()); err == nil || !strings.Contains(err.Error(), refusal) {
+			// A store of its own: miniredis keeps the connection in that transaction.
+			if err := f.store().Check(t.Context()); err == nil || !strings.Contains(err.Error(), refusal) {
 				t.Errorf("Check for a user who may not use %s: %v, want what the server said", command, err)
 			}
 		})
