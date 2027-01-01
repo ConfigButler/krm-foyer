@@ -388,8 +388,8 @@ func with(p payload, edit func(*payload)) payload {
 	return p
 }
 
-// A cookie sealed for another purpose, here a login in progress sealed with the same
-// key under another name, is no session: the cookie's name is authenticated.
+// A value sealed under another cookie's name is no session, even with the key of sessions:
+// the cookie's name is authenticated.
 func TestCookieIsBoundToItsName(t *testing.T) {
 	h := newHarness(t)
 	s := h.mustLookup(t, h.start(t, h.user()))

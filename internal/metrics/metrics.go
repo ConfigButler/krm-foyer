@@ -172,7 +172,7 @@ func New() *Metrics {
 		unknownKeys: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_unknown_key_cookies_total",
 			Help: "Cookies that name a key this krm-foyer does not have, by which cookie: a session, or a login in progress. " +
-				"Anyone can send one; a steady rate means pods with different session keys.",
+				"Anyone can send one; a steady rate means pods with different session keys, or a key removed early.",
 		}, []string{"cookie"}),
 	}
 	m.registry.MustRegister(

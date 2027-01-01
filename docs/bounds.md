@@ -630,8 +630,10 @@ it ends with an event, and is counted in `krm_foyer_access_checks_total` alone.
 
 `krm_foyer_unknown_key_cookies_total` is there to notice pods that have different [session
 keys](design.md#rotating-the-session-keys). Such a cookie does not open, so its user gets a
-401 or has to start the login again. It is counted once for each request that uses it.
-Anyone can send one, since nothing vouches for the key a cookie names, so a few mean nothing.
+401 or has to start the login again. A session cookie is counted once for each request that uses
+it. A login cookie is counted at the callback, and each one the browser still has when it starts
+another login. Anyone can send such cookies, many in one request, since nothing vouches for the key
+a cookie names, so a burst means nothing.
 A steady rate during a rollout does: pods do not have the same keys, or a key was removed
 before what it sealed had ended.
 

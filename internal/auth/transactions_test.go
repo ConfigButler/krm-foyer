@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -501,5 +503,31 @@ func TestUnknownKeyCookiesAreCounted(t *testing.T) {
 				t.Errorf("counted %d sessions and %d logins, want %d and %d", s, l, tc.sessions, tc.login)
 			}
 		})
+	}
+}
+
+// A login cookie of the first release that shared its key is still the login it was: during
+// an upgrade, pods of both releases finish each other's logins. Changing a label or the
+// format fails here, and takes two releases (docs/several-replicas.md).
+func TestOpensALoginOfTheFirstSharedFormat(t *testing.T) {
+	// The cookie's name and its value, sealed with sessionKey.
+	written, err := os.ReadFile("testdata/login-cookie-v1.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := strings.Fields(string(written))
+	keys, err := session.ParseKeys([]byte(sessionKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	got, ok := newTransactions(func() time.Time { return began }, keys, nil).open(cookie[0], cookie[1])
+	want := transaction{
+		State: "-oPypZn0WZxg1sx_utmsVsl1tLuW_C5bwwVSoyh3ZKs", Nonce: "wJITMgOcxKn8qcET4fJf-prksP5Z9gxizk5GUTko9P8",
+		Verifier: "AwB1dvPOFCpqItbKEDnA63f9c389Hgew_tM5K_sxKKo", ReturnTo: "/reports?week=1",
+		Expires: began.Add(transactionLifetime), Params: map[string]string{"connector_id": "github"},
+	}
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("it opens as %+v, %v; want %+v", got, ok, want)
 	}
 }

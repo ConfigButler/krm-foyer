@@ -109,3 +109,32 @@ func TestOpenSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+// Every seal has a random nonce of its own. AES-GCM needs that: two values sealed with one
+// key and one nonce show each other's content, and let a third be forged.
+func TestNoncesDoNotRepeat(t *testing.T) {
+	const seals = 1 << 12
+	ks := parseKeys(t, keyA)
+	for _, p := range purposes {
+		seen := map[string]bool{}
+		var varies [12]map[byte]bool
+		for i := range varies {
+			varies[i] = map[byte]bool{}
+		}
+		for range seals {
+			nonce := ks.For(p).Seal([]byte("the same"), "context")[1+keyIDSize:][:len(varies)]
+			seen[string(nonce)] = true
+			for i, b := range nonce {
+				varies[i][b] = true
+			}
+		}
+		if len(seen) != seals {
+			t.Errorf("%s: %d nonces for %d seals", p, len(seen), seals)
+		}
+		for i, values := range varies {
+			if len(values) < 200 { // of 256: 4096 random bytes miss a handful at most
+				t.Errorf("%s: byte %d of the nonce takes %d values", p, i, len(values))
+			}
+		}
+	}
+}
