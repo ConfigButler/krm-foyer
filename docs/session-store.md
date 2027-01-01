@@ -86,8 +86,8 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
 
 - **Do not replace krm-foyer's pods while Valkey is down.** New ones do not become ready, and a pod that
   stops loses what it still had to write: with `krm_foyer_logouts_waiting` above 0, those are logouts, and a
-  copy of those cookies works again until its session ends. With several replicas a rollout waits by itself,
-  as a new pod has to be ready first.
+  copy of those cookies works again until its session ends. A rollout waits by itself, as a new pod has to be
+  ready first.
 - **Nothing has to be done afterwards.** krm-foyer finds out within about a second, and writes what waited.
 - **For about two minutes after it, a login can still fail,** though Valkey is well, and the user has to
   repeat it. While Valkey is away, some clusters do not refuse a connection to it, but send it nowhere (k3s
