@@ -237,11 +237,13 @@ its end, and not ended since the response opened, by a logout or a new
 login in the same browser. The end came with the cookie, and a logout marks the responses
 that a small registry holds while they are open.
 
-With [Valkey](design.md#sessions-in-valkey), the check also asks there whether the session is
-still open, so a logout at any pod ends the responses at every pod within this bound. All
-responses of one session at a pod share the question, and its answer for a second, so a session
-with 32 streams asks as often as one with a single stream. While Valkey cannot be reached, or has
-too much to answer, they go on for up to 10 minutes since it last said that the session is open.
+With [Valkey](design.md#sessions-in-valkey), the check also asks there whether the session is still
+open, so a logout at any pod ends the responses at every pod within this bound. All responses of one
+session at a pod share the question, and its answer for a second. So a session asks once a second at
+most for these checks, however many streams it has open: with one stream every 5 seconds, and with
+streams that were opened at different moments up to 5 times as often. While Valkey cannot be
+reached, or has too much to answer, they go on for up to 10 minutes since it last said that the
+session is open.
 
 Without Valkey, a response that a copy of the cookie opens after the logout is not marked: such a
 copy stays a session ([sessions](design.md#sessions)).

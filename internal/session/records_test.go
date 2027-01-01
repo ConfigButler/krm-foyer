@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -283,6 +284,16 @@ func (w *way) holds() int {
 	return w.holding
 }
 
+// waiting is how many goroutines wait for a call that they joined.
+func waiting(t *testing.T) int {
+	t.Helper()
+	var stacks strings.Builder
+	if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(stacks.String(), "]).wait(")
+}
+
 // syncBuffer is a log several goroutines write to.
 type syncBuffer struct {
 	mu  sync.Mutex
@@ -393,7 +404,7 @@ func TestARequestAsksItsOwnQuestion(t *testing.T) {
 	for range 50 {
 		after = append(after, ask())
 	}
-	time.Sleep(50 * time.Millisecond)
+	eventually(t, "they wait", func() bool { return waiting(t) == 51 })
 	two.way.release()
 	if err := <-before; err != nil {
 		t.Errorf("the request before the logout: %v", err)
@@ -949,7 +960,7 @@ func TestListsAreNotShared(t *testing.T) {
 	eventually(t, "the first has asked", func() bool { return p.way.holds() == 1 })
 	ask()
 	ask()
-	time.Sleep(50 * time.Millisecond)
+	eventually(t, "they wait", func() bool { return waiting(t) == 3 })
 	p.way.release()
 	var all [][]sessionstore.Open
 	for range 3 {

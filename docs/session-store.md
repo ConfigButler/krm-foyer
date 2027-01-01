@@ -71,12 +71,14 @@ off signs nobody out, and brings a copied cookie back to what it was without Val
 ends. Remove [the session key](design.md#rotating-the-session-keys) then too, if that matters.
 
 **The password** is read at the start, and is in two Secrets: Valkey's (`valkey-users` above) and
-krm-foyer's. To change it without an interruption, go by way of a second user:
+krm-foyer's. To change it without a moment in which the two do not match, go by way of a second user:
 
 1. Add a user with the same permissions to Valkey's values, and its password to Valkey's Secret. Upgrade
    Valkey, and see that it has restarted.
 2. Set `valkey.auth.username` to the new user, put its password in krm-foyer's Secret, and restart krm-foyer.
-3. Remove the old user from Valkey's values and Secret.
+   With one replica, it is away while it restarts.
+3. Remove the old user from Valkey's values and Secret, and see that Valkey has restarted. Until then it
+   still takes the old password.
 
 ## When it is down
 

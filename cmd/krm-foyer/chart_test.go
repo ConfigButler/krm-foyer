@@ -23,6 +23,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
@@ -392,16 +393,39 @@ func TestChartWithOddValkeyNames(t *testing.T) {
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	found := 0
-	for _, v := range render(t, []string{values}).deployment.Spec.Template.Spec.Volumes {
-		switch {
-		case v.Secret != nil && v.Secret.SecretName == "123" && v.Secret.Items[0].Key == "true",
-			v.ConfigMap != nil && v.ConfigMap.Name == "456" && v.ConfigMap.Items[0].Key == "1.0":
-			found++
+	out, err := helmTemplate(t, []string{values})
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	// Not read as a Deployment, which makes a string of a number, as the API server does not.
+	found := map[any]bool{}
+	for _, doc := range bytes.Split(out, []byte("\n---")) {
+		var m map[string]any
+		if err := yaml.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["kind"] != "Deployment" {
+			continue
+		}
+		volumes, _, err := unstructured.NestedSlice(m, "spec", "template", "spec", "volumes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range volumes {
+			for kind, name := range map[string]string{"secret": "secretName", "configMap": "name"} {
+				source, _, _ := unstructured.NestedMap(v.(map[string]any), kind)
+				found[source[name]] = true
+				items, _, _ := unstructured.NestedSlice(source, "items")
+				for _, item := range items {
+					found[item.(map[string]any)["key"]] = true
+				}
+			}
 		}
 	}
-	if found != 2 {
-		t.Errorf("%d of the 2 volumes are there", found)
+	for _, want := range []string{"123", "true", "456", "1.0"} {
+		if !found[want] {
+			t.Errorf("the volumes name %v, want the string %q among them", found, want)
+		}
 	}
 }
 

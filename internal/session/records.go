@@ -313,11 +313,17 @@ func (rs *records) used(ctx context.Context, s Session, rec sessionstore.Record)
 	k := rs.known(s)
 	due := now.Sub(k.used) >= usedEvery
 	if due {
-		k.used = now
+		select {
+		case rs.writing <- struct{}{}:
+			defer func() { <-rs.writing }()
+			k.used = now
+		default:
+			due = false // no turn is free, and this is not worth waiting for one
+		}
 	}
 	rs.mu.Unlock()
 	if !due {
-		return // another request of this session is writing it
+		return // another request of this session writes it, now or later
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
 	defer cancel()

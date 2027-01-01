@@ -340,6 +340,49 @@ func TestManyRequestsWriteUsedOnce(t *testing.T) {
 	}
 }
 
+// Many sessions are due at the same moment. They write with the same turns as everybody else, and
+// nobody waits for one: who finds none writes it with a later request. That is not a store that
+// takes no writes.
+func TestManySessionsWriteUsedAtOnce(t *testing.T) {
+	const many = 300
+	f := newRecorded(t)
+	p := f.running()
+	var cookies []*http.Cookie
+	for range many {
+		cookies = append(cookies, p.start(t, p.user()))
+	}
+	f.advance(usedEvery)
+	var under, most, written atomic.Int64
+	f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+		if got == "SET" {
+			now := under.Add(1)
+			for m := most.Load(); now > m && !most.CompareAndSwap(m, now); m = most.Load() {
+			}
+			time.Sleep(200 * time.Millisecond)
+			under.Add(-1)
+			written.Add(1)
+		}
+		return false
+	})
+	eventually(t, "every session has written it", func() bool {
+		var wg sync.WaitGroup
+		for _, cookie := range cookies {
+			wg.Go(func() { wantSession(t, "a request", p, cookie, nil) })
+		}
+		wg.Wait()
+		return written.Load() >= many
+	})
+	if n := most.Load(); n > int64(cap(p.m.records.writing)) {
+		t.Errorf("%d writes at once", n)
+	}
+	if n := written.Load(); n != many {
+		t.Errorf("%d writes for %d sessions", n, many)
+	}
+	if strings.Contains(p.logs.String(), "WARN") {
+		t.Errorf("a crowd passes for a store that takes no writes:\n%s", p.logs)
+	}
+}
+
 // The metric is true while nobody asks: the process looks by itself.
 func TestAProcessLooksByItself(t *testing.T) {
 	t.Parallel()

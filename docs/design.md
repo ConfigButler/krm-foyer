@@ -702,7 +702,8 @@ person, an index of their open sessions, and a record for each:
   this pod knows that Valkey is down, or still has a logout to write, which can be that of another
   tab of the same browser. Of a logout that waits at another pod it does not know.
 - **When a session was last used** is written at most once in 5 minutes, and only over a record
-  that is still there. It never brings a session back, and never makes one last longer.
+  that is still there. If the pod has too much to write, a later request writes it. It never brings a
+  session back, and never makes one last longer.
 - **A pod that has handled the end of a session, or has once heard of it from Valkey,** refuses it
   from then on, whatever Valkey says later, and even if an answer from before the logout arrives
   late.
@@ -721,12 +722,13 @@ person, an index of their open sessions, and a record for each:
   or logouts at once takes no more of Valkey than any other, and nobody else notices. This is kept per
   session, until the session ends; a cookie that does not open leaves nothing behind. A person can have
   many sessions, and each counts for itself.
-- **A pod has 32 questions and 16 writes under way at most,** and the others wait in the order they
-  came. A request that has no answer after 5 seconds gets a 503, also for a session that was open a
-  moment ago: a crowd must not let a session in that ended elsewhere. An open answer goes on, as it
-  does when Valkey cannot be reached: until 10 minutes after Valkey last said that its session is open,
-  and no longer, however often it was asked about in vain. Its question stays in the queue, so the
-  next session check knows the answer. None of this counts as a Valkey that is down.
+- **A pod has 32 questions and 16 writes under way at most,** and one more of each to see how Valkey
+  is and to write what waits. The others wait in the order they came. A request that has no answer
+  after 5 seconds gets a 503, also for a session that was open a moment ago: a crowd must not let a
+  session in that ended elsewhere. An open answer goes on, as it does when Valkey cannot be reached:
+  until 10 minutes after Valkey last said that its session is open, and no longer, however often it
+  was asked about in vain. Its question stays in the queue, so the next session check knows the
+  answer. None of this counts as a Valkey that is down.
 
 **When Valkey cannot be reached,** or this pod alone cannot reach it:
 
