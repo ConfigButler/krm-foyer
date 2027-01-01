@@ -1,15 +1,84 @@
-# What a logout has to reach
+# Sessions in Valkey
 
-**Status (2027-01-01): a decision to make. Nothing here is built except option A, which waits
-unmerged in [#85](https://github.com/ConfigButler/krm-foyer/pull/85).**
+**Status (2027-01-01): decided, and being built.** krm-foyer keeps a record of every open session in
+Valkey. Signing out removes the record, and a session without a record is refused, on every pod. People
+can see where they are signed in, and choose between signing out here and signing out everywhere.
 
-With several pods, signing out at one pod does nothing at the others. This page compares four ways to
-deal with that, from almost nothing to a store that every pod shares.
+Before this, signing out at one pod did nothing at the others, and a copied cookie went on working. The
+notices between pods from [#85](https://github.com/ConfigButler/krm-foyer/pull/85) solved only the first
+of those, and go away again. The rest of this page is the design, and then the options it was chosen from.
 
-**The recommendation:** do not merge A. Build B now, which is small. Add C, a shared list of ended
-sessions, once a stolen cookie has to stop working at logout. B is no detour on the way to C.
+## A list of open sessions, not of ended ones
 
-## Two problems, not one
+The first idea was a list of sessions that ended. Showing people their sessions needs a list of the open
+ones, and that list is also the safer one:
+
+| | List of ended sessions | List of open sessions (chosen) |
+| --- | --- | --- |
+| The store loses its data | Signed-out sessions work again | Everyone signs in again |
+| "Where am I signed in?" | Cannot be answered | Is the list |
+| "Sign out everywhere" | Needs a second kind of entry | Removes that person's records |
+
+## What is stored
+
+One record per session, which removes itself when the session ends:
+
+- **Its name** is made of two hashes: one of the person (issuer and subject) and one of the session's ID.
+- **Its content** is when the session began and ends, when it was last used, and the browser and system,
+  such as "Firefox on Linux". It is sealed with a key derived from the session keys, for this use alone.
+- **Never in it:** a token, a cookie, a session ID, a CSRF token, a name or an email address.
+
+The cookie still holds the session itself. So whoever can read the store cannot sign in with what is
+there, and whoever can write to it cannot make a session: that takes the session keys.
+
+## The rules
+
+1. **Signing in** writes the record before the cookie is set. If that fails, the login fails.
+2. **Every request** asks Valkey whether its session is still there. So once a logout is answered, no pod
+   accepts a new request with that cookie, or with a copy of it.
+3. **Open streams** ask again at each session check, and end within 5 seconds, 10 at worst.
+4. **Signing out here** removes one record. **Signing out everywhere** removes all records of that person
+   in one step. A login that comes after it is a new session, and stays.
+5. **Signing in again in the same browser** removes the record of the session it replaces.
+
+## When Valkey is down
+
+| | What happens |
+| --- | --- |
+| A session this pod saw in Valkey less than 10 minutes ago | Goes on, streams too |
+| Any other session | 503, "try again later". The cookie stays, so it works again once Valkey is back |
+| Signing in | Refused, with a page that says why |
+| Signing out here | The browser's cookie is cleared, this pod refuses the session at once, and keeps trying to remove the record |
+| Signing out everywhere | Refused with a message, and nothing changes. It never says "done" when it is not |
+| A pod that starts | Is not ready until it has reached Valkey once, so a rollout waits and the old pods go on serving |
+
+The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer leaves a
+session usable for longer, if it was ended on another pod just before Valkey went down.
+
+## Valkey itself
+
+- **Installed as gitops-reverser does it:** the official `valkey` chart, with a password from a Secret
+  that exists already. krm-foyer's chart takes an address and that Secret; it does not install Valkey.
+- **Stricter in three ways,** because sign-outs depend on it: TLS unless it is turned off by name, a Valkey
+  user that can reach only krm-foyer's own keys and only the commands it needs, and data on disk.
+- **For production,** the same chart runs a primary with replicas, Sentinel and a proxy in front, still
+  behind one address. A failover can lose the last moment of writes, and a logout may be one of them.
+
+## With one replica, Valkey is optional
+
+Without it, krm-foyer is what it is today: small, with nothing to run beside it. A logout then clears the
+cookie and ends the open streams, but a copied cookie works until the session ends, and there is no list
+of sessions. **More than one replica needs Valkey**: the chart refuses to install without it.
+
+## What it costs
+
+- One short question to Valkey for each request.
+- Valkey is one more thing to run, secure and update.
+- The first rollout that turns it on signs everyone out once, since their sessions have no record.
+
+## How it was chosen
+
+### Two problems, not one
 
 | | What goes wrong | How long today |
 | --- | --- | --- |
@@ -22,7 +91,7 @@ Problem 1 comes with several pods. Problem 2 is there with one pod too, and is a
 Problem 1 is small. After a logout the browser has no cookie, so a stream that is cut cannot come back.
 Problem 2 is the serious one for security, and only a shared list solves it.
 
-## The options
+### The options compared
 
 | | 1. Streams on other pods end | 2. A copied cookie stops working | New things to run |
 | --- | --- | --- | --- |
@@ -31,7 +100,7 @@ Problem 2 is the serious one for security, and only a shared list solves it.
 | **C. A shared list of ended sessions** | Within seconds | **Yes, within seconds** | Redis or Valkey |
 | **D. Short tokens with refresh** | Within one token lifetime | Partly | None |
 
-### A. Pods tell each other
+#### A. Pods tell each other
 
 The pod that handles the logout sends a sealed notice to every other pod, at once and again after 30
 seconds.
@@ -40,7 +109,7 @@ seconds.
 - It allows at most 8 replicas, and going from one replica to several is a special case.
 - A pod that misses both notices goes on for up to 30 minutes.
 
-### B. A shorter limit, and tabs that tell each other
+#### B. A shorter limit, and tabs that tell each other
 
 - **`-max-response-duration` becomes 10 minutes.** The setting exists. A stream that is cut opens again
   by itself, with a fresh snapshot.
@@ -51,30 +120,16 @@ What it leaves: a page that does not use the helper shows data for up to 10 minu
 reconnects three times as often: 1800 streams make about 3 reconnects a second, if they are spread out.
 Streams that were opened together are also cut together, so the limit should vary a little per stream.
 
-### C. A shared list of ended sessions
+#### C. A shared list of ended sessions
 
-On logout, krm-foyer writes the session's handle to the store, until the time the session would have
-ended anyway. Every pod refuses a session that is on the list, for new requests and for open streams.
-
-**One rule, and easy to explain: a session on the list is over.** It solves both problems.
-
-- **Requests need not wait for the store.** Each pod keeps a copy of the list in memory and reads what
-  was added every few seconds. Open streams already ask every 5 seconds whether their session goes on,
-  and would ask this copy.
-- **The list is small.** It holds only sessions that ended early, and each entry removes itself. Ten
-  thousand logouts in 8 hours are about 1 MB (an estimate).
-- **No secret is in it.** The handle is a hash of the session's ID, and nobody can sign in with it.
-- **It needs no Redis cluster.** One small instance that writes to disk is enough, if krm-foyer carries on
-  without it (see below).
-
-What it costs is mostly not code. Somebody has to run the store, give krm-foyer a password for it,
-protect it on the network, and keep it updated. Today krm-foyer needs no storage at all, which makes
-it easy to install.
+On logout, krm-foyer writes the session to a list that every pod reads, and each pod refuses a session
+that is on it. It was the only option that solves both problems, and the one chosen. It then became the
+list of open sessions above, which answers more with the same store.
 
 It would also help later. [Refresh](../live-access.md#part-2-refresh) has to share a refreshed token
 between pods for a minute, and limits per session could count over all pods.
 
-### D. Short tokens with refresh
+#### D. Short tokens with refresh
 
 With 10-minute tokens, a stream ends when its token does. But B gives the same limit without refresh. With
 Dex, signing in on a phone also signs out the laptop at its next refresh. A copied session cookie dies
@@ -82,43 +137,3 @@ after 10 minutes, but a copied refresh cookie can live on.
 
 Refresh is worth building for longer sessions and for noticing disabled accounts. It is no reason to
 hurry for logout.
-
-## If it is C: three choices
-
-**1. Sessions or persons?** A list of *sessions*: signing out on the laptop leaves the phone signed in, as
-people expect. A list of *persons*, with the time they signed out, ends every older session of theirs.
-That suits "sign out everywhere" or an administrator's button, and can be added to the same store later.
-
-**2. What if the store is down?** Recommended: carry on with the last copy, and raise a metric. A logout
-then reaches the other pods late, and B's limit still holds. The other choice is to refuse everyone,
-which turns a small outage of the store into a full outage of krm-foyer.
-
-**3. Required or optional?** Recommended: optional. Without a store, krm-foyer works as in B. It does mean
-testing both ways, and saying clearly which one revokes a session.
-
-One limit stays: if the store loses its data, signed-out sessions that have not yet expired work again.
-That is why it has to write to disk.
-
-## Why B first
-
-- It closes most of problem 1 at once, for a small change.
-- C needs it anyway, as what holds when the store is down or not installed.
-- It makes the chart's work in [#86](https://github.com/ConfigButler/krm-foyer/pull/86) simpler: no port
-  between pods, no extra Service, and no limit of 8 replicas because of notices.
-
-**Go straight to C** if krm-foyer will soon be used where a stolen cookie is a real risk, or where "signed
-out" has to mean that the session is dead. Then A is not needed either.
-
-## What happens to the open pull requests
-
-| | With B, or B and then C | If A stays |
-| --- | --- | --- |
-| [#84](https://github.com/ConfigButler/krm-foyer/pull/84), logins on any pod | Unchanged | Unchanged |
-| [#85](https://github.com/ConfigButler/krm-foyer/pull/85), notices | Closed, replaced by B | Merged |
-| [#86](https://github.com/ConfigButler/krm-foyer/pull/86), the chart | Reworked, and smaller | Unchanged |
-| The measurements with two pods | Rollouts and a lost pod stay useful; the logout part is repeated | Unchanged |
-
-## To decide
-
-1. Does a copied cookie have to stop working at logout? If yes, C. If not yet, B.
-2. If C: is the store optional, and does krm-foyer carry on without it? Recommended: yes to both.
