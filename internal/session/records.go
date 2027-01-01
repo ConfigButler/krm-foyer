@@ -30,8 +30,10 @@ const (
 	askTimeout   = time.Second
 	writeTimeout = 2 * time.Second
 	// patience is how long a request waits for an answer, also when others have to be asked about
-	// first. It is longer than askTimeout: who waits for a store that hangs hears that it is down.
-	patience = 3 * askTimeout / 2
+	// first. It is far longer than askTimeout: who waits for a store that hangs hears that it is
+	// down, so this is only for a queue that moves. A process that is short of CPU, with hundreds
+	// of sessions that come at once, needs seconds for it, and its store is well.
+	patience = 5 * time.Second
 	// shareFor is how old an answer may be that one open response takes from another of
 	// the same session.
 	shareFor = time.Second
@@ -67,7 +69,13 @@ type records struct {
 	mu       sync.Mutex
 	sessions map[string]*known
 	swept    time.Time
-	// down is that the store did not answer a question. Requests then do not ask, so they do
+	// answered is when the latest question was asked that the store answered. It is real time:
+	// failed compares it with what was asked by the same clock.
+	answered time.Time
+	// everywhere is when this process last ended every session of a person, in real time as well.
+	// What was asked before that says nothing any more.
+	everywhere map[sessionstore.Person]time.Time
+	// down is that the store does not answer questions. Requests then do not ask, so they do
 	// not wait for it either: run finds out when it is back. A write that fails never sets it:
 	// a store that takes no writes can still say who is signed in.
 	down bool
@@ -165,7 +173,7 @@ func newRecords(cfg Config, now func() time.Time) *records {
 	}
 	return &records{store: cfg.Store, now: now, logger: logger, metrics: cfg.Metrics,
 		wake: make(chan struct{}, 1), asking: make(chan struct{}, sessionstore.Questions), writing: make(chan struct{}, sessionstore.Writes),
-		sessions: map[string]*known{}, waiting: map[sessionstore.ID]removal{}}
+		sessions: map[string]*known{}, everywhere: map[sessionstore.Person]time.Time{}, waiting: map[sessionstore.ID]removal{}}
 }
 
 func recordID(s Session) sessionstore.ID {
@@ -265,6 +273,9 @@ func (rs *records) ask(s Session) *call[*sessionstore.Record] {
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
 		k := rs.known(s)
+		if err == nil || ended {
+			rs.answers(start)
+		}
 		switch {
 		case k.ended: // perhaps while the store was asked
 			return nil, ErrNoSession
@@ -272,10 +283,10 @@ func (rs *records) ask(s Session) *call[*sessionstore.Record] {
 			k.ended = true
 			return nil, ErrNoSession
 		case err != nil:
-			rs.unreachable(err)
+			rs.failed(err, start)
 			return nil, rs.withoutStore(k)
 		}
-		k.seen = asked
+		rs.saw(k, start, asked)
 		return &rec, nil
 	})
 }
@@ -329,6 +340,7 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 	case <-time.After(writeTimeout / 2): // the rest is for the write itself
 		return ErrUnavailable
 	}
+	start := time.Now()
 	err := rs.store.Record(ctx, id, sessionstore.Record{Began: s.Issued, Ends: s.Expires, Used: now, Device: device})
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
@@ -339,8 +351,17 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 		rs.wait(id, removal{expires: s.Expires})
 		return ErrUnavailable
 	}
-	rs.known(s).seen = now
+	rs.saw(rs.known(s), start, now)
 	return nil
+}
+
+// saw notes that the store said that k's session is open, when it was asked at start by real time,
+// and at asked by rs.now. An answer that an end everywhere has overtaken does not count: nobody
+// knows which sessions that ended, and it may have been this one. rs.mu is held.
+func (rs *records) saw(k *known, start, asked time.Time) {
+	if start.After(rs.everywhere[k.person]) {
+		k.seen = asked
+	}
 }
 
 // end ends sessions: here at once, and in the store if it can be reached. It reports
@@ -385,7 +406,9 @@ func (rs *records) endAll(s Session) error {
 			return struct{}{}, err
 		}
 		// Here too, so that they stay ended if the store goes down now. It does not always say
-		// which it ended, so none of this person's counts as seen any more.
+		// which it ended, so none of this person's counts as seen any more, and nor does what
+		// was asked about them before now.
+		rs.everywhere[person] = time.Now()
 		for _, h := range append(handles, s.Handle()) {
 			if k := rs.sessions[h]; k != nil {
 				k.ended = true
@@ -465,6 +488,8 @@ func (rs *records) known(s Session) *known {
 	if now.Sub(rs.swept) >= time.Minute {
 		rs.swept = now
 		maps.DeleteFunc(rs.sessions, func(_ string, k *known) bool { return !now.Before(k.expires) })
+		// No answer takes that long.
+		maps.DeleteFunc(rs.everywhere, func(_ sessionstore.Person, at time.Time) bool { return time.Since(at) > time.Minute })
 	}
 	id := recordID(s)
 	k := rs.sessions[id.Handle]
@@ -475,8 +500,22 @@ func (rs *records) known(s Session) *known {
 	return k
 }
 
-// unreachable notes that the store failed to answer a question. rs.mu is held.
-func (rs *records) unreachable(err error) {
+// answers notes that the store answered a question that was asked then. rs.mu is held.
+func (rs *records) answers(asked time.Time) {
+	if asked.After(rs.answered) {
+		rs.answered = asked
+	}
+}
+
+// failed notes that the store did not answer a question that was asked then. If it has answered
+// somebody who asked later, one answer is lost, and the store is not down. When each question
+// was asked decides, and not when its answer came: a store that stops answering for good has
+// answered nobody who asked after that, however late an answer from before comes in. rs.mu is
+// held.
+func (rs *records) failed(err error, asked time.Time) {
+	if rs.answered.After(asked) {
+		return
+	}
 	rs.metrics.StoreReachable(false)
 	if !rs.down {
 		rs.down = true
@@ -648,6 +687,7 @@ func (rs *records) probe(ctx context.Context) bool {
 	}
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
+	asked := time.Now()
 	// Nobody has this session: that it is not there is an answer.
 	_, err := rs.store.Ask(asking, sessionstore.ID{Person: sessionstore.PersonOf("", "probe"), Handle: "probe"})
 	if ctx.Err() != nil {
@@ -656,9 +696,10 @@ func (rs *records) probe(ctx context.Context) bool {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if err != nil && !errors.Is(err, sessionstore.ErrEnded) {
-		rs.unreachable(err)
+		rs.failed(err, asked)
 		return false
 	}
+	rs.answers(asked)
 	if rs.down {
 		rs.down = false
 		rs.logger.Info("the session store can be reached again")

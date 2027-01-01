@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -342,13 +343,15 @@ func TestManySessions(t *testing.T) {
 // has done it, and the client does not hear so.
 type lossy struct {
 	addr string
+	// shut refuses new connections, and leaves those that are open.
+	shut func()
 	// lose says whether this answer gets lost. It is called when the server has answered.
 	lose atomic.Pointer[func() bool]
 	// answered is how many bytes the server has sent.
 	answered atomic.Int64
-	// hold is called with an EXEC that is on its way, which goes on when it returns. Whoever sent
-	// it may have given up by then: that takes nothing back.
-	hold atomic.Pointer[func()]
+	// hold is called when an EXEC is on its way, with the connection of whoever sent it. It goes
+	// on when hold returns, also if that connection is closed by then: that takes nothing back.
+	hold atomic.Pointer[func(client net.Conn)]
 	// hangs is a server that takes connections and questions, and answers nothing.
 	hangs atomic.Bool
 	// accepted is how many connections were opened, open is how many there are, and most is how
@@ -366,7 +369,7 @@ func newLossy(t *testing.T, server string) *lossy {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	l := &lossy{addr: ln.Addr().String()}
+	l := &lossy{addr: ln.Addr().String(), shut: func() { _ = ln.Close() }}
 	go func() {
 		for {
 			client, err := ln.Accept()
@@ -408,7 +411,7 @@ func (l *lossy) pass(client net.Conn, server string) {
 			}
 			exec.Store(bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")))
 			if hold := l.hold.Load(); exec.Load() && hold != nil {
-				(*hold)()
+				(*hold)(client)
 			}
 			if _, err := up.Write(in[:n]); err != nil {
 				return
@@ -951,10 +954,143 @@ func TestARefusalIsNoSilence(t *testing.T) {
 	}
 }
 
-// Each of the two attempts has half the time: a server that answers within that is asked
-// once if the connection is good, and still in time if it was not. The second attempt has a
-// connection of its own every time, and Close closes those too.
-func TestEachAttemptHasHalfTheTime(t *testing.T) {
+// A store that is slow, and slow every time, still has all the time there is.
+func TestASlowStoreIsWaitedFor(t *testing.T) {
+	slow := map[string]string{"Record": "MULTI", "Ask": "GETRANGE", "Used": "SET", "End": "MULTI", "EndAll": "MULTI", "List": "ZRANGE"}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			s := f.store()
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+				if got == slow[name] {
+					time.Sleep(700 * time.Millisecond)
+				}
+				return false
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := call(ctx, s, id, rec); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// Of the two attempts at a login, one writes: the one whose connection answers first. The other
+// never does, however late it hears that it may, so nothing of it can come later.
+func TestOneAttemptAtALoginWrites(t *testing.T) {
+	const wait = 2 * time.Second
+	for name, holds := range map[string]struct {
+		command, until string
+		nth            int
+	}{
+		// The first of command waits for the nth of until, which comes from the second attempt.
+		"the first connection is good, and slow": {"MULTI", "WATCH", 2},
+		"the first answers too late":             {"WATCH", "EXEC", 1},
+		"both answer at the same time":           {"WATCH", "WATCH", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			s := f.store()
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, sessionstore.ID{Person: jane, Handle: "phone"}, rec)
+			ctx, cancel := context.WithTimeout(t.Context(), wait)
+			defer cancel()
+			second := make(chan struct{})
+			arrive := sync.OnceFunc(func() { close(second) })
+			var mu sync.Mutex
+			came := map[string]int{}
+			f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+				mu.Lock()
+				came[got]++
+				n := came[got]
+				mu.Unlock()
+				if got == holds.command && n == 1 {
+					select {
+					case <-second:
+					case <-ctx.Done():
+					}
+				} else if got == holds.until && n == holds.nth {
+					arrive()
+				}
+				return false
+			})
+			if err := s.Record(ctx, id, rec); err != nil {
+				t.Fatal(err)
+			}
+			wantOpen(t, s, id, rec)
+			<-ctx.Done() // until then the other attempt can go on
+			time.Sleep(wait / 20)
+			mu.Lock()
+			defer mu.Unlock()
+			if came["WATCH"] != 2 || came["EXEC"] != 1 {
+				t.Errorf("%d attempts, and %d of them wrote, want 2 and 1", came["WATCH"], came["EXEC"])
+			}
+		})
+	}
+}
+
+// The second attempt is turned away, and the first is only slow. It still has its time.
+func TestTheSecondAttemptIsRefused(t *testing.T) {
+	for name, refuse := range map[string]func(*fixture, *lossy){
+		"no new connection": func(_ *fixture, between *lossy) { between.shut() },
+		"another password":  func(f *fixture, _ *lossy) { f.server.RequireUserAuth("krm-foyer", "new") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.RequireUserAuth("krm-foyer", "old")
+			between := newLossy(t, f.server.Addr())
+			s := f.store(func(c *sessionstore.Config) { c.Address, c.Username, c.Password = between.addr, "krm-foyer", "old" })
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			if _, err := s.Ask(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			refuse(f, between)
+			f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+				if got == "GETRANGE" {
+					time.Sleep(700 * time.Millisecond)
+				}
+				return false
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, err := s.Ask(ctx, id); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// A login that is sent and never answered fails for that reason, and not because the other
+// attempt stood back.
+func TestWhyALoginFails(t *testing.T) {
+	f := newFixture(t)
+	s := f.store()
+	done := make(chan struct{})
+	f.server.Server().SetPreHook(func(_ *server.Peer, got string, _ ...string) bool {
+		if got == "MULTI" {
+			<-done
+		}
+		return false
+	})
+	defer close(done)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	err := s.Record(ctx, sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour))
+	if late := net.Error(nil); !errors.As(err, &late) || !late.Timeout() {
+		t.Errorf("error = %v, want that the time ran out", err)
+	}
+}
+
+// A second attempt starts after half the time, and not before: a server that answers within
+// that is asked once if the connection is good, and still in time if it was not. The second
+// attempt has a connection of its own every time, and Close closes those too.
+func TestTheSecondAttempt(t *testing.T) {
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1007,8 +1143,8 @@ func TestEachAttemptHasHalfTheTime(t *testing.T) {
 	}
 }
 
-// The first attempt at a login got no answer in time, the second did, and then the first is
-// carried out after all: the network can hold it for minutes. Whatever ended the session in
+// The connection breaks once a login was sent, and it is sent again on another. Then the first
+// is carried out after all: the network can hold it for minutes. Whatever ended the session in
 // between, it stays ended.
 func TestALateLoginBringsNothingBack(t *testing.T) {
 	id, other := sessionstore.ID{Person: jane, Handle: "laptop"}, sessionstore.ID{Person: jane, Handle: "phone"}
@@ -1045,8 +1181,9 @@ func TestALateLoginBringsNothingBack(t *testing.T) {
 				}
 				release, late := make(chan struct{}), make(chan struct{})
 				var execs atomic.Int64
-				hold := func() {
+				hold := func(client net.Conn) {
 					if execs.Add(1) == held {
+						_ = client.Close()
 						<-release
 						close(late)
 					}
@@ -1089,17 +1226,18 @@ func TestALateLoginBringsNothingBack(t *testing.T) {
 	}
 }
 
-// The first attempt arrives while the second is under way. The login works all the same.
-func TestTwoAttemptsAtOneLogin(t *testing.T) {
+// The first arrives while the second is under way. The login works all the same.
+func TestALoginSentTwice(t *testing.T) {
 	f := newFixture(t)
 	between := newLossy(t, f.server.Addr())
 	s, direct := f.store(func(c *sessionstore.Config) { c.Address = between.addr }), f.store()
 	id := sessionstore.ID{Person: jane, Handle: "laptop"}
 	release := make(chan struct{})
 	var execs atomic.Int64
-	hold := func() {
+	hold := func(client net.Conn) {
 		switch execs.Add(1) {
 		case 1:
+			_ = client.Close()
 			<-release
 		case 2:
 			close(release)
@@ -1109,7 +1247,7 @@ func TestTwoAttemptsAtOneLogin(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			t.Error("the first attempt did not arrive")
+			t.Error("the first did not arrive")
 		}
 	}
 	between.hold.Store(&hold)
@@ -1125,12 +1263,44 @@ func TestTwoAttemptsAtOneLogin(t *testing.T) {
 	}
 }
 
-// A second attempt takes its time out of what the caller gives, and its connections are
-// counted: neither a crowd nor a server that hangs costs more than that.
+// A new connection costs a handshake, far more than a question does. So as many as can ask at
+// once keep theirs while they go on asking.
+func TestACrowdKeepsItsConnections(t *testing.T) {
+	const each = 50
+	for name, kind := range map[string]struct {
+		atOnce int
+		call   string
+	}{"questions": {sessionstore.Questions, "Ask"}, "the rest": {sessionstore.Writes, "End"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			between := newLossy(t, f.server.Addr())
+			s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			var wg sync.WaitGroup
+			for range kind.atOnce {
+				wg.Go(func() {
+					for range each {
+						if err := calls[kind.call](t.Context(), s, id, rec); err != nil && !errors.Is(err, sessionstore.ErrEnded) {
+							t.Error(err)
+						}
+					}
+				})
+			}
+			wg.Wait()
+			if n := between.accepted.Load(); n > int64(kind.atOnce)+1 {
+				t.Errorf("%d calls, %d at once, opened %d connections", each*kind.atOnce, kind.atOnce, n)
+			}
+		})
+	}
+}
+
+// Two attempts take no longer than the caller gives, and their connections are counted: neither
+// a crowd nor a server that hangs costs more than that.
 func TestACrowdOpensFewConnections(t *testing.T) {
-	// The pools hold 112 connections at most. One that they closed counts here until the other
-	// side has seen it, so the limit is higher, and far below one for each of the crowd.
-	const crowd, wait, connections = 400, 600 * time.Millisecond, 112 * 2
+	// The pools hold 160 connections at most. One that they closed counts here until the other
+	// side has seen it, so the limit is higher, and far below one for each attempt of the crowd.
+	const crowd, wait, connections = 400, 600 * time.Millisecond, 224
 	id := sessionstore.ID{Person: jane, Handle: "laptop"}
 	for _, hangs := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hangs: %v", hangs), func(t *testing.T) {

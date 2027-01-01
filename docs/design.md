@@ -706,18 +706,23 @@ person, an index of their open sessions, and a record for each:
 - **A pod that has handled the end of a session, or has once heard of it from Valkey,** refuses it
   from then on, whatever Valkey says later, and even if an answer from before the logout arrives
   late.
-- **What gets no answer is sent once more,** on a new connection, after half the time it may take. The
-  first one can still reach Valkey, minutes later. A late login does nothing then: Valkey carries it
-  out only if nobody has written that session's record since it was sent (`WATCH`). So it never brings
-  a session back that has ended. A late logout ends what has already ended. A late logout
-  everywhere also ends what that person began after it: they sign in again.
+- **What has no answer after half its time is sent once more,** on a new connection, while the first
+  still waits; the answer that comes first counts. When Valkey's node is lost, connections can lead
+  nowhere, and nothing says so. Of a login, only the permission to write is asked for twice
+  (`WATCH`), and the connection that answers first is the only one that writes. If that one goes silent
+  right then, the login fails: two that may write are how an ended session could come back.
+- **What was sent can reach Valkey late,** minutes after krm-foyer gave up on the connection. If a login
+  was sent again because its connection broke, the late one does nothing: Valkey carries it out only if
+  nobody has written that session's record since it was sent. So it never brings a session back that has
+  ended. A late logout ends what has already ended. A late logout everywhere also ends what that person
+  began after it: they sign in again.
 - **One session has one question under way at a pod,** and one of each kind of write. Whatever else
   it wants meanwhile waits for the next one, together. So a session that sends thousands of requests
   or logouts at once takes no more of Valkey than any other, and nobody else notices. This is kept per
   session, until the session ends; a cookie that does not open leaves nothing behind. A person can have
   many sessions, and each counts for itself.
 - **A pod has 32 questions and 16 writes under way at most,** and the others wait in the order they
-  came. A request that has no answer after 1.5 seconds gets a 503, also for a session that was open a
+  came. A request that has no answer after 5 seconds gets a 503, also for a session that was open a
   moment ago: a crowd must not let a session in that ended elsewhere. An open answer goes on, as it
   does when Valkey cannot be reached: until 10 minutes after Valkey last said that its session is open,
   and no longer, however often it was asked about in vain. Its question stays in the queue, so the
@@ -734,15 +739,23 @@ person, an index of their open sessions, and a record for each:
 | A pod that starts | Is not ready until it has reached Valkey once, and done there all that it will have to do. Its log says what fails |
 
 The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer
-leaves a session usable for longer at a pod that could not hear that it ended. After the first
-question that fails requests no longer ask; the pod itself tries again every second, and they ask
-again once it succeeds.
+leaves a session usable for longer at a pod that could not hear that it ended. Once Valkey counts as
+down, requests no longer ask; the pod itself tries again every second, and they ask again once it
+succeeds.
 
-**How long Valkey may take.** A question gets 1 second, a login or a logout 2, and that is for two
-attempts: each has half. So a Valkey that needs more than half a second for a question counts as
-down, and one that needs more than a second for a login or a logout fails it, even if the answer
-would have come within the whole time. That is the price of a second attempt that nobody waits
-longer for. An answer that says no is an answer, and is not asked for again.
+**How long Valkey may take.** A question gets 1 second, a login or a logout 2, the second attempt
+included. An answer that says no is an answer, and is not asked for again. A request waits longer than
+that second only for its turn, and 5 seconds at most. That is for a pod that has more to do than it has
+CPU for. Nobody waits that long for a Valkey that is down: once that is known, the whole queue goes on.
+The one request in 5 minutes that also writes when its session was last used waits for that too, 1 second
+at most.
+
+**Valkey counts as down** once a question fails: at once if the connection is refused, and after that
+second if nothing comes. The one exception is a question without an answer while Valkey has
+answered somebody who asked later. Then only that one answer is lost: its session goes on as in the
+table, and everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
+after that, so it is found out within about a second however many ask, also if answers from before
+still come in; two at worst, if those had every turn.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
 signing in, logout and a pod that starts go as in the table: nobody signs in, and no new pod becomes

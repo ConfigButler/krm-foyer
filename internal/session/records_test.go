@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,9 +89,30 @@ func (p pod) run(t *testing.T) {
 
 func (p pod) metric(t *testing.T, line string) bool {
 	t.Helper()
+	return slices.Contains(p.allMetrics(t), line)
+}
+
+// value is what the metrics say of series.
+func (p pod) value(t *testing.T, series string) float64 {
+	t.Helper()
+	for _, line := range p.allMetrics(t) {
+		if value, ok := strings.CutPrefix(line, series+" "); ok {
+			v, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+	}
+	t.Fatalf("there is no %s", series)
+	return 0
+}
+
+func (p pod) allMetrics(t *testing.T) []string {
+	t.Helper()
 	w := httptest.NewRecorder()
 	p.metrics.Handler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
-	return slices.Contains(strings.Split(w.Body.String(), "\n"), line)
+	return strings.Split(w.Body.String(), "\n")
 }
 
 func (p pod) end(cookies ...*http.Cookie) (confirmed bool, w *httptest.ResponseRecorder) {
@@ -237,6 +259,15 @@ func (w *way) part() (release func()) {
 	defer w.mu.Unlock()
 	held := w.held
 	w.held = nil
+	return func() { close(held) }
+}
+
+// holdAnew holds new answers apart from those that are held, and returns what releases the old.
+func (w *way) holdAnew() (release func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	held := w.held
+	w.held = make(chan struct{})
 	return func() { close(held) }
 }
 

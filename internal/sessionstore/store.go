@@ -27,10 +27,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"regexp"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -110,7 +110,7 @@ type Config struct {
 // context does, and can be called at the same time.
 type Store struct {
 	// asking is for Ask alone: a crowd that signs in or out does not keep it waiting. client is
-	// for everything else, and fresh makes a new connection for each call (try).
+	// for everything else, and fresh makes a new connection for each call (first).
 	asking, client, fresh *redis.Client
 	prefix                string
 	sealer                Sealer
@@ -122,15 +122,14 @@ type Store struct {
 var keyPrefix = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
 const (
-	// Questions is how many calls of Ask can be under way at once: each has a connection. One
-	// more waits for a connection, out of the time that its context gives it. Writes is that
-	// for all other calls together, with some to spare (writeConnections).
+	// Questions is how many calls of Ask can be under way at once, and Writes how many of all
+	// others together, without one waiting for a connection of another. Each can have a second
+	// attempt under way, and leave a first one behind that still waits for its answer.
 	Questions, Writes = 32, 16
-	writeConnections  = Writes + idleConnections
-	// idleConnections is how many connections stay open while nothing is asked: for Ask, and
-	// for everything else.
-	idleConnections = 8
-	// idleFor is how long a connection is kept that nobody uses (try).
+	// spare is how many connections there can be beyond that.
+	spare = 8
+	// idleFor is how long a connection is kept that nobody uses (first). Until then as many are
+	// kept as can be in use: a new one costs a handshake, far more than a question does.
 	idleFor = 5 * time.Second
 	// maxRecord is how long a sealed record can be: several times what one is now, for what a
 	// later version adds. Nothing longer is read from the store, whoever wrote it there.
@@ -163,7 +162,7 @@ func New(cfg Config) (*Store, error) {
 			// finds out that Valkey is gone waits 0.4 seconds for it.
 			DialerRetries: 1,
 			PoolSize:      connections, MaxIdleConns: idle, ConnMaxIdleTime: idleFor, PipelinePoolSize: -1,
-			// What is tried again, and how often, is for try to say.
+			// What is tried again, and how often, is for first and repeat to say.
 			MaxRetries:     -1,
 			ReadBufferSize: 4096, WriteBufferSize: 4096,
 			// Two things the library does on a new connection that krm-foyer has no use for,
@@ -173,9 +172,9 @@ func New(cfg Config) (*Store, error) {
 		})
 	}
 	return &Store{
-		asking: connect(Questions, idleConnections, idleFor),
-		client: connect(writeConnections, idleConnections, idleFor),
-		fresh:  connect(Questions+writeConnections, 1, 1),
+		asking: connect(2*Questions, Questions, idleFor),
+		client: connect(2*Writes+spare, Writes, idleFor),
+		fresh:  connect(Questions+Writes+spare, 1, 1),
 		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
 	}, nil
 }
@@ -202,15 +201,15 @@ func (s *Store) personKey(p Person) string {
 // Record adds an open session, or replaces its record. The record removes itself at
 // rec.Ends, and the index when the last session in it ends.
 //
-// It may be written twice: if no answer comes, it is sent again (try). An EndAll can come
-// between the two, and then the session is open after it. That is a login that was still going
-// on, and nobody has its cookie before Record returns. It is never hidden: the record and its
-// place in the index are written in one step.
+// It may be written twice: if the connection breaks before the answer comes, it is sent again
+// (repeat). An EndAll can come between the two, and then the session is open after it. That is
+// a login that was still going on, and nobody has its cookie before Record returns. It is never
+// hidden: the record and its place in the index are written in one step.
 //
-// Once Record has succeeded, nothing of it is carried out any more. What an earlier attempt sent
-// can arrive minutes later, when the session may have ended already, and would bring it back. So
-// each attempt first has the server watch the record, and waits for the answer: then the server
-// drops the attempt if the record was written since, by another attempt.
+// Once Record has succeeded, nothing of it is carried out any more. What was sent on a
+// connection that broke can arrive minutes later, when the session may have ended already, and
+// would bring it back. So each attempt first has the server watch the record, and waits for the
+// answer: then the server drops the attempt if the record was written since, by another one.
 func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 	now := s.now()
 	left := rec.Ends.Sub(now)
@@ -231,13 +230,13 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 		tx.ExpireNX(ctx, index, expire)
 		tx.ExpireGT(ctx, index, expire)
 	}
-	err := s.step(ctx, record, s.recordKey(id))
+	err := s.write(ctx, s.recordKey(id), record)
 	if wrongType(err) {
 		// Somebody else wrote something there. No session of this person is open while it is
 		// there, so a new index takes nothing away, and without one they could not sign in until
 		// it expires, if it does. Of two logins that find it at the same moment, one can end the
 		// other's session.
-		err = s.step(ctx, func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) }, s.recordKey(id))
+		err = s.write(ctx, s.recordKey(id), func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) })
 	}
 	return err
 }
@@ -246,23 +245,19 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 // session is open only if both its record and its place in the index are there, so
 // whichever of them gets lost, the session ends.
 func (s *Store) Ask(ctx context.Context, id ID) (Record, error) {
-	var get *redis.StringCmd
-	var place *redis.FloatCmd
-	_ = try(ctx, s.asking, s.fresh, func(ctx context.Context, c *redis.Client) error {
+	return first(ctx, s.asking, s.fresh, func(ctx context.Context, c *redis.Client) (Record, error) {
 		pipe := c.Pipeline()
-		get = s.read(ctx, pipe, id)
-		place = pipe.ZScore(ctx, s.indexKey(id.Person), id.Handle)
-		_, err := pipe.Exec(ctx)
-		return err // each answer has its own, too
+		get, place := s.read(ctx, pipe, id), pipe.ZScore(ctx, s.indexKey(id.Person), id.Handle)
+		_, _ = pipe.Exec(ctx) // each answer has its own error
+		sealed, err := get.Bytes()
+		if err := answer(err); err != nil {
+			return Record{}, err
+		}
+		if err := answer(place.Err()); err != nil {
+			return Record{}, err
+		}
+		return s.open(id, sealed)
 	})
-	sealed, err := get.Bytes()
-	if err := answer(err); err != nil {
-		return Record{}, err
-	}
-	if err := answer(place.Err()); err != nil {
-		return Record{}, err
-	}
-	return s.open(id, sealed)
 }
 
 // read asks for a record, and for no more than one can be. What is longer is cut off, and
@@ -286,17 +281,19 @@ func wrongType(err error) bool { return redis.HasErrorPrefix(err, "WRONGTYPE") }
 // Used replaces the record of a session that is still open, to say when it was last used.
 // It never brings one back that has ended, and never makes one last longer.
 func (s *Store) Used(ctx context.Context, id ID, rec Record) error {
-	return answer(try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) error {
-		return c.SetArgs(ctx, s.recordKey(id), s.seal(id, rec), redis.SetArgs{Mode: "XX", KeepTTL: true}).Err()
-	}))
+	_, err := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (struct{}, error) {
+		err := c.SetArgs(ctx, s.recordKey(id), s.seal(id, rec), redis.SetArgs{Mode: "XX", KeepTTL: true}).Err()
+		return struct{}{}, answer(err)
+	})
+	return err
 }
 
 // End ends one session. Ending one that is not open is no error.
 func (s *Store) End(ctx context.Context, id ID) error {
-	var record *redis.IntCmd
-	err := s.step(ctx, func(tx redis.Pipeliner) {
-		record = tx.Del(ctx, s.recordKey(id))
+	record, err := step(ctx, s, func(tx redis.Pipeliner) *redis.IntCmd {
+		record := tx.Del(ctx, s.recordKey(id))
 		tx.ZRem(ctx, s.indexKey(id.Person), id.Handle)
+		return record
 	})
 	if wrongType(err) {
 		// What is there is no index, so the session has no place in one. Its record is gone: a
@@ -306,18 +303,38 @@ func (s *Store) End(ctx context.Context, id ID) error {
 	return err
 }
 
-// step does everything fill asks for, or nothing, and nothing if one of the watched keys was
-// changed since the attempt began. It may run twice, and what was sent may run later than step
-// returns (try): so every step here may run twice, and the late one does no harm. Its error is
-// the one that says why.
-func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner), watched ...string) error {
-	var commands []redis.Cmder
-	err := try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) error {
-		return c.Watch(ctx, func(tx *redis.Tx) (err error) {
-			commands, err = tx.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
-			return err
-		}, watched...)
+// step does everything fill asks for, or nothing, and returns what fill did. It may run twice,
+// also at the same time, and once more later than step returns (first): so it is for what does no
+// harm then, which ending sessions does not.
+func step[T any](ctx context.Context, s *Store, fill func(tx redis.Pipeliner) T) (T, error) {
+	return first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (filled T, err error) {
+		commands, err := c.TxPipelined(ctx, func(tx redis.Pipeliner) error { filled = fill(tx); return nil })
+		return filled, why(commands, err)
 	})
+}
+
+// write does everything fill asks for, or nothing, and nothing if key was written since the
+// attempt began. Two attempts may ask for that to be watched, and only the one that is
+// answered first ever sends the rest.
+func (s *Store) write(ctx context.Context, key string, fill func(tx redis.Pipeliner)) error {
+	var chosen atomic.Pointer[redis.Client]
+	_, err := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (struct{}, error) {
+		return struct{}{}, c.Watch(ctx, func(tx *redis.Tx) error {
+			if !chosen.CompareAndSwap(nil, c) && chosen.Load() != c {
+				return errNotChosen
+			}
+			commands, err := tx.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
+			return why(commands, err)
+		}, key)
+	})
+	return err
+}
+
+// errNotChosen is that another attempt does what this one would do.
+var errNotChosen = errors.New("another attempt was answered first")
+
+// why is the error that says why a step did not happen.
+func why(commands []redis.Cmder, err error) error {
 	const aborted = "EXECABORT"
 	if redis.HasErrorPrefix(err, aborted) {
 		// One of the commands was refused before that, such as with a NOPERM.
@@ -330,42 +347,68 @@ func (s *Store) step(ctx context.Context, fill func(tx redis.Pipeliner), watched
 	return err
 }
 
-// try does something with a usual connection, and if no answer comes in half the time there is,
-// once more with a fresh one. When Valkey's node is lost or another takes over, the idle
-// connections lead nowhere, and nothing says so: there can be many, and each would cost a login, or
-// have a question pass for a Valkey that is down. Those that were idle for idleFor are not used
-// again, so hardly anybody waits for one.
+// first does something with a usual connection. If no answer comes in half the time there is, it
+// does it with a fresh one too, and takes the answer that comes first. When Valkey's node is lost
+// or another takes over, the idle connections lead nowhere, and nothing says so: there can be
+// many, and each would cost a login, or have a question pass for a Valkey that is down. A Valkey
+// that is only slow still has all the time. Connections that were idle for idleFor are not used
+// again, so hardly anybody waits for one that leads nowhere.
 //
 // Giving up on a connection takes nothing back that was sent on it. The network can hold it for
 // minutes, and then Valkey carries it out.
-func try(ctx context.Context, usual, fresh *redis.Client, do func(context.Context, *redis.Client) error) error {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return repeat(ctx, usual, do)
+func first[T any](ctx context.Context, usual, fresh *redis.Client, do func(context.Context, *redis.Client) (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
 	}
-	half, cancel := context.WithTimeout(ctx, time.Until(deadline)/2)
-	defer cancel()
-	err := repeat(half, usual, do)
-	var silent net.Error
-	if errors.As(err, &silent) && silent.Timeout() && ctx.Err() == nil {
-		return repeat(ctx, fresh, do)
+	results := make(chan result, 2)
+	start := func(c *redis.Client) {
+		go func() {
+			value, err := repeat(ctx, c, do)
+			results <- result{value, err}
+		}()
 	}
-	return err
+	var silent <-chan time.Time
+	if deadline, ok := ctx.Deadline(); ok {
+		half := time.NewTimer(time.Until(deadline) / 2)
+		defer half.Stop()
+		silent = half.C
+	}
+	start(usual)
+	var failed []result
+	for under := 1; under > 0; {
+		select {
+		case <-silent:
+			start(fresh)
+			under++
+		case r := <-results:
+			under--
+			if r.err == nil || errors.Is(r.err, ErrEnded) {
+				return r.value, r.err
+			}
+			// Also if it was refused: a server that takes no more connections, or no longer this
+			// password, refuses the fresh one, and may still answer on the usual one.
+			if !errors.Is(r.err, errNotChosen) {
+				failed = append(failed, r)
+			}
+		}
+	}
+	return failed[0].value, failed[0].err
 }
 
 // repeat does something again if the connection turned out to be broken, or if an earlier
 // attempt at the same step came between. A restart of Valkey breaks every connection that was
 // idle, and over TLS each is found out only when it is used. So it tries more often than there
 // are idle connections.
-func repeat(ctx context.Context, c *redis.Client, do func(context.Context, *redis.Client) error) (err error) {
-	for range idleConnections + 2 {
-		err = do(ctx, c)
+func repeat[T any](ctx context.Context, c *redis.Client, do func(context.Context, *redis.Client) (T, error)) (value T, err error) {
+	for range Questions + 2 {
+		value, err = do(ctx, c)
 		if !slices.ContainsFunc([]error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE, redis.TxFailedErr},
 			func(again error) bool { return errors.Is(err, again) }) {
 			break
 		}
 	}
-	return err
+	return value, err
 }
 
 // batch is how many keys one command names.
@@ -379,19 +422,20 @@ const batch = 500
 // Ending them again is always right, and then succeeds.
 func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 	index := s.indexKey(p)
-	var members *redis.StringSliceCmd
-	var removed *redis.IntCmd
-	err := s.step(ctx, func(tx redis.Pipeliner) {
-		members = tx.ZRange(ctx, index, 0, -1)
-		removed = tx.Del(ctx, index)
+	type ending struct {
+		members *redis.StringSliceCmd
+		removed *redis.IntCmd
+	}
+	did, err := step(ctx, s, func(tx redis.Pipeliner) ending {
+		return ending{tx.ZRange(ctx, index, 0, -1), tx.Del(ctx, index)}
 	})
 	if wrongType(err) {
-		err = removed.Err() // it was no index, and it is gone
+		err = did.removed.Err() // it was no index, and it is gone
 	}
 	if err != nil {
 		return nil, err
 	}
-	handles := members.Val()
+	handles := did.members.Val()
 	// That was the step: without a place in the index, none of them is open. Their records
 	// mean nothing now, and would expire. So it is no failure if this does not remove them.
 	pipe := s.client.Pipeline()
@@ -413,36 +457,37 @@ func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 // of a session was changed meanwhile.
 func (s *Store) List(ctx context.Context, p Person, limit int) (open []Open, total int, err error) {
 	index, now := s.indexKey(p), s.now()
-	var members *redis.StringSliceCmd
-	var count *redis.IntCmd
-	_ = try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) error {
-		pipe := c.Pipeline()
-		members = pipe.ZRangeArgs(ctx, redis.ZRangeArgs{Key: index, Start: 0, Stop: limit - 1, Rev: true})
-		count = pipe.ZCount(ctx, index, "("+strconv.FormatInt(now.Unix(), 10), "+inf")
-		_, err := pipe.Exec(ctx)
-		return err // each answer has its own, too
-	})
-	for _, err := range []error{members.Err(), count.Err()} {
-		if err = answer(err); errors.Is(err, ErrEnded) {
-			return nil, 0, nil // no index, so no sessions
-		} else if err != nil {
-			return nil, 0, err
-		}
+	type page struct {
+		handles []string
+		count   int64
 	}
-	handles := members.Val()
+	found, err := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (page, error) {
+		pipe := c.Pipeline()
+		members := pipe.ZRangeArgs(ctx, redis.ZRangeArgs{Key: index, Start: 0, Stop: limit - 1, Rev: true})
+		count := pipe.ZCount(ctx, index, "("+strconv.FormatInt(now.Unix(), 10), "+inf")
+		_, err := pipe.Exec(ctx)
+		return page{members.Val(), count.Val()}, answer(err)
+	})
+	if errors.Is(err, ErrEnded) {
+		return nil, 0, nil // no index, so no sessions
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	handles := found.handles
 	if len(handles) == 0 {
 		return nil, 0, nil
 	}
-	gets := make([]*redis.StringCmd, len(handles))
-	_ = try(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) error {
+	gets, _ := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) ([]*redis.StringCmd, error) {
 		pipe := c.Pipeline()
+		gets := make([]*redis.StringCmd, len(handles))
 		for i, h := range handles {
 			gets[i] = s.read(ctx, pipe, ID{Person: p, Handle: h})
 		}
 		_, err := pipe.Exec(ctx)
-		return err // each answer has its own, too
+		return gets, err // each answer has its own, too
 	})
-	total = int(count.Val())
+	total = int(found.count)
 	for i, h := range handles {
 		sealed, err := gets[i].Bytes()
 		err = answer(err)

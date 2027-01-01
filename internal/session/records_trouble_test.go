@@ -383,10 +383,12 @@ func TestACrowdIsNoOutage(t *testing.T) {
 		p.m.records.asking <- struct{}{}
 	}
 	start := time.Now()
+	var wg sync.WaitGroup
 	// Not even one it saw: a crowd must not keep a session open that ended elsewhere.
-	wantSession(t, "a session it saw", p, seen, ErrUnavailable)
-	wantSession(t, "a session it never saw", p, unseen, ErrUnavailable)
-	if took := time.Since(start); took > 3*askTimeout+500*time.Millisecond {
+	wg.Go(func() { wantSession(t, "a session it saw", p, seen, ErrUnavailable) })
+	wg.Go(func() { wantSession(t, "a session it never saw", p, unseen, ErrUnavailable) })
+	wg.Wait()
+	if took := time.Since(start); took > patience+500*time.Millisecond {
 		t.Errorf("two requests waited %v", took)
 	}
 	for range cap(p.m.records.asking) {
@@ -402,28 +404,277 @@ func TestACrowdIsNoOutage(t *testing.T) {
 	}
 }
 
-// A store that hangs, and more requests than it can be asked for. Those that wait go on as
-// soon as it is known that it is down.
+// A store hangs, and far more requests wait than it can be asked for, each of a session of its
+// own. As soon as it is known that it is down, they all go on, and nobody else is asked about.
+// Only those who were asked about right before that have a second of their own.
 func TestACrowdAtAStoreThatHangs(t *testing.T) {
-	f := newRecorded(t)
-	p := f.running()
-	var cookies []*http.Cookie
-	for range 4 * cap(p.m.records.asking) {
-		cookies = append(cookies, p.start(t, p.user()))
-	}
-	p.way.hold()
-	defer p.way.release()
-	var refused atomic.Int32
-	var wg sync.WaitGroup
-	for _, cookie := range cookies {
-		wg.Go(func() {
-			if _, err := p.lookup(cookie); err != nil {
-				refused.Add(1)
+	const many = 1800
+	for name, late := range map[string]time.Duration{"from the start": 0, "while they wait": 500 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecorded(t)
+			p, other := f.running(), f.running()
+			var seen, unseen []*http.Cookie
+			for range many / 2 {
+				seen, unseen = append(seen, p.start(t, p.user())), append(unseen, other.start(t, other.bob()))
+			}
+			if late > 0 {
+				f.slow(50 * time.Millisecond) // so the queue takes nearly three seconds
+			} else {
+				p.way.hold()
+			}
+			defer p.way.release()
+			hangs := time.Now().Add(late)
+			var wrong atomic.Int32
+			var wg sync.WaitGroup
+			ask := func(cookie *http.Cookie, seen bool) {
+				_, err := p.lookup(cookie)
+				if err != nil && (seen || !errors.Is(err, ErrUnavailable)) {
+					wrong.Add(1)
+				}
+			}
+			for i := range many / 2 {
+				wg.Go(func() { ask(seen[i], true) })
+				wg.Go(func() { ask(unseen[i], false) })
+			}
+			if late > 0 {
+				time.Sleep(time.Until(hangs))
+				p.way.hold()
+			}
+			wg.Wait()
+			if took := time.Since(hangs); took > 2*askTimeout+500*time.Millisecond {
+				t.Errorf("the last one waited %v after it hung", took)
+			}
+			if n := int(p.value(t, `krm_foyer_session_store_questions_total{result="failed"}`)); n == 0 || n > 2*cap(p.m.records.asking) {
+				t.Errorf("%d questions were asked in vain", n)
+			}
+			if n := wrong.Load(); n != 0 {
+				t.Errorf("%d requests were refused whose session it saw, or for another reason", n)
+			}
+			if !p.metric(t, `krm_foyer_session_store_questions_total{result="busy"} 0`) {
+				t.Error("somebody waited until their patience ended")
 			}
 		})
 	}
-	wg.Wait()
-	if n := refused.Load(); n != 0 {
-		t.Errorf("%d requests of sessions it saw were refused", n)
+}
+
+// A session ends at another process while a request of it waits for its turn. The question is
+// asked after the wait, so the request does not get through.
+func TestASessionThatEndsInTheQueue(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.running(), f.running()
+	cookie := p.start(t, p.user())
+	wantSession(t, "before", p, cookie, nil)
+	turns := p.m.records.asking
+	for range cap(turns) {
+		turns <- struct{}{}
+	}
+	got := make(chan error, 1)
+	go func() { _, err := p.lookup(cookie); got <- err }()
+	eventually(t, "the request waits", func() bool {
+		p.m.records.mu.Lock()
+		defer p.m.records.mu.Unlock()
+		for _, k := range p.m.records.sessions {
+			if k.question.next != nil {
+				return true
+			}
+		}
+		return false
+	})
+	if confirmed, _ := other.end(cookie); !confirmed {
+		t.Fatal("the logout is not confirmed")
+	}
+	for range cap(turns) {
+		<-turns
+	}
+	if err := <-got; !errors.Is(err, ErrNoSession) {
+		t.Errorf("the request that waited: %v, want %v", err, ErrNoSession)
+	}
+}
+
+// A store that is slow is still a store: what it answers within a second counts, and a login or
+// a logout has two.
+func TestASlowStore(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.running(), f.running()
+	cookie := other.start(t, other.user())
+	s := other.mustLookup(t, cookie)
+	f.slow(700 * time.Millisecond)
+	wantSession(t, "a question answered after 0.7 s", p, cookie, nil)
+	// The wait for a turn does not take from that time.
+	for _, turns := range []chan struct{}{p.m.records.asking, p.m.records.writing} {
+		for range cap(turns) {
+			turns <- struct{}{}
+		}
+		time.AfterFunc(askTimeout, func() {
+			for range cap(turns) {
+				<-turns
+			}
+		})
+	}
+	listed := make(chan error, 1)
+	go func() { _, _, err := p.m.Sessions(t.Context(), s); listed <- err }()
+	wantSession(t, "a question answered after 0.7 s, and a second in the queue", p, cookie, nil)
+	if err := <-listed; err != nil {
+		t.Errorf("a list answered after 0.7 s, and a second in the queue: %v", err)
+	}
+	f.slow(1200 * time.Millisecond)
+	w := httptest.NewRecorder()
+	if err := p.m.Start(w, request(http.MethodGet), p.bob()); err != nil {
+		t.Errorf("a login answered after 1.2 s: %v", err)
+	}
+	if confirmed, _ := p.end(cookie); !confirmed {
+		t.Error("a logout answered after 1.2 s is not confirmed")
+	}
+	if strings.Contains(p.logs.String(), "WARN") {
+		t.Errorf("a slow store passes for one that fails:\n%s", p.logs)
+	}
+}
+
+// One question runs out of time, and somebody who asked later has their answer, whatever it says.
+// That is one answer lost, and not a store that is down. The session goes on only where it was
+// seen.
+func TestOneLostAnswer(t *testing.T) {
+	for name, later := range map[string]func(t *testing.T, p pod, open, ended *http.Cookie){
+		"somebody with a session":       func(t *testing.T, p pod, open, _ *http.Cookie) { wantSession(t, "the other", p, open, nil) },
+		"somebody whose session ended":  func(t *testing.T, p pod, _, ended *http.Cookie) { wantSession(t, "the other", p, ended, ErrNoSession) },
+		"the process, to see how it is": func(t *testing.T, p pod, _, _ *http.Cookie) { p.m.records.probe(t.Context()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecorded(t)
+			p, other := f.pod(), f.running()
+			p.m.records.reached.Store(true)
+			seen, unseen := p.start(t, p.user()), other.start(t, other.user())
+			open, ended := p.start(t, p.bob()), other.start(t, other.bob())
+			other.end(ended)
+			p.way.hold()
+			got := map[string]chan error{}
+			for who, cookie := range map[string]*http.Cookie{"seen": seen, "unseen": unseen} {
+				answer := make(chan error, 1)
+				got[who] = answer
+				go func() { _, err := p.lookup(cookie); answer <- err }()
+			}
+			// The second attempts are held too.
+			eventually(t, "both are asked twice", func() bool { return p.way.holds() >= 4 })
+			release := p.way.part()
+			defer release()
+			later(t, p, open, ended)
+			if err := <-got["seen"]; err != nil {
+				t.Errorf("a session it saw: %v", err)
+			}
+			if err := <-got["unseen"]; !errors.Is(err, ErrUnavailable) {
+				t.Errorf("a session it never saw: %v, want %v", err, ErrUnavailable)
+			}
+			if p.m.records.down || strings.Contains(p.logs.String(), "WARN") {
+				t.Errorf("a lost answer passes for a store that is down:\n%s", p.logs)
+			}
+		})
+	}
+}
+
+// An answer says how things were when it was asked for. However late it comes, the ten minutes
+// without a store begin there.
+func TestALateAnswerIsAsOldAsItsQuestion(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.running(), f.running()
+	cookie := other.start(t, other.user())
+	p.way.hold()
+	got := make(chan error, 1)
+	go func() { _, err := p.lookup(cookie); got <- err }()
+	eventually(t, "it is asked", func() bool { return p.way.holds() > 0 })
+	f.advance(storeGrace - time.Minute)
+	p.way.release()
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	p.way.breakIt()
+	wantSession(t, "after nine minutes", p, cookie, nil)
+	f.advance(time.Minute)
+	wantSession(t, "after ten", p, cookie, ErrUnavailable)
+}
+
+// An end everywhere does not always know which sessions it ended. What was asked for before it,
+// and comes after it, does not count as seen: without the store, no such session goes on.
+func TestEverywhereOvertakesAnAnswer(t *testing.T) {
+	for name, ask := range map[string]func(p pod, phone *http.Cookie) *http.Cookie{
+		"a request": func(p pod, phone *http.Cookie) *http.Cookie {
+			_, _ = p.lookup(phone)
+			return phone
+		},
+		"a login": func(p pod, _ *http.Cookie) *http.Cookie {
+			w := httptest.NewRecorder()
+			_ = p.m.Start(w, request(http.MethodGet), p.user())
+			cookies := w.Result().Cookies()
+			return cookies[len(cookies)-1]
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecorded(t)
+			p, other := f.running(), f.pod()
+			cookie, phone := p.start(t, p.user()), p.start(t, p.user())
+			s := p.mustLookup(t, cookie)
+			p.mustLookup(t, phone)
+			p.way.hold()
+			done := make(chan *http.Cookie, 1)
+			go func() { done <- ask(p, phone) }()
+			eventually(t, "it is asked", func() bool { return p.way.holds() > 0 })
+			release := p.way.part()
+			// The other process ends them, so this one does not hear which.
+			for _, at := range []pod{other, p} {
+				if err := at.m.EndEverywhere(httptest.NewRecorder(), request(http.MethodPost, cookie), s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
+			late := <-done
+			p.way.breakIt()
+			wantSession(t, "without the store", p, late, ErrUnavailable)
+			// It is not for ever: who signs in after that is seen.
+			p.way.repair()
+			eventually(t, "the store is back", func() bool { _, err := p.lookup(late); return errors.Is(err, ErrNoSession) })
+			again := p.start(t, p.user())
+			p.way.breakIt()
+			wantSession(t, "a new login, without the store", p, again, nil)
+		})
+	}
+}
+
+// The store stops answering for good, while requests keep coming. That is found out within a
+// second, as without them. Answers to what was asked before it stopped still come in
+// meanwhile, and change nothing.
+func TestAStoreThatStopsUnderACrowd(t *testing.T) {
+	f := newRecorded(t)
+	p := f.running()
+	var cookies []*http.Cookie
+	for range 500 {
+		cookies = append(cookies, p.start(t, p.user()))
+	}
+	// Somebody new comes every 20 ms, whether the others have their answer or not.
+	ctx, leave := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for next := 0; sleep(ctx, 20*time.Millisecond); next++ {
+			wg.Go(func() { _, _ = p.lookup(cookies[next%len(cookies)]) })
+		}
+	})
+	defer wg.Wait()
+	defer leave()
+	time.Sleep(200 * time.Millisecond)
+	// What is asked now is answered late.
+	p.way.hold()
+	eventually(t, "some answers are late", func() bool { return p.way.holds() >= 5 })
+	late := p.way.holdAnew()
+	stopped := time.Now()
+	defer p.way.release()
+	time.AfterFunc(8*askTimeout/10, late)
+	eventually(t, "the store is down", func() bool {
+		p.m.records.mu.Lock()
+		defer p.m.records.mu.Unlock()
+		return p.m.records.down
+	})
+	if took := time.Since(stopped); took > askTimeout+300*time.Millisecond {
+		t.Errorf("that took %v", took)
+	}
+	if !p.metric(t, "krm_foyer_session_store_reachable 0") {
+		t.Error("the metric does not show it")
 	}
 }

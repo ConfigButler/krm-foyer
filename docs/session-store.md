@@ -97,13 +97,20 @@ krm-foyer's pods then either:** a new one does not become ready, and what waits 
 
 **When its disk is slow,** it looks like a Valkey that is down for a moment, again and again. With
 `appendfsync always` it writes every login and logout to disk before it answers anybody, so one slow write
-holds up every question. krm-foyer does not wait longer than half a second for a question, nor longer than a
-second for a login or a logout, and then tries once more ([the design](design.md#sessions-in-valkey) has the
-details). If that fails too, its log says that the session store cannot be reached, or did not take a write,
-with `context deadline exceeded` or `i/o timeout` as the reason. Who is signed in hardly notices, as the 10
-minutes cover it, and some logins fail. `krm_foyer_session_store_question_duration_seconds` shows it
-before that. Give Valkey a faster disk; do not turn `appendfsync` down, which would bring ended sessions
-back after a crash.
+holds up every question. krm-foyer waits 1 second for the answer to a question, and 2 for a login or a logout
+([the design](design.md#sessions-in-valkey) has the details). If none comes, its log says that the session
+store cannot be reached, or did not take a write, with `context deadline exceeded` or `i/o timeout` as the
+reason. Who is signed in hardly notices, as the 10 minutes cover it, and some logins fail. Give Valkey a
+faster disk; do not turn `appendfsync` down, which would bring ended sessions back after a crash.
+
+**How fast it has to be.** `krm_foyer_session_store_question_duration_seconds` shows it. Up to 0.2 seconds
+for each answer, everything works. From about 0.25 seconds a new pod does not become ready, as it has 5
+seconds for all that it tries. From about 0.45 seconds logins fail: one needs several answers within its 2
+seconds. Above 1 second it counts as down.
+
+**When only some connections hang,** as when a firewall or a Valkey that is full lets no new one through,
+krm-foyer goes on with those that are open. Requests then take half a second and more, and neither the log
+nor `krm_foyer_session_store_reachable` says so. The metric above does.
 
 [Alert](bounds.md#reading-them) on `krm_foyer_session_store_reachable`, `krm_foyer_session_store_writable`
 and `krm_foyer_logouts_waiting`.
