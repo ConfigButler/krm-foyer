@@ -131,7 +131,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	By("starting from a fresh krm-foyer, whose resident memory only grows while this runs")
 	// Everything goes to one pod, however many there are, and is read from that pod.
 	pods := fx.replaceFoyer(ctx, "rollout", "restart", "deployment/krm-foyer")
-	one, others := fx.doorTo(ctx, pods[0].name), len(pods)-1
+	one := fx.doorTo(ctx, pods[0].name)
 	metric := func(series string) float64 { return fx.metricOn(one.pod, series) }
 	idleResident := metric("process_resident_memory_bytes")
 	baseStreams := metric("krm_foyer_streams_open")
@@ -274,19 +274,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	eventually(ctx, func() float64 { return metric(userWatches) }).Should(Equal(baseUser))
 	eventually(ctx, func() float64 { return metric(sharedWatches) }).Should(Equal(baseShared))
 	eventually(ctx, func() float64 { return fx.apiServerWatches(r.resource) }).Should(BeNumerically("<=", baseAPIWatches))
-	// With other pods, each logout is told again after 30 seconds, and one goroutine waits for
-	// that. So first at most those are left, and nothing of the 1800 streams.
-	waiting := 0
-	if others > 0 {
-		waiting = n
-	}
-	eventually(ctx, func() float64 { return metric("go_goroutines") }).Should(BeNumerically("<", baseGoroutines+50+float64(waiting)))
-	notices := func() float64 {
-		return metric(`krm_foyer_logout_notices_total{result="delivered"}`) + metric(`krm_foyer_logout_notices_total{result="failed"}`)
-	}
-	eventually(ctx, notices).WithTimeout(40*time.Second).Should(Equal(float64(2*n*others)), "each logout is told to each other pod twice")
 	eventually(ctx, func() float64 { return metric("go_goroutines") }).Should(BeNumerically("<", baseGoroutines+50))
-	Expect(metric(`krm_foyer_logout_notices_total{result="failed"}`)).To(BeZero(), "200 logouts at once are not too many to tell of")
 
 	report := fmt.Sprintf(`%s: %d identities, %d streams each, %d streams on one pod
   sign-in, 20 at a time:          %v

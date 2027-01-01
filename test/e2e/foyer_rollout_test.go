@@ -18,7 +18,7 @@ import (
 // Parked: a rollout that swallows no connection. docs/investigations/rollout-connections.md
 // records what was measured and why this is not pursued yet; the roadmap keeps the item.
 //
-// With one replica, a rollout stops krm-foyer's pod before it starts the next (the chart's
+// Without a Valkey, a rollout stops krm-foyer's pod before it starts the next (the chart's
 // Recreate), so in between a new connection is refused, at once. What it should not do is
 // leave a connection unanswered, during the rollout or after it. Today it does, now and
 // then, at the moment the old pod's address goes away; the spec below shows it, and stays

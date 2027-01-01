@@ -7,8 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,117 +71,6 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 		}
 	})
 
-	It("lets nobody but its own pods reach the port they tell each other on", func(ctx SpecContext) {
-		const port = "9091"
-		doors := each(ctx)
-		var ips []string
-		for _, d := range doors {
-			ips = append(ips, fx.kubectl("-n", fx.foyerNamespace, "get", "pod", d.pod, "-o", "jsonpath={.status.podIP}"))
-		}
-		own := "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer"
-		service := "krm-foyer-pods." + fx.foyerNamespace + ".svc.cluster.local"
-		// run succeeds when script does, in a pod with labels in ns. So a pod that did not run
-		// is not mistaken for one that was refused.
-		run := func(ns, labels, script string) {
-			GinkgoHelper()
-			out, err := fx.probe(ctx, ns, labels, "sh", "-c", script)
-			Expect(err).NotTo(HaveOccurred(), "a pod in %s with %s: %s\n%s", ns, labels, script, out)
-		}
-		const connects = "nc -z -w 5 %s " + port
-
-		By("a pod that is one of them, by its labels: the policy's one way in, and the port is there")
-		for _, ip := range ips {
-			run(fx.foyerNamespace, own, oncePolicyKnows(fmt.Sprintf(connects, ip)))
-		}
-
-		By("any other pod: in this namespace, of another release, or in another namespace whatever its labels")
-		for _, from := range []struct{ ns, labels string }{
-			{fx.foyerNamespace, "app=not-krm-foyer"},
-			{fx.foyerNamespace, "app.kubernetes.io/name=krm-foyer"},
-			{fx.foyerNamespace, "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer-brief"},
-			{"fixture", own},
-		} {
-			run(from.ns, from.labels, "nslookup -type=a "+service+" && ! "+fmt.Sprintf(connects, service))
-			for _, ip := range ips {
-				run(from.ns, from.labels, "! "+fmt.Sprintf(connects, ip))
-			}
-		}
-
-		By("the origin, where the path of a notice is like any other that is not there")
-		for _, d := range doors {
-			notice := d.browser().do(ctx, http.MethodPost, "/notice", []byte("x"), nil)
-			nothing := d.browser().do(ctx, http.MethodPost, "/no-such-path", []byte("x"), nil)
-			Expect(notice.Code).To(And(Equal(nothing.Code), BeNumerically(">=", 400)), "%s", notice.Body)
-		}
-
-		By("no Service but the headless one has the port, and the node has it nowhere")
-		var services struct {
-			Items []struct {
-				Metadata struct{ Name string }
-				Spec     struct {
-					ClusterIP string
-					Ports     []struct {
-						Port       int
-						TargetPort any
-					}
-				}
-			}
-		}
-		Expect(json.Unmarshal([]byte(fx.kubectl("-n", fx.foyerNamespace, "get", "services",
-			"-l", "app.kubernetes.io/instance=krm-foyer", "-o", "json")), &services)).To(Succeed())
-		var with []string
-		for _, s := range services.Items {
-			for _, p := range s.Spec.Ports {
-				if p.Port == 9091 || fmt.Sprint(p.TargetPort) == port || p.TargetPort == "notices" {
-					with = append(with, s.Metadata.Name+" "+s.Spec.ClusterIP)
-				}
-			}
-		}
-		Expect(with).To(ConsistOf("krm-foyer-pods None"))
-		node, _, err := net.SplitHostPort(fx.foyerAddr)
-		Expect(err).NotTo(HaveOccurred())
-		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(node, port))
-		if err == nil {
-			_ = c.Close()
-		}
-		Expect(err).To(HaveOccurred(), "the node answers on port %s", port)
-	}, SpecTimeout(4*time.Minute))
-
-	It("answers a logout at once while other pods cannot be told, tells the rest, and counts those it could not", func(ctx SpecContext) {
-		const delivered, failed = `krm_foyer_logout_notices_total{result="delivered"}`, `krm_foyer_logout_notices_total{result="failed"}`
-		ns := fx.namespace()
-		fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
-		doors := each(ctx)
-		leaving := signInWith(ctx, doors[0].browser(), alice)
-		var open []*stream
-		for _, d := range doors {
-			at := leaving
-			at.b = leaving.b.by(d.transport)
-			s := at.open(ctx, configMapStream(ns))
-			s.until("synced")
-			open = append(open, s)
-		}
-		// One that nothing listens in, and one that takes the connection and never answers.
-		refusing := fx.standIn(ctx, "krm-foyer", "sleep", "600")
-		silent := fx.standIn(ctx, "krm-foyer", "nc", "-ll", "-p", "9091", "-e", "sleep", "600")
-		told, missed := fx.metricOn(doors[0].pod, delivered), fx.metricOn(doors[0].pod, failed)
-
-		asked := time.Now()
-		signOut(ctx, leaving)
-		left := time.Now()
-		// Telling a pod may take 3 seconds, and nobody waits for that.
-		Expect(left.Sub(asked)).To(BeNumerically("<", time.Second))
-		inParallel(len(open), len(open), func(i int) {
-			at, err := open[i].end(30 * time.Second)
-			Expect(err).To(HaveOccurred(), "%s ended cleanly; a response cut short is aborted", doors[i].pod)
-			Expect(at.Sub(left)).To(BeNumerically("<=", endsWithin), "at %s", doors[i].pod)
-		})
-		eventually(ctx, func() float64 { return fx.metricOn(doors[0].pod, failed) - missed }).Should(BeNumerically(">=", 2))
-		Expect(fx.metricOn(doors[0].pod, delivered) - told).To(BeNumerically(">=", len(doors)-1))
-		said := fx.kubectl("-n", fx.foyerNamespace, "logs", doors[0].pod, "--tail=-1")
-		Expect(said).To(And(ContainSubstring("pods were not told of a logout"), ContainSubstring(refusing), ContainSubstring(silent)))
-	}, SpecTimeout(4*time.Minute))
-
 	It("keeps tokens, cookies and session IDs out of the logs and the metrics of every pod", func(ctx SpecContext) {
 		doors := each(ctx)
 		secrets := map[string]string{}
@@ -201,8 +88,6 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 			signOut(ctx, user{name: alice, b: b, csrf: s.CSRFToken})
 		}
 		Expect(secrets).NotTo(HaveKey(""))
-		// The second notice of a logout goes out after 30 seconds.
-		time.Sleep(32 * time.Second)
 		ofPods.WriteString(fx.logsOf(fx.foyerNamespace, "krm-foyer"))
 		for _, d := range doors {
 			ofPods.WriteString(fx.metricsOn(d.pod))

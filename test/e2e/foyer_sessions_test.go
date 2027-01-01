@@ -704,8 +704,6 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		}
 		Expect(secrets).NotTo(HaveKey(""))
 		Expect(who).NotTo(HaveKey(""))
-		// The second notice of a logout goes out after 30 seconds.
-		time.Sleep(32 * time.Second)
 
 		logs, held := fx.logsOf(fx.foyerNamespace, "krm-foyer"), fx.valkeyDump()
 		Expect(held).To(ContainSubstring(":session:"), "there are no records to look at")
