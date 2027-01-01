@@ -34,9 +34,11 @@ import (
 //   - No session is lost: nobody who signed in before or during the rollout gets a 401.
 //   - No request is refused or left unanswered: each gets the answer it gets at any other
 //     time, within answerWithin. Requests on new connections and on used ones are counted
-//     apart, as are HTTP/1.1 and HTTP/2.
+//     apart, as are HTTP/1.1 and HTTP/2. So are answers that take 2 seconds, of which some are
+//     always on their way when a pod is told to stop: they arrive whole.
 //   - Every stream is live again within backWithin of the last old pod's end, and no attempt
 //     to open one is refused or left unanswered.
+//   - As many pods serve throughout as before it.
 //
 // One thing is counted apart, and is no failure by itself. A server may close a connection
 // just as its client sends the next request on it: then nothing of an answer arrives, and
@@ -96,6 +98,8 @@ type mishap struct {
 // load is what the people and pages of a rollout do, and what became of it.
 type load struct {
 	path rolloutPath
+	// namespace has the ConfigMaps that the users may read.
+	namespace string
 
 	mu       sync.Mutex
 	answered map[string]int
@@ -237,6 +241,7 @@ const (
 	onNew     = "on a new connection"
 	onUsed    = "on a used connection"
 	onUsedTwo = "on a used connection, HTTP/2"
+	takesLong = "an answer that takes 2 seconds"
 )
 
 // run has people at work until ctx ends, and returns once the last of their requests is done.
@@ -281,6 +286,17 @@ func (l *load) run(ctx context.Context, users []user) {
 					return
 				}
 				l.either(t, how, u, n)
+			}
+		})
+	}
+	for i := range 10 {
+		wg.Go(func() {
+			t := fx.trackedTransport(l.path.addr(), i%2 == 1)
+			defer t.CloseIdleConnections()
+			// Not all in step, so that some have just begun when a pod stops and some are nearly done.
+			for pause(rand.N(200 * time.Millisecond)) {
+				// A watch, which the API server ends by itself.
+				l.ask(t, takesLong, users[i], http.MethodGet, "/k8s/api/v1/namespaces/"+l.namespace+"/configmaps?watch=1&timeoutSeconds=2", nil, http.StatusOK)
 			}
 		})
 	}
@@ -345,7 +361,7 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
 	}
 	keepOpen(ctx, time.Minute, streams)
 
-	l := &load{path: path, answered: map[string]int{}}
+	l := &load{path: path, namespace: ns, answered: map[string]int{}}
 	working, stop := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
@@ -380,13 +396,11 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
 		this := rollout{Path: path.name, N: i + 1, Began: time.Now()}
 		fx.replacePods(ctx, "krm-foyer", "rollout", "restart", "deployment/krm-foyer")
 		this.Took = time.Since(this.Began)
-		back := Eventually(func() error { return notLive(streams) }).WithContext(ctx).WithPolling(100 * time.Millisecond)
-		if n == 1 {
-			back.WithTimeout(backWithin).Should(Succeed(), "streams that did not come back")
-		} else {
-			// Counted below, so that one of many does not end the measurement.
-			for waited := time.Now(); notLive(streams) != nil && time.Since(waited) < backWithin; time.Sleep(100 * time.Millisecond) {
-			}
+		if serving := watch.serving(this.Began); serving < wanted {
+			l.fail(mishap{At: time.Now(), How: "the chart", Kind: "too few pods", Why: fmt.Sprintf("%d of %d served", serving, wanted)})
+		}
+		// Counted, as every failure is, so that one does not end the measurement.
+		for waited := time.Now(); notLive(streams) != nil && time.Since(waited) < backWithin; time.Sleep(100 * time.Millisecond) {
 		}
 		if err := notLive(streams); err != nil {
 			l.fail(mishap{At: time.Now(), How: "a stream", Kind: "not back", Why: err.Error()})
@@ -466,10 +480,18 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
 		for _, how := range []string{onNew, onUsed, onUsedTwo} {
 			Expect(r.Answered[how]).To(BeNumerically(">=", 200), "rollout %d: too few requests to say anything", r.N)
 		}
+		Expect(r.Answered[takesLong]).To(BeNumerically(">=", 20), "rollout %d: too few long answers to say anything", r.N)
 		Expect(r.Logins).To(BeNumerically(">=", 20), "rollout %d: too few logins to say anything", r.N)
 	}
 	for _, how := range slices.Sorted(maps.Keys(answered)) {
 		kinds = append(kinds, fmt.Sprintf("  %-31s %d answered", how+":", answered[how]))
+	}
+	// All of them are in E2E_MEASUREMENTS; a chart that replaces its pods badly fails a thousand.
+	few := func(lines []string) string {
+		if len(lines) > 20 {
+			lines = append(slices.Clone(lines[:20]), fmt.Sprintf("and %d more", len(lines)-20))
+		}
+		return strings.Join(lines, "\n")
 	}
 	shown := 1 - math.Pow(0.9, float64(n))
 	AddReportEntry("rollouts", fmt.Sprintf(`%d rollouts through %s over %v, each %v to %v; %d with a failure. A fault in one of ten would have shown with a probability of %.0f%%
@@ -483,9 +505,9 @@ func rollUnderLoad(ctx SpecContext, path rolloutPath, n int) {
   failed at Dex:                  %d %.300v`,
 		n, path.name, time.Since(from).Round(time.Second), quantile(took, 0).Round(time.Second), quantile(took, 1).Round(time.Second), bad, 100*shown,
 		strings.Join(kinds, "\n"), logins, len(gaps), quantile(gaps, 0.5).Round(time.Millisecond), quantile(gaps, 0.99).Round(time.Millisecond),
-		quantile(gaps, 1).Round(time.Millisecond), len(failures), strings.Join(failures, "\n"), len(again), strings.Join(again, "\n"),
+		quantile(gaps, 1).Round(time.Millisecond), len(failures), few(failures), len(again), few(again),
 		len(elsewhere), elsewhere), ReportEntryVisibilityAlways)
-	Expect(failures).To(BeEmpty(), "in %d of %d rollouts", bad, n)
+	Expect(len(failures)).To(BeZero(), "in %d of %d rollouts:\n%s", bad, n, few(failures))
 	Expect(len(elsewhere)).To(BeNumerically("<=", logins/20), "too many logins failed at Dex to say anything of krm-foyer: %v", elsewhere)
 }
 
