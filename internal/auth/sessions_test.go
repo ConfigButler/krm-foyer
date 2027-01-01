@@ -797,7 +797,7 @@ func TestSignOutWhileTheStoreCannotSay(t *testing.T) {
 			if code, _ := b.session(); code != http.StatusServiceUnavailable {
 				t.Fatalf("/auth/session answers %d, so this tests nothing", code)
 			}
-			if resp := b.listed(); resp.code != http.StatusServiceUnavailable || strings.Contains(resp.body, s.CSRFToken) {
+			if resp := b.listed(); resp.code != http.StatusServiceUnavailable || strings.Contains(resp.body, s.CSRFToken) || strings.Contains(resp.body, "signed out") {
 				t.Errorf("the list: %d %s", resp.code, resp.body)
 			}
 			if resp := b.get("/auth/logged-out"); resp.code != http.StatusServiceUnavailable || strings.Contains(resp.body, "You are signed out") {
@@ -810,6 +810,9 @@ func TestSignOutWhileTheStoreCannotSay(t *testing.T) {
 			for name, page := range map[string]response{"the page": b.page(), "everywhere": b.signOut("everywhere", s.CSRFToken), "an old page's form": b.signOut("here", "old")} {
 				if want := http.StatusServiceUnavailable; page.code != want && name != "an old page's form" || page.header.Get(interruption.Header) == "" {
 					t.Errorf("%s: %d, want %d, and %s", name, page.code, want, page.header)
+				}
+				if got := page.header.Get("Referrer-Policy"); got != "same-origin" {
+					t.Errorf("%s has Referrer-Policy %q: a browser posts its form with Origin null, and that is refused", name, got)
 				}
 				if !strings.Contains(page.body, `id="here"`) || !strings.Contains(page.body, "cannot reach its record") || !strings.Contains(page.body, s.CSRFToken) {
 					t.Errorf("%s offers no way out, or does not say why it shows no list:\n%s", name, page.body)

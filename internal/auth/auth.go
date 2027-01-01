@@ -638,7 +638,7 @@ func (a *Auth) refusal(err error) *interruption.Interruption {
 		// Not logged here: the store is down for everybody, and that is in the log once.
 		return &interruption.Interruption{
 			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
-			Message:    "krm-foyer cannot reach its record of who is signed in; you are not signed out, try again in a moment",
+			Message:    "krm-foyer cannot reach its record of who is signed in; try again in a moment",
 			RetryAfter: 5,
 		}
 	default:

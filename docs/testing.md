@@ -296,6 +296,8 @@ bugs are here, where they are cheap to find:
   that never saw the session, signing out here works then too, and the page tells whoever has the cookie
   nothing else. The [helper's tests](../internal/pages/foyer.test.js) sign somebody else in under an open
   page: nothing that the page asks for is done as that person, except signing out of this browser.
+  The [examples' tests](../examples/examples.test.js) do so while a live view opens again, in every
+  order that matters: only an answer to the page's own person is used, and no other stays open.
 - **Return paths** are fuzzed against a model of how a browser resolves a `Location`
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the
