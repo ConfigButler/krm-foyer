@@ -609,9 +609,9 @@ would succeed without the link its sender relies on.
   after logout, after another login, after a restart, and on any process with the key.
   A request already in flight when the logout arrives may complete. The frontend closes
   its streams and forgets its session and CSRF token on logout.
-- **One replica**, replaced on update. The sessions survive it; a login in progress, the
-  per-session [bounds](bounds.md) and logout's reach are each process's own. More
-  replicas need a design for those first ([roadmap](roadmap.md#order-of-work)).
+- **One replica**, replaced on update. Sessions and logins in progress survive it; the
+  per-session [bounds](bounds.md) and logout's reach are each process's own. What more
+  replicas take is in [several replicas](several-replicas.md).
 
 Use a maintained OIDC library. Bind login transactions to the browser; validate issuer,
 audience and callback state; accept only validated local return paths. Issue a new
