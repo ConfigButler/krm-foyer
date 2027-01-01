@@ -75,7 +75,7 @@ separate:
    `loginURL` is the same link for an `<a>` or a QR code, which works without the
    helper. The
    last puts the CSRF header on every change and reports each answer as an outcome
-   (`ok`, `signed-out`, `refused`, `missing`, `conflict`, `invalid`, `error`) with the
+   (`ok`, `signed-out`, `not-known-here`, `refused`, `missing`, `conflict`, `invalid`, `error`) with the
    `Status` message, without retrying anything Kubernetes answered. Its `auditID` option
    sends an [`Audit-ID`](design.md#audit-id). Its one resend is of
    a change krm-foyer refused for a stale CSRF token, which never reached Kubernetes. It

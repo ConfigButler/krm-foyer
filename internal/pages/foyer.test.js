@@ -112,6 +112,36 @@ test('an upstream answer is never resent, whatever it says', async () => {
   }
 });
 
+// A 401 is krm-foyer's when the session ended, and the cluster's when it refuses the token of a
+// session that is as good as before. Only the first is put right by signing in, and a page that
+// offers that for the second sends people round in a circle.
+test('only krm-foyer says signed-out; a 401 from the cluster is not-known-here, whatever its body says', async () => {
+  const ended = status(401, 'Unauthorized');
+  for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+    for (const [name, answer, want] of [
+      ['krm-foyer', () => json(401, ended, { [interruptionHeader]: 'Unauthorized' }), 'signed-out'],
+      ['the cluster', () => json(401, ended), 'not-known-here'],
+      ['the cluster, in krm-foyer\'s words', () => json(401, { ...ended, message: 'not signed in' }), 'not-known-here'],
+      ['the cluster, not as JSON', () => new Response('Unauthorized', { status: 401 }), 'not-known-here'],
+    ]) {
+      const sent = foyer(answer);
+      const { k8s } = await helper();
+      const got = await k8s(path, { method });
+      assert.equal(got.outcome, want, `${method}, from ${name}`);
+      assert.equal(got.status, 401);
+      assert.equal(sent.length, 1);
+    }
+  }
+});
+
+test('the header makes only a 401 signed-out', async () => {
+  for (const [code, want] of [[400, 'error'], [403, 'refused'], [404, 'missing'], [429, 'error'], [502, 'error']]) {
+    foyer(() => json(code, status(code, 'Refused'), { [interruptionHeader]: 'Refused' }));
+    const { k8s } = await helper();
+    assert.equal((await k8s(path)).outcome, want);
+  }
+});
+
 test('reads carry no proof and are never resent', async () => {
   const sent = foyer(staleProof);
   const { k8s } = await helper();

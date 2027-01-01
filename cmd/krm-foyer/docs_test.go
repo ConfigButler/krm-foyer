@@ -36,3 +36,31 @@ func TestIngressVersionsAreTheFixtures(t *testing.T) {
 		}
 	}
 }
+
+// docs/integration.md names krm-stream's version in this krm-foyer, and the oldest browser
+// library the e2e suite runs. Pages are pinned by what it says.
+func TestKrmStreamVersionsAreTheOnesUsed(t *testing.T) {
+	find := func(path, pattern string) []string {
+		t.Helper()
+		b, err := os.ReadFile(path) //nolint:gosec // the paths below
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(pattern).FindStringSubmatch(string(b))
+		if m == nil {
+			t.Fatalf("%s: nothing matches %s", path, pattern)
+		}
+		return m[1:]
+	}
+	const version = `(\d+\.\d+\.\d+)`
+	documented := find("../../docs/integration.md", `(?m)^\| `+version+` \| `+version+` \|$`)
+	inside := find("../../go.mod", `krm-stream/gateway v`+version+`\n`)[0]
+	oldest := find("../../Taskfile.yml", `KRM_STREAM_OLDEST_VERSION: `+version+`\n`)[0]
+	if documented[0] != inside || documented[1] != oldest {
+		t.Errorf("docs/integration.md says %v; go.mod has %s, Taskfile.yml %s", documented, inside, oldest)
+	}
+	// What the suite serves is that version, and not only what Taskfile.yml calls it.
+	if served := find("../../test/e2e/cluster/oldest-client/krm-stream.js", `var VERSION = "`+version+`"`)[0]; served != oldest {
+		t.Errorf("the suite's oldest client is %s, Taskfile.yml says %s", served, oldest)
+	}
+}

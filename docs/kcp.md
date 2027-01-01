@@ -86,9 +86,10 @@ krm-foyer passes these on as they are. Measured with kcp v0.34.1:
   person's username only when the workspace exists and knows them. krm-foyer passes that on,
   as anyone with the token would get it from kcp directly.
 - **A 401 from one workspace does not mean signed out.** The session is still good for the
-  others. The browser helper's `k8s()` cannot tell and says [`signed-out`](integration.md#what-a-request-can-answer)
-  all the same, so in an editor, look at `/auth/session` first. When that says the person is
-  signed in, do not send them to the login page: they would come back to the same 401.
+  others. The browser helper's `k8s()` says [`not-known-here`](integration.md#what-a-request-can-answer),
+  and `signed-out` only when the session ended. A stream says `UNAUTHENTICATED` for both, so
+  there, ask `/auth/session`. Do not send a person who is signed in to the login page: they
+  would come back to the same 401.
 - **The audit log is one for all workspaces.** An event's URL leaves the workspace out: it is
   in the annotations `kcp.io/cluster` and `kcp.io/path`.
 

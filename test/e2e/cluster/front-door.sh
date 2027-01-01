@@ -45,12 +45,14 @@ kubectl -n fixture delete configmap front-door fixture-ca --ignore-not-found >/d
 apply() { kubectl -n fixture "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
 apply create configmap hello-web-config --from-file=nginx.conf="$here/hello-web-nginx.conf"
 apply create configmap hello-web --from-file="$hello/web"
+# The oldest krm-stream library a page may use, for the suite (/oldest-client/).
+apply create configmap oldest-client --from-file="$here/oldest-client/krm-stream.js"
 # The environments example's pages, when environments.sh made them.
 environments="$(kubectl -n fixture get configmap environments-web --ignore-not-found -o jsonpath='{.data}')"
 # Its certificate is from start-cluster.sh; the Gateway checks it against the fixture CA.
 apply create secret tls hello-web-tls --cert "$E2E_DIR/tls/hello-web.crt" --key "$E2E_DIR/tls/hello-web.key"
 apply create configmap hello-web-ca --from-file=ca.crt="$E2E_DIR/ca.crt"
-config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$E2E_DIR/tls/hello-web.crt" - <<<"$environments" | sha256sum | cut -c1-16)"
+config_hash="$(cat "$here/hello-web-nginx.conf" "$hello"/web/* "$here/oldest-client/krm-stream.js" "$E2E_DIR/tls/hello-web.crt" - <<<"$environments" | sha256sum | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" "$here/hello-web.yaml" \
   | kubectl apply -f - >/dev/null
 if ! kubectl -n fixture rollout status deployment/hello-web --timeout=120s; then

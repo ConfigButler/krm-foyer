@@ -9,6 +9,10 @@ vars:
   # its package. Bump both together, then `task vendor-krm-stream`.
   KRM_STREAM_VERSION: 0.12.0
   KRM_STREAM_INTEGRITY: sha512-PhWsXSb+fXao94hSjadPBTntVWdKS8lXi4K8MGLyk0/s9rLBwRElGzOAh0Bbrs8LQ1zM2QsAw4Bh9ASgYNGFmg==
+  # The oldest version of that library a page may still use with this krm-foyer: the e2e suite
+  # runs the hello example on it. docs/integration.md and the release notes name it.
+  KRM_STREAM_OLDEST_VERSION: 0.8.0
+  KRM_STREAM_OLDEST_INTEGRITY: sha512-Rjnq8e518HjNnxTKiT+HdNe93CbXvIubUeXeXO2j2QAJDJoiXvN16QAvt06V9ial41yTQwm4CSHJtQhI6O8HIA==
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo dev
 
@@ -52,17 +56,20 @@ tasks:
       - node --test 'internal/pages/*.test.js'
 
   vendor-krm-stream:
-    desc: "Vendor krm-stream's browser bundle into the hello example, from npm, checked against npm's integrity."
+    desc: "Vendor krm-stream's browser bundles, the hello example's and the oldest supported, from npm, checked against npm's integrity."
     cmds:
       - test/vendor-krm-stream.sh {{.KRM_STREAM_VERSION}} {{.KRM_STREAM_INTEGRITY}} examples/hello/web/krm-stream.js
+      - test/vendor-krm-stream.sh {{.KRM_STREAM_OLDEST_VERSION}} {{.KRM_STREAM_OLDEST_INTEGRITY}} test/e2e/cluster/oldest-client/krm-stream.js
 
   vendor-check:
-    desc: "Check that the hello example's krm-stream bundle is the published one, byte for byte."
+    desc: "Check that both vendored krm-stream bundles are the published ones, byte for byte."
     cmds:
       - |
         tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
         test/vendor-krm-stream.sh {{.KRM_STREAM_VERSION}} {{.KRM_STREAM_INTEGRITY}} "$tmp/krm-stream.js"
         cmp "$tmp/krm-stream.js" examples/hello/web/krm-stream.js
+        test/vendor-krm-stream.sh {{.KRM_STREAM_OLDEST_VERSION}} {{.KRM_STREAM_OLDEST_INTEGRITY}} "$tmp/oldest.js"
+        cmp "$tmp/oldest.js" test/e2e/cluster/oldest-client/krm-stream.js
 
   test-e2e:
     desc: "End-to-end suite against a real API server, a real Dex and krm-foyer in the cluster. Brings the fixture up if needed."

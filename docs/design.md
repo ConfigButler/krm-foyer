@@ -240,7 +240,8 @@ Rules:
   `Status` with reason `CSRFProofRequired`. The header says krm-foyer answered, not that
   Kubernetes never saw the request: the last column says which reasons guarantee that.
   The helper resends a change only on `CSRFProofRequired` with this header, because
-  then the change did not reach Kubernetes.
+  then the change did not reach Kubernetes. It calls a 401 `signed-out` only with this
+  header: the cluster's own 401 leaves the session as good as it was.
 - **A page is chosen only for a browser navigation:** a `GET` with exactly one
   `Sec-Fetch-Dest: document` field. Browsers set that header, page scripts cannot, and
   non-browser clients do not send it, so `fetch`, the helper and `kubectl`-style clients

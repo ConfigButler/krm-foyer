@@ -404,6 +404,7 @@ var _ = Describe("krm-foyer in front of kcp", Label("kcp"), Ordered, ContinueOnF
 			for _, path := range []string{configMapsOf(ns), configMapsOf(ns) + "/menu", "/version"} {
 				via := sameAnswer(ctx, alice, initech, http.MethodGet, inWorkspace(initech, ""), path, nil, http.StatusUnauthorized)
 				Expect(string(via.Body)).NotTo(ContainSubstring(canary), path)
+				Expect(via.Header.Values("Krm-Foyer-Interruption")).To(BeEmpty(), "the browser helper would call this signed out")
 			}
 			s := alice.open(ctx, configMapStream(ns)+"&target="+initech.name)
 			Expect(s.krmEvent().Code).To(Equal("UNAUTHENTICATED"))

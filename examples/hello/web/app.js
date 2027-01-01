@@ -43,6 +43,7 @@ async function busy(button, work) {
 // What to tell the user for each outcome the helper reports.
 const explain = {
   'signed-out': 'You are signed out. Sign in again to go on.',
+  'not-known-here': 'You are signed in, but this cluster does not accept your login.',
   // RBAC's refusals have reason Forbidden; krm-foyer's own (a missing CSRF proof) do not.
   refused: 'Refused.',
   conflict: 'Kubernetes has a newer version of this note than this page had, and nothing was saved.',
@@ -71,6 +72,18 @@ function signedOut() {
   $('signed-in').hidden = true;
   $('signed-in-as').hidden = true;
   $('signed-out').hidden = false;
+}
+
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
+// cluster refused its token. /auth/session knows which.
+async function unauthenticated(message) {
+  const s = await session().catch(() => null);
+  if (s && !s.authenticated) {
+    say(explain['signed-out'], 'signed-out');
+    signedOut();
+  } else {
+    say(s ? explain['not-known-here'] : `The live view stopped: ${message}`, s ? 'not-known-here' : 'error');
+  }
 }
 
 // What the stream's connection is doing, in a word or two.
@@ -108,8 +121,7 @@ function connect() {
             return; // the connection recovers on its own
           }
           if (code === 'UNAUTHENTICATED') {
-            say(explain['signed-out'], 'signed-out');
-            signedOut();
+            unauthenticated(message);
             return;
           }
           say(`The live view stopped: ${message}`, code === 'FORBIDDEN' ? 'refused' : 'error');

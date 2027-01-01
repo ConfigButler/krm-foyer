@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -154,6 +155,51 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 		names := chromedp.Evaluate[[]string](`[...document.querySelectorAll('#notes li')].map((li) => li.dataset.name)`)
 		Expect(read(tab, names)).To(Equal([]string{"chores", "groceries"}), "in order of name")
 		Expect(noteText("groceries")).To(Equal("milk, eggs, flour"))
+	})
+
+	// A cluster that refuses the token of a session that goes on: kcp does, for a workspace with
+	// another login (foyer_kcp_test.go). This fixture's API server does not, so the tab is given
+	// its answer, a 401 without krm-foyer's header. Signing in again would end at the same 401,
+	// so the page must not ask for it.
+	It("does not call alice signed out when only the cluster refuses her token", func() {
+		other, closeOther := chromedp.NewContext(tab)
+		DeferCleanup(closeOther)
+		Expect(chromedp.Do(other)).To(Succeed()) // opens the tab: see startBrowser
+		run(other, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns))
+		expectLive(other, "live")
+		// What each part of the API answers from now on. /auth/session is krm-foyer's own.
+		answer := func(k8s, stream int) {
+			GinkgoHelper()
+			inPage(other, fmt.Sprintf(`(() => {
+				window.real ??= window.fetch;
+				window.fetch = (url, init) => {
+					const code = String(url).startsWith('/k8s/') ? %d : String(url).startsWith('/stream/') ? %d : 0;
+					return code ? Promise.resolve(new Response('{"kind":"Status","message":"Unauthorized"}',
+						{ status: code, headers: { 'Content-Type': 'application/json' } })) : window.real(url, init);
+				};
+				return '';
+			})()`, k8s, stream))
+		}
+		save := func(text string) {
+			GinkgoHelper()
+			run(other, typeInto(`li[data-name="chores"] textarea`, text), chromedp.Click(chromedp.CSS(`li[data-name="chores"] .save`)))
+		}
+		stillIn := func() {
+			GinkgoHelper()
+			expectStatus(other, "not-known-here", "this cluster does not accept your login")
+			Expect(inPage(other, `String(document.getElementById('signed-out').hidden)`)).To(Equal("true"), "the page offers to sign in")
+			Expect(read(other, chromedp.Value(chromedp.CSS(`li[data-name="chores"] textarea`)))).To(HavePrefix("sweep, "))
+		}
+
+		answer(http.StatusUnauthorized, 0)
+		save("sweep, mop")
+		stillIn()
+
+		By("nor when it is the live view that is refused, which a 409 makes the page open again")
+		answer(http.StatusConflict, http.StatusUnauthorized)
+		save("sweep, mop, dust")
+		expectLive(other, "terminal")
+		stillIn()
 	})
 
 	// The connection between the browser and krm-foyer drops, the way a network does:

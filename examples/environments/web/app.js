@@ -36,6 +36,19 @@ function signedOut() {
   say('You are signed out. Sign in again to go on; what you typed is kept.', 'signed-out');
 }
 
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
+// cluster refused its token. /auth/session knows which.
+async function unauthenticated(message) {
+  const s = await session().catch(() => null);
+  if (s && !s.authenticated) {
+    signedOut();
+  } else if (s) {
+    say('You are signed in, but this cluster does not accept your login.', 'not-known-here');
+  } else {
+    say(`The live view stopped: ${message}`, 'error');
+  }
+}
+
 // What was typed and not sent, kept in this tab across the page load that signing in is. It
 // says whose it is, so that the next person to sign in here does not get it. It is a
 // convenience: a browser that refuses storage, or a draft that does not parse, costs the draft
@@ -155,7 +168,7 @@ function connect() {
         return; // the connection recovers on its own
       }
       if (code === 'UNAUTHENTICATED') {
-        signedOut();
+        unauthenticated(message);
         return;
       }
       say(`The live view stopped: ${message}`, code === 'FORBIDDEN' ? 'refused' : 'error');
