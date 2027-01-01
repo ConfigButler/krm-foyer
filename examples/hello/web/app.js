@@ -30,7 +30,7 @@ const editors = new Map();
 let connection = null;
 // The session this page was loaded with. The page is for that person.
 let signedIn = null;
-const isSomebodyElse = (s) => s.authenticated && (s.issuer !== signedIn.issuer || s.subject !== signedIn.subject);
+const isMe = (s) => s.authenticated && s.issuer === signedIn.issuer && s.subject === signedIn.subject;
 const somebodyElse = 'Somebody else has signed in in this browser since. Reload the page.';
 
 // busy keeps button disabled while work runs, so a second click cannot send the same
@@ -86,7 +86,7 @@ async function unauthenticated(message) {
   if (s && !s.authenticated) {
     say(explain['signed-out'], 'signed-out');
     signedOut();
-  } else if (s && isSomebodyElse(s)) {
+  } else if (s && !isMe(s)) {
     say(somebodyElse, 'refused');
   } else {
     say(s ? explain['not-known-here'] : `The live view stopped: ${message}`, s ? 'not-known-here' : 'error');
@@ -109,23 +109,24 @@ function showConnection(state) {
 }
 
 // asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
-// would answer as whoever is signed in by then. An answer to somebody else is not for this page:
-// it becomes the end of the live view. The question comes after the answer, so that nobody can
-// sign in between the two.
+// answers as whoever is signed in by then. So this asks who that is, before and after. Signing in
+// always makes a new session: if it is the same one of this page's person both times, the answer is
+// for them. Nobody, or somebody else, is the end of the live view. Anything else is tried again.
 async function asMe(url, init) {
-  const res = await fetch(url, init);
-  let forThem = false;
-  try {
-    forThem = isSomebodyElse(await session());
-  } catch (err) {
-    await res.body?.cancel(); // left open, it would count as one more live view
-    throw err; // it is not known who it is for: the client waits, and tries again
-  }
-  if (forThem) {
-    await res.body?.cancel();
+  const before = await session();
+  if (!isMe(before)) {
     return new Response(null, { status: 401 });
   }
-  return res;
+  const res = await fetch(url, init);
+  const after = await session().catch((err) => err);
+  if (after.csrfToken === before.csrfToken) {
+    return res;
+  }
+  await res.body?.cancel(); // left open, it would count as one more live view
+  if (after instanceof Error || isMe(after)) {
+    throw new Error('it is not known who this answer is for');
+  }
+  return new Response(null, { status: 401 });
 }
 
 // connect follows the notes of the namespace into the store, and resolves once the
@@ -144,7 +145,7 @@ function connect() {
       },
       {
         fetch: asMe,
-        // It asks two things, and both must be answered. So it does not give up after the usual 8 tries:
+        // asMe asks more than one thing, and all must be answered. So this does not give up after the usual 8 tries:
         // an outage that a live view would have outlasted must not end it for good.
         maxRetries: 1000,
         onError: (code, message, terminal) => {

@@ -54,8 +54,8 @@ tasks:
       - go test -run '^$' -fuzz '^FuzzCheckMutation$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzForgedCookie$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzLocalPath$' -fuzztime 10s ./internal/auth/
-      # The browser helper, /_foyer/foyer.js, with Node's own test runner: no npm, no build.
-      - node --test 'internal/pages/*.test.js'
+      # The browser helper, /_foyer/foyer.js, and the examples, with Node's own test runner: no npm, no build.
+      - node --test 'internal/pages/*.test.js' 'examples/*.test.js'
 
   vendor-krm-stream:
     desc: "Vendor krm-stream's browser bundles, the hello example's and the oldest supported, from npm, checked against npm's integrity."
