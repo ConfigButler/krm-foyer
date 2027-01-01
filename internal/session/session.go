@@ -96,6 +96,7 @@ type Manager struct {
 	origin   string
 	absolute time.Duration
 	now      func() time.Time
+	metrics  *metrics.Metrics
 	open     openResponses
 }
 
@@ -115,7 +116,7 @@ func New(cfg Config) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now}, nil
+	return &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now, metrics: cfg.Metrics}, nil
 }
 
 // serializeOrigin turns the configured public URL into the string a browser sends
@@ -173,8 +174,12 @@ func (m *Manager) Lookup(r *http.Request) (Session, error) {
 	if len(cookies) != 1 {
 		return Session{}, ErrNoSession
 	}
-	s, ok := m.unseal(cookies[0].Value)
-	if !ok || !m.now().Before(s.Expires) {
+	s, err := m.unseal(cookies[0].Value)
+	if errors.Is(err, ErrUnknownKey) {
+		// Counted here alone, where a request asks who it is from: so once a request.
+		m.metrics.UnknownKeyCookie(metrics.CookieSession)
+	}
+	if err != nil || !m.now().Before(s.Expires) {
 		return Session{}, ErrNoSession
 	}
 	return s, nil
@@ -213,7 +218,7 @@ func (m *Manager) Watch(ctx context.Context, s Session) (live func() bool) {
 // endOpen ends the open responses of every session r's cookies hold.
 func (m *Manager) endOpen(r *http.Request) {
 	for _, c := range r.CookiesNamed(CookieName) {
-		if s, ok := m.unseal(c.Value); ok {
+		if s, err := m.unseal(c.Value); err == nil {
 			m.open.end(s.Handle())
 		}
 	}
@@ -250,25 +255,26 @@ func (m *Manager) seal(s Session) (string, error) {
 }
 
 // unseal returns the session a cookie value holds, if a configured key sealed it, in
-// this version, for this cookie. It does not check expiry.
-func (m *Manager) unseal(value string) (Session, bool) {
+// this version, for this cookie; or else ErrUnknownKey or ErrNotSealed. It does not check
+// expiry.
+func (m *Manager) unseal(value string) (Session, error) {
 	if len(value) > MaxCookieValue {
-		return Session{}, false
+		return Session{}, ErrNotSealed
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	if err != nil {
-		return Session{}, false
+		return Session{}, ErrNotSealed
 	}
 	plain, err := m.sealer.Open(raw, CookieName)
 	if err != nil {
-		return Session{}, false
+		return Session{}, err
 	}
 	var p payload
 	dec := json.NewDecoder(bytes.NewReader(plain))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&p) != nil || dec.More() || p.Version != cookieVersion ||
 		len(p.ID) != idLength || len(p.CSRFToken) != idLength || p.IDToken == "" || p.Expires <= p.Issued {
-		return Session{}, false
+		return Session{}, ErrNotSealed
 	}
 	s := Session{
 		Issuer: p.Issuer, Subject: p.Subject, Email: p.Email, IDToken: p.IDToken,
@@ -278,7 +284,7 @@ func (m *Manager) unseal(value string) (Session, bool) {
 	if end := s.Issued.Add(m.absolute); end.Before(s.Expires) {
 		s.Expires = end
 	}
-	return s, true
+	return s, nil
 }
 
 func cookie(value string, maxAge int) *http.Cookie {

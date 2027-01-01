@@ -105,6 +105,9 @@ func New(cfg Config) (*Auth, error) {
 	if cfg.Sessions == nil {
 		return nil, errors.New("no session manager")
 	}
+	if cfg.Keys == nil {
+		return nil, errors.New("no session keys")
+	}
 	scopes := cfg.Scopes
 	if scopes == nil {
 		scopes = DefaultScopes
@@ -138,7 +141,7 @@ func New(cfg Config) (*Auth, error) {
 		client:       issuerClient(cfg.RootCAs),
 		now:          now,
 		logger:       logger,
-		transactions: newTransactions(now),
+		transactions: newTransactions(now, cfg.Keys, cfg.Metrics),
 		parameters:   params,
 		claims:       claims,
 	}, nil

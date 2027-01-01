@@ -1020,17 +1020,19 @@ func TestRestart(t *testing.T) {
 	}
 }
 
-// Keys: a restart with the new key in front and the old one behind keeps every
-// session, and seals new ones with the new key; once the old key is gone, its
+// Keys: a restart with the new key behind the old one, and then in front of it, keeps every
+// session, and the second seals new ones with the new key; once the old key is gone, its
 // sessions are gone too, and krm-foyer asks for a login.
 func TestRestartRotatingKeys(t *testing.T) {
 	h := newHarness(t)
 	b := h.browser()
 	b.login(alice, "/")
 
-	h.restart(testKeys(t, otherKey, sessionKey))
-	if code, _ := b.session(); code != http.StatusOK {
-		t.Fatalf("during the overlap: %d", code)
+	for _, keys := range [][]string{{sessionKey, otherKey}, {otherKey, sessionKey}} {
+		h.restart(testKeys(t, keys...))
+		if code, _ := b.session(); code != http.StatusOK {
+			t.Fatalf("during the overlap: %d", code)
+		}
 	}
 	fresh := h.browser()
 	fresh.login(alice, "/")

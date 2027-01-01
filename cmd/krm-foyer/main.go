@@ -364,11 +364,13 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 		return server.New(server.Config{Version: version}), func(context.Context) {}, nil
 	}
 	l := *cfg.login
+	l.sessions.Metrics = m
 	sessions, err := session.New(l.sessions)
 	if err != nil {
 		return nil, nil, err
 	}
 	l.auth.Sessions, l.auth.Logger = sessions, logger
+	l.auth.Keys, l.auth.Metrics = l.sessions.Keys, m
 	login, err := auth.New(l.auth)
 	if err != nil {
 		return nil, nil, err

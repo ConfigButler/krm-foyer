@@ -402,12 +402,22 @@ func TestCookieIsBoundToItsName(t *testing.T) {
 	assertNoSession(t, err)
 }
 
-// Rotation: the first key seals, every key opens. With the new key added in front,
-// cookies of the old one still open and new ones are sealed with the new one; once
-// the old key is removed, its cookies are no session, and the new key's still are.
+// Rotation: the first key seals, every key opens. With the new key added after the old one,
+// new cookies are still of the old one, so a process without the new key opens them. With
+// the new key in front, cookies of the old one still open and new ones are sealed with the
+// new one; once the old key is removed, its cookies are no session, and the new key's
+// still are.
 func TestKeyRotation(t *testing.T) {
 	h := newHarness(t) // keyA
 	old := h.start(t, h.user())
+
+	added := h.restarted(t, parseKeys(t, keyA, keyB))
+	if _, err := added.lookup(old); err != nil {
+		t.Fatalf("with a key added after it, a cookie of the first key: %v", err)
+	}
+	if _, err := h.lookup(added.start(t, added.user())); err != nil {
+		t.Fatalf("a process without the key that was added refuses a new cookie: %v", err)
+	}
 
 	overlap := h.restarted(t, parseKeys(t, keyB, keyA))
 	if _, err := overlap.lookup(old); err != nil {
@@ -416,6 +426,9 @@ func TestKeyRotation(t *testing.T) {
 	renewed := overlap.start(t, overlap.user())
 	if _, err := h.lookup(renewed); !errors.Is(err, ErrNoSession) {
 		t.Fatal("a new cookie was sealed with the previous key, not the first one")
+	}
+	if _, err := added.lookup(renewed); err != nil {
+		t.Fatalf("a process that had the new key added refuses its first cookies: %v", err)
 	}
 
 	after := h.restarted(t, parseKeys(t, keyB))
