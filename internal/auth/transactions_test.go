@@ -114,27 +114,31 @@ func TestRotationLosesNothing(t *testing.T) {
 				b        *browser
 				callback string
 				ends     time.Time
+				stages   int // how many more stages this user takes at the issuer
 			}
 			var pending []login
 			var signedIn []*browser
 			ends := map[*browser]time.Time{}
 			finished := 0
-			begin := func() {
+			begin := func(stages int) {
 				b := h.browser()
-				pending = append(pending, login{b, h.issuer.authorize(b.startLogin("/"), alice), h.clock.Now().Add(transactionLifetime)})
+				pending = append(pending, login{b, h.issuer.authorize(b.startLogin("/"), alice), h.clock.Now().Add(transactionLifetime), stages})
 			}
 			// serve is what users do while these two pods serve: each pod is sent every
-			// session, and finishes one login begun on each of the stages before.
+			// session, and starts a login that the next stage finishes, one that takes both
+			// steps that come before the wait, and one that is left until the old key goes.
+			// From then on, every login that has not expired has to finish.
 			serve := func(stage string, pods ...*pod) {
 				t.Helper()
+				removing := strings.HasPrefix(stage, "the key removed")
 				waiting := pending
 				pending = nil
 				for i, l := range waiting {
 					if !h.clock.Now().Before(l.ends) {
 						continue // over: ten minutes have passed
 					}
-					if stage != "the end" && i%3 == 2 {
-						pending = append(pending, l) // this user takes their time
+					if l.stages--; l.stages > 0 && !removing {
+						pending = append(pending, l)
 						continue
 					}
 					h.route(pods[i%2])
@@ -160,11 +164,11 @@ func TestRotationLosesNothing(t *testing.T) {
 							t.Errorf("%s: a live session answers %d", stage, code)
 						}
 					}
-					if live == 0 && len(signedIn) > 0 && stage != "the key removed" && stage != "the end" {
+					if live == 0 && stage != "before" {
 						t.Errorf("%s: no session was live, so this shows nothing", stage)
 					}
-					for range 3 {
-						begin()
+					for _, stages := range []int{1, 4, 99} {
+						begin(stages)
 					}
 				}
 			}
@@ -189,14 +193,12 @@ func TestRotationLosesNothing(t *testing.T) {
 			wait := max(absolute, transactionLifetime)
 			h.clock.Advance(wait - 2*time.Minute)
 			for range 6 {
-				begin() // with the new key
+				begin(1) // with the new key
 			}
 			h.clock.Advance(2 * time.Minute)
 			serve("the key removed, on one pod", first[1], removed[0])
 			h.clock.Advance(time.Minute)
 			serve("the key removed", removed...)
-			h.clock.Advance(time.Minute)
-			serve("the end", removed...)
 
 			if finished < 20 {
 				t.Errorf("only %d logins were finished", finished)
@@ -309,7 +311,7 @@ func TestForgedLoginOnAnotherPod(t *testing.T) {
 		"this login, not sealed":                    encode(plain),
 		"another login's cookie":                    moved,
 		"another login's cookie, of another key":    ofStranger,
-		"this login's cookie, cut short":            value[:len(value)-4],
+		"this login's cookie, cut short":            encode(sealed[:len(sealed)-3]),
 		"this login's cookie, twice":                value + value,
 		"this login's cookie, in another spelling":  value + "=",
 		"nothing": "",
@@ -440,7 +442,13 @@ func TestUnknownKeyCookiesAreCounted(t *testing.T) {
 	ownSession := own.cookie(session.CookieName)
 	ownCallback := h.issuer.authorize(own.startLogin("/"), alice)
 	ownName, ownLogin := own.oneLogin()
-	cut := func(s string) string { return s[:len(s)-4] }
+	cut := func(s string) string {
+		raw, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(raw[:len(raw)-3])
+	}
 
 	request := func(method, target string, cookies ...string) func() {
 		return func() {
