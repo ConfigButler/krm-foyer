@@ -8,7 +8,7 @@
 // It shows Kubernetes' answers as they are. A 403 is RBAC saying no, a 409 means the note
 // changed since this page last heard of it, and nothing is retried behind the user's back.
 
-import { session, login, logout, k8s } from '/_foyer/foyer.js';
+import { session, login, logout, k8s, fetchAsMe } from '/_foyer/foyer.js';
 // krm-stream's browser library, one file vendored from its npm package (task
 // vendor-krm-stream). It keeps what the server sent apart from what the user typed.
 import { LiveResourceStore, applyStreamEvent, connectResourceStream, resourceStreamURL } from './krm-stream.js';
@@ -108,27 +108,6 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
-// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
-// answers as whoever is signed in by then. So this asks who that is, before and after. Signing in
-// always makes a new session: if it is the same one of this page's person both times, the answer is
-// for them. Nobody, or somebody else, is the end of the live view. Anything else is tried again.
-async function asMe(url, init) {
-  const before = await session();
-  if (!isMe(before)) {
-    return new Response(null, { status: 401 });
-  }
-  const res = await fetch(url, init);
-  const after = await session().catch((err) => err);
-  if (after.csrfToken === before.csrfToken) {
-    return res;
-  }
-  await res.body?.cancel(); // left open, it would count as one more live view
-  if (after instanceof Error || isMe(after)) {
-    throw new Error('it is not known who this answer is for');
-  }
-  return new Response(null, { status: 401 });
-}
-
 // connect follows the notes of the namespace into the store, and resolves once the
 // first snapshot is complete. Opened again, it takes a fresh snapshot, and every
 // unsaved edit stays where it is.
@@ -144,9 +123,9 @@ function connect() {
         }
       },
       {
-        fetch: asMe,
-        // asMe asks more than one thing, and all must be answered. So this does not give up after the usual 8 tries:
-        // an outage that a live view would have outlasted must not end it for good.
+        fetch: fetchAsMe,
+        // fetchAsMe asks more than one thing, and all must be answered. So this does not give up after the
+        // usual 8 tries: an outage that a live view would have outlasted must not end it for good.
         maxRetries: 1000,
         onError: (code, message, terminal) => {
           if (!terminal) {
