@@ -19,10 +19,10 @@ import (
 // records what was measured and why this is not pursued yet; the roadmap keeps the item.
 //
 // With one replica, a rollout stops krm-foyer's pod before it starts the next (the chart's
-// Recreate), so in between a new connection is refused, at once. What it should not do is leave a connection
-// unanswered, during the rollout or after it. Today it does, now and then, at the
-// moment the old pod's address goes away; the spec below shows it, and stays pending
-// until a rollout without that is designed. The suite's own replacements forget the
+// Recreate), so in between a new connection is refused, at once. What it should not do is
+// leave a connection unanswered, during the rollout or after it. Today it does, now and
+// then, at the moment the old pod's address goes away; the spec below shows it, and stays
+// pending until a rollout without that is designed. The suite's own replacements forget the
 // gone pod's connection tracking (fixture.forgetGonePods), which is what kept the
 // rehearsal's 1,800 connections at once from timing out.
 var _ = Describe("krm-foyer's rollout", Label("foyer"), func() {
