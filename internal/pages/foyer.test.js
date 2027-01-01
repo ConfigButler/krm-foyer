@@ -153,7 +153,9 @@ test('signing out everywhere without a session leaves the page, and confirms not
   globalThis.location.assign = (to) => went.push(to);
   const { logout } = await helper();
   assert.deepEqual(await logout(undefined, { everywhere: true }), { confirmed: false });
-  assert.deepEqual(went, ['/auth/logged-out']);
+  assert.deepEqual(went, ['/auth/logged-out?confirmed=false']);
+  assert.deepEqual(await logout('/bye', { everywhere: true }), { confirmed: false });
+  assert.equal(went[1], '/bye');
 });
 
 test('logout without the choice never asks for everywhere', async () => {

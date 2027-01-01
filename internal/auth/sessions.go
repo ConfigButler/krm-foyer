@@ -217,7 +217,7 @@ func (a *Auth) signOutRefused(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, errNotRecorded):
 		problem = "Nothing was ended. This site keeps no record of open sessions, so it cannot sign you out everywhere."
 	case errors.Is(err, errNotConfirmed):
-		problem = "It is not confirmed that you are signed out everywhere. This site could not reach its record of who is signed in, so it may have happened or not. Try again in a moment."
+		problem = "It is not confirmed that you are signed out everywhere. This site could not change its record of who is signed in, so it may have happened or not. Try again in a moment."
 	}
 	refused := a.refusal(err)
 	if problem != "" {
@@ -262,11 +262,13 @@ func (a *Auth) logoutEverywhere(w http.ResponseWriter, r *http.Request) {
 // loggedOutPage is what logged-out.html shows. With nothing set, it says that this browser
 // has no session.
 type loggedOutPage struct {
-	// Unconfirmed is that the session store could not be told.
+	// Unconfirmed is that the session may not have ended for every copy of its cookie. The
+	// page cannot know why: the store could not be told, or the cookie could not be opened.
 	Unconfirmed bool
 	// Everywhere is that every session of the person was ended.
 	Everywhere bool
-	// NobodyToAsk is that signing out everywhere was asked for without a session.
+	// NobodyToAsk is that signing out everywhere was asked for without a session, or with a
+	// cookie that this process cannot open.
 	NobodyToAsk bool
 	// StillSignedIn is that the browser has a session after all.
 	StillSignedIn bool
@@ -281,6 +283,6 @@ func (a *Auth) loggedOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pages.Render(w, http.StatusOK, "logged-out.html", loggedOutPage{
-		StillSignedIn: err == nil, Unconfirmed: r.URL.Query().Get("confirmed") == "false",
+		StillSignedIn: err == nil, Unconfirmed: a.cfg.Sessions.Recorded() && r.URL.Query().Get("confirmed") == "false",
 	})
 }

@@ -824,7 +824,8 @@ everywhere. It works for every application on the origin.
 - **It never says "done" when it may not be.** If [Valkey](#sessions-in-valkey) cannot be reached, the
   answer is a 503: it may have happened or not, and the cookie stays, so that the user can try
   again. If it did happen, that next try finds no session, and gets a 401, or a page that
-  explains it.
+  explains it. The page after a sign-out here that is not confirmed names no cause. krm-foyer may
+  not have reached Valkey, or could not open the cookie, and the page has to be true for both.
 - **Without Valkey** there is no list. The page says so, and offers signing out here.
   Asking for everywhere is a 501. `sessionsRecorded` in `/auth/session` says it in advance.
 - **The issuer's own session goes on.** So signing in again may not ask for a password. The page

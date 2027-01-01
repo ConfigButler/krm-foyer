@@ -80,14 +80,14 @@ export async function sessions() {
 
 /**
  * Ends the session, then sends the browser to next. It answers {confirmed}: false when
- * krm-foyer could not reach its record of who is signed in. This browser is signed out then
- * too, and krm-foyer goes on trying, but a copy of its cookie may work until that succeeds.
- * The default page says so.
+ * krm-foyer could not make sure that the session has ended for every copy of its cookie,
+ * mostly because it cannot reach its record of who is signed in. This browser is signed out
+ * then too. The default page says so.
  *
  * {everywhere: true} ends all sessions of this user, in every browser. When krm-foyer cannot
  * say that it did, that is an error, this page stays, and it is safe to try again. If this
- * session turns out to have ended already, perhaps by such a try, the browser goes to next,
- * and confirmed is false: it is signed out, and krm-foyer could not tell whose others to end.
+ * browser turns out to have no session, perhaps because of such a try, it goes to next, and
+ * confirmed is false: krm-foyer could not tell whose sessions to end.
  *
  *   await logout()
  *   await logout('/', { everywhere: true })
@@ -95,16 +95,12 @@ export async function sessions() {
 export async function logout(next = '/auth/logged-out', { everywhere = false } = {}) {
   const url = everywhere ? '/auth/logout/everywhere' : '/auth/logout';
   const res = await change(url, { method: 'POST' });
-  if (everywhere && outcomeOf(res) === 'signed-out') {
-    csrf = null;
-    location.assign(next);
-    return { confirmed: false };
-  }
-  if (res.status !== 204 && (everywhere || res.status !== 202)) {
+  const confirmed = res.status === 204;
+  const unconfirmed = everywhere ? outcomeOf(res) === 'signed-out' : res.status === 202;
+  if (!confirmed && !unconfirmed) {
     throw new Error(`${url} answered ${res.status}`);
   }
   csrf = null;
-  const confirmed = res.status === 204;
   location.assign(next === '/auth/logged-out' && !confirmed ? next + '?confirmed=false' : next);
   return { confirmed };
 }

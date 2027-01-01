@@ -19,7 +19,7 @@ import (
 // Another site can make a browser send krm-foyer a form, and the browser obeys the cookies in
 // the answer. It keeps its Lax session cookie back from such a form, so krm-foyer sees no
 // session in it, and only a real browser shows what becomes of the cookie.
-var _ = Describe("Attack: another site", Label("browser", "foyer"), Ordered, func() {
+var _ = Describe("Attack: another site", Label("browser", "foyer", "sessions"), Ordered, func() {
 	var (
 		tab  context.Context
 		evil *httptest.Server

@@ -1,21 +1,23 @@
-{{template "top" (or (and .StillSignedIn "Still signed in") "Signed out")}}
+{{template "top" (or (and .StillSignedIn "Still signed in") (and .NobodyToAsk "Not signed in") "Signed out")}}
     {{- if .StillSignedIn}}
     <h1>You are still signed in</h1>
     <p class="lede">This browser has an open session on this site.</p>
     <p><a href="/auth/sessions">See where you are signed in</a>, and sign out there.</p>
     {{- else}}
-    <h1>You are signed out{{if .Everywhere}} everywhere{{end}}</h1>
+    <h1>{{if .NobodyToAsk}}You are not signed in{{else}}You are signed out{{if .Everywhere}} everywhere{{end}}{{end}}</h1>
     {{- if .Everywhere}}
     <p class="lede">All your sessions on this site have ended, in every browser.</p>
     <p>Pages that are still open stop showing live data within seconds.</p>
     {{- else if .NobodyToAsk}}
-    <p class="lede">Your session in this browser had already ended, so this site could not tell whose other sessions to end.</p>
+    <p class="lede">This browser has no open session that this site can read, so it could not tell whose other sessions to end.</p>
     <p>If you tried this a moment ago, that may have ended them all. To be certain,
       <a href="/auth/login?return_to=%2Fauth%2Fsessions">sign in again and see where you are signed in</a>.</p>
     {{- else if .Unconfirmed}}
-    <p class="lede">You are signed out in this browser. That is not confirmed everywhere yet.</p>
-    <p>This site cannot reach its record of who is signed in just now. It keeps trying. Until
-      it succeeds, a copy of this browser's cookie, if anybody made one, could still be used.</p>
+    <p class="lede">You are signed out in this browser. That is not confirmed everywhere.</p>
+    <p>This site could not make sure of it in its record of who is signed in. A copy of this
+      browser's cookie, if anybody made one, may still work, at most until that session expires.</p>
+    <p>To see whether you are signed in elsewhere,
+      <a href="/auth/login?return_to=%2Fauth%2Fsessions">sign in again and look</a>.</p>
     {{- else}}
     <p class="lede">Your session on this site has ended.</p>
     {{- end}}

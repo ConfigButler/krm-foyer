@@ -631,7 +631,7 @@ func (a *Auth) refusal(err error) *interruption.Interruption {
 	case errors.Is(err, errNotConfirmed):
 		return &interruption.Interruption{
 			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
-			Message:    "krm-foyer could not reach its record of who is signed in: whether every session has ended is not confirmed, try again in a moment",
+			Message:    "krm-foyer could not change its record of who is signed in: whether every session has ended is not confirmed, try again in a moment",
 			RetryAfter: 5,
 		}
 	case errors.Is(err, session.ErrUnavailable):

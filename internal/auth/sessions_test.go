@@ -469,7 +469,8 @@ func TestAnEndedSessionIsToldNothing(t *testing.T) {
 		t.Errorf("everywhere, by code: %d", resp.code)
 	}
 	resp := again().signOut("everywhere", csrf)
-	if resp.code != http.StatusUnauthorized || strings.Contains(resp.body, "signed out everywhere") || !strings.Contains(resp.body, "could not tell whose") {
+	if resp.code != http.StatusUnauthorized || strings.Contains(resp.body, "signed out everywhere") || !strings.Contains(resp.body, "could not tell whose") ||
+		!strings.Contains(resp.body, "<h1>You are not signed in</h1>") || strings.Contains(resp.body, "ended already") || strings.Contains(resp.body, "already ended") {
 		t.Errorf("everywhere, by the page: %d\n%s", resp.code, resp.body)
 	}
 	if resp := again().signOut("here", csrf); resp.code != http.StatusOK || ended.cookie(session.CookieName) != "" {
@@ -726,6 +727,26 @@ func TestALinkToLoggedOutMisleadsNobody(t *testing.T) {
 		if page := h.browser().get("/auth/logged-out" + query); !strings.Contains(page.body, "<h1>You are signed out</h1>") || strings.Contains(page.body, "All your sessions") {
 			t.Errorf("signed out, %q:\n%s", query, page.body)
 		}
+	}
+}
+
+// "Not confirmed" has causes that the page cannot tell apart: a store that cannot be reached,
+// and a cookie that this pod cannot open, about which nobody goes on trying anything. What the
+// page says holds for each.
+func TestThePageClaimsNoCauseItDoesNotKnow(t *testing.T) {
+	h, _ := newRecordedHarness(t)
+	page := h.browser().get("/auth/logged-out?confirmed=false")
+	for _, claim := range []string{"cannot reach", "could not reach", "It keeps trying", "has ended.", "had already ended"} {
+		if strings.Contains(page.body, claim) {
+			t.Errorf("it claims %q:\n%s", claim, page.body)
+		}
+	}
+	if !strings.Contains(page.body, "not confirmed everywhere") || !strings.Contains(page.body, "until that session expires") {
+		t.Errorf("it does not say what may still be so:\n%s", page.body)
+	}
+	// Without a store there is nothing that could confirm it, and no such answer either.
+	if page := newHarness(t).browser().get("/auth/logged-out?confirmed=false"); strings.Contains(page.body, "not confirmed") {
+		t.Errorf("without a store:\n%s", page.body)
 	}
 }
 
