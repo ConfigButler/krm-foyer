@@ -117,7 +117,12 @@ for keys in krm-foyer-session-keys krm-foyer-brief-session-keys krm-foyer-path-s
       --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)" >/dev/null
   fi
 done
-[ "${1:-}" = demo ] || kubectl apply -f "$here/foyer-bait.yaml" >/dev/null
+if [ "${1:-}" = demo ]; then
+  # From an e2e run on the same cluster.
+  kubectl delete -f "$here/foyer-bait.yaml" --ignore-not-found >/dev/null
+else
+  kubectl apply -f "$here/foyer-bait.yaml" >/dev/null
+fi
 config_hash="$(cat "$E2E_DIR/foyer/tls.crt" "$E2E_DIR/ca.crt" | sha256sum | cut -c1-16)"
 # install RELEASE VALUES...: the chart, with the image imported above. A new certificate
 # or secret changes the config hash, which restarts the pod.
