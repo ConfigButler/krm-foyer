@@ -4,6 +4,7 @@ Without a store, a logout clears the browser's cookie, and a copy of that cookie
 session ends: up to 8 hours by default. With [Valkey](https://valkey.io), krm-foyer records which
 sessions are open. A logout removes the record, and from that moment **no pod accepts the cookie, or any
 copy of it**. Only a pod that cannot reach Valkey does not hear of it, and that lasts 10 minutes at most.
+Signing out [everywhere](design.md#your-own-sessions) has the same limit.
 
 This page is for whoever runs it. [The design](design.md#sessions-in-valkey) is the contract: what is
 stored, when krm-foyer asks, and what each answer means. krm-foyer uses standard commands only, and is
@@ -65,7 +66,7 @@ Then set [`valkey`](../charts/krm-foyer/README.md#sessions-in-valkey) in krm-foy
 session. During that first rollout old and new pods serve side by side, and the old ones do not know of
 records. So somebody who signs in at an old pod may have to do so again, and a logout at an old pod does not
 reach copies. It also leaves streams that are open at other pods open, for up to `-max-response-duration`.
-All of it ends with the rollout. Scale to zero first to rule it out.
+Signing out everywhere does not reach the old pods at all. All of it ends with the rollout. Scale to zero first to rule it out.
 
 The same happens when `valkey.keyPrefix` changes, or the address of another, empty Valkey is set. Turning it
 off takes one replica, signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session

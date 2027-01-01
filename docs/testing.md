@@ -291,8 +291,11 @@ bugs are here, where they are cheap to find:
   session, or with it in the query or a header; a token in the body of any other request; the cookie
   of an ended session; parameters that name somebody else; issuers and subjects that read the same
   once they are joined; and a `User-Agent` with markup or of 100 kB. With 1700 sessions the page
-  shows 100, and everywhere ends them all. While the store is down, or without one, nothing is
-  called done that is not.
+  shows 100 and says that there may be more, and everywhere ends them all. While the store is down, or
+  without one, nothing is called done that is not, nor "not done" when that is not known. At a process
+  that never saw the session, signing out here works then too, and the page tells whoever has the cookie
+  nothing else. The [helper's tests](../internal/pages/foyer.test.js) sign somebody else in under an open
+  page: nothing that the page asks for is done as that person, except signing out of this browser.
 - **Return paths** are fuzzed against a model of how a browser resolves a `Location`
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the
@@ -456,7 +459,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   here, and everywhere by the page's form and by code, end what they should at both pods: new
   requests at once, for copied cookies too, and streams and watches within 10 seconds, while bob's go
   on. The attacks of the unit tests that need no second issuer run here too, and the audit log shows
-  that none reached the API server. Alice signs in 110 times and ends all of it at once. In Chromium,
+  that none reached the API server. Alice signs in 110 times and ends all of it at once. With
+  Valkey stopped she signs out at a pod that never saw her. In Chromium,
   she uses both buttons, another tab's live view stops, and a page from before she signed in again
   does nothing and says so.
 - **Another site** (labels `foyer` and `browser`) sends krm-foyer's routes for signing out a form from

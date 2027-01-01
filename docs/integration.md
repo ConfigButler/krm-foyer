@@ -194,9 +194,14 @@ everything the page held in memory. So:
 
 - **Link to `/auth/sessions`,** krm-foyer's own page. It lists where the user is signed in, and
   has both buttons. The hello example does this.
-- **Build it into your page** with `sessions()` and `logout(next, {everywhere: true})`. The
-  environments example does this. Catch the error: it means that signing out everywhere is not
-  confirmed. Say so, and never that it is done.
+- **Build it into your page** with `sessions()` and `logoutEverywhere()`. The environments example
+  does this. Catch the error. With the `reason` `CSRFProofRequired` nothing was ended: somebody else
+  has signed in in this browser since. Any other means that it is not confirmed: say that, and neither
+  that it is done nor that it is not. A krm-foyer from before this call does not export it, and a page
+  that imports it does not start there. So upgrade krm-foyer first.
+
+`session()` is an error with the `status` 503 while krm-foyer cannot say who is signed in. Show a link
+to `/auth/sessions` then: people can sign out there all the same. Both examples do this.
 
 ## During development: a dev-server proxy
 

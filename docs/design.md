@@ -216,8 +216,8 @@ answer, it says so in a form the requester can read:
 | Upstream redirect | 502 | `Status` with the target in `details` | A notice naming the full target, with a link the user can follow when it is an absolute `http` or `https` URL; any other target is shown as text only | Yes |
 | Upstream content held back | 502 | `Status` with the content type | A page naming the content type. Later: the response as escaped text, truncated at a bound | Yes |
 | The [list of sessions](#your-own-sessions), or signing out everywhere, without [Valkey](#sessions-in-valkey) | 501 | `Status`, reason `NotImplemented` | The page `/auth/sessions`, which says so. Opened, it is no interruption | No |
-| Signing out everywhere, and Valkey cannot be reached | 503 | `Status` saying that it is not confirmed | The page `/auth/sessions`, which says so | No |
-| Session cannot be checked: [Valkey](#sessions-in-valkey) cannot be reached | 503 | `Status`, with `Retry-After` | A page saying so, with no retry loop | No |
+| Signing out everywhere, and Valkey cannot be reached, or cannot say whether this session is open | 503 | `Status` saying that it is not confirmed | The page `/auth/sessions`, which says so | No |
+| Session cannot be checked: [Valkey](#sessions-in-valkey) cannot be reached | 503 | `Status`, with `Retry-After` | A page saying so, with no retry loop. At `/auth/sessions` it can [sign out](#your-own-sessions) | No |
 | Non-canonical path | 400 | `Status` naming the [path rule](#access) | A page saying so | No |
 | An [`Audit-ID`](#audit-id) that is not one plain value | 400 | `Status` | A page saying so | No |
 | Path under `/k8s` that is not an [API route](#api-contract) | 404 | `Status`, reason `NotFound` | A page saying so | No |
@@ -245,7 +245,9 @@ Rules:
   `Status` with reason `CSRFProofRequired`. The header says krm-foyer answered, not that
   Kubernetes never saw the request: the last column says which reasons guarantee that.
   The helper resends a change only on `CSRFProofRequired` with this header, because
-  then the change did not reach Kubernetes. It calls a 401 `signed-out` only with this
+  then the change did not reach Kubernetes, and only if the same issuer and subject are still
+  signed in. What one person asked for is never sent as another; only signing out of this
+  browser is. It calls a 401 `signed-out` only with this
   header: the cluster's own 401 leaves the session as good as it was.
 - **A page is chosen only for a browser navigation:** a `GET` with exactly one
   `Sec-Fetch-Dest: document` field. Browsers set that header, page scripts cannot, and
@@ -706,8 +708,9 @@ person, an index of their open sessions, and a record for each:
   this pod knows that Valkey is down, or still has a logout to write, which can be that of another
   tab of the same browser. Of a logout that waits at another pod it does not know.
 - **When a session was last used** is written at most once in 5 minutes, and only over a record
-  that is still there. If the pod has too much to write, a later request writes it. It never brings a
-  session back, and never makes one last longer.
+  that is still there. A request counts as use, and so does an answer that stays open, such as a live
+  view. If the pod has too much to write, a later request writes it. It never brings a session back, and
+  never makes one last longer.
 - **A pod that has handled the end of a session, or has once heard of it from Valkey,** refuses it
   from then on, whatever Valkey says later, and even if an answer from before the logout arrives
   late.
@@ -745,6 +748,7 @@ person, an index of their open sessions, and a record for each:
 | Signing in | Refused, with an error page that says why (`session-store-unavailable`) |
 | Logout | The cookie is cleared, this pod refuses the session at once, and keeps trying to remove the record. The answer is `202` with `{"confirmed":false}`, and the helper then shows that it is not confirmed everywhere |
 | [Signing out everywhere](#your-own-sessions) | 503: it may have happened or not. The cookie stays, so that the user can try again |
+| The page `/auth/sessions` | 503, without a list, and "Sign out here" works. At a pod that cannot say whether the session is open, the page says that, and nothing about the user |
 | A pod that starts | Is not ready until it has reached Valkey once, and done there all that it will have to do. Its log says what fails |
 
 The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer
@@ -775,8 +779,8 @@ copy of the cookie goes on working there, until Valkey takes writes again or the
 
 **What stays open:**
 
-- **A pod that is cut off from Valkey does not hear of a logout at another pod,** not even of one
-  that was answered with a 204. A session that it last saw open less than 10 minutes ago goes on
+- **A pod that is cut off from Valkey does not hear of a logout at another pod,** here or everywhere,
+  not even of one that was answered with a 204. A session that it last saw open less than 10 minutes ago goes on
   there until those 10 minutes are over, for a copy of the cookie too. When Valkey itself goes down
   just after a logout, that is so at every pod that had not asked about the session since.
 - **A logout while Valkey is down, at a pod that stops before Valkey is back.** The pod keeps trying
@@ -806,13 +810,16 @@ everywhere. It works for every application on the origin.
 
 - **The list** has the user's open sessions: this browser's first, and then the latest login
   first. Each has the browser and system, when it began, when it was last used (some minutes
-  behind at most) and when it ends. Nothing in it names a session: no ID, handle or cookie.
+  behind at most, and now for this browser) and when it ends. One that began under a longer
+  `-session-absolute-timeout` ends by the one of today, and is not listed after that. Nothing in it
+  names a session: no ID, handle or cookie.
 - **Whose sessions** comes from the session in the sealed cookie, and from nothing else in the
   request. A person is an issuer and a subject together, so the same subject at another issuer
   is somebody else.
 - **The browser and system** are words of krm-foyer's own, such as "Firefox on Linux". It looks
   for them in the first 512 bytes of the `User-Agent` at login, and shows nothing else of it.
-- **It is bounded.** The list holds 100 sessions at most, and says how many more there are.
+- **It is bounded.** The list holds 100 sessions at most, and then says that there may be more. It
+  gives no number: krm-foyer would have to read every record to know which are still open.
   Signing out everywhere ends all of them, shown or not.
 - **Signing out here** is the [logout](#sessions) of this session. **Signing out everywhere**
   ends every session of the person in one step, and clears this browser's cookie. A login after
@@ -821,11 +828,20 @@ everywhere. It works for every application on the origin.
 - **Signing out everywhere has a route of its own,** `/auth/logout/everywhere`, and is no option
   of `/auth/logout`. A krm-foyer that does not know it, such as an old pod during a rollout,
   refuses it. It would overlook an option, and answer `204` for the one session it ended.
+- **It does not reach a pod that is cut off from Valkey,** which goes on with a session it knows for
+  [up to 10 minutes](#sessions-in-valkey). Nor does it reach a pod without `valkey.address`, such as
+  an old one while Valkey is being [turned on](session-store.md#turning-it-on). A pod
+  cannot see either from where it is, so the page after it says that in rare cases another browser can
+  go on for up to 10 minutes. The second case ends with the rollout.
 - **It never says "done" when it may not be.** If [Valkey](#sessions-in-valkey) cannot be reached, the
   answer is a 503: it may have happened or not, and the cookie stays, so that the user can try
   again. If it did happen, that next try finds no session, and gets a 401, or a page that
   explains it. The page after a sign-out here that is not confirmed names no cause, since
-  [there are several](#sessions-in-valkey).
+  [there are several](#sessions-in-valkey). A cookie that does not open is called that, and not
+  "signed out": another pod may have its key.
+- **Signing out here works while nobody can say who is signed in.** With Valkey down, a pod that has not
+  seen the session within 10 minutes shows the page without a list and without a name, because the
+  session may have ended. The form's proof comes from the cookie, as for every logout.
 - **Without Valkey** there is no list. The page says so, and offers signing out here.
   Asking for everywhere is a 501. `sessionsRecorded` in `/auth/session` says it in advance.
 - **The issuer's own session goes on.** So signing in again may not ask for a password. The page
