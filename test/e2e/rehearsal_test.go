@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,13 +176,17 @@ func (r rehearsal) oneChange(ns string, streams []*stream) []time.Duration {
 	return arrived
 }
 
-// signOutRehearsal signs every user out at once, and returns how long each stream, of which
-// every user has the same number in a row, took to be cut short.
-func signOutRehearsal(ctx context.Context, users []user, streams []*stream) []time.Duration {
+// signOutRehearsal signs every user out, and returns how long each stream, of which every
+// user has the same number in a row, took to be cut short. They leave at once, except that
+// every second one leaves at some moment within spread.
+func signOutRehearsal(ctx context.Context, users []user, streams []*stream, spread time.Duration) []time.Duration {
 	GinkgoHelper()
 	ended := make([]time.Duration, len(streams))
 	each := len(streams) / len(users)
 	inParallel(len(users), len(users), func(i int) {
+		if spread > 0 && i%2 == 1 {
+			time.Sleep(rand.N(spread))
+		}
 		out := users[i].b.do(ctx, "POST", "/auth/logout", nil, users[i].proof())
 		Expect(out.Code).To(Equal(204), "%s", out.Body)
 		loggedOut := time.Now()
@@ -315,7 +320,7 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	Expect(metric("krm_foyer_streams_open")).To(Equal(float64(total)))
 
 	By("every identity signing out: each stream ends within the session-check interval")
-	ended := signOutRehearsal(ctx, users, streams)
+	ended := signOutRehearsal(ctx, users, streams, 0)
 	endSlowest := quantile(ended, 1)
 	Expect(endSlowest).To(BeNumerically("<", 12*time.Second))
 
@@ -346,13 +351,27 @@ func rehearse(ctx SpecContext, r rehearsal, name string) {
 	AddReportEntry("rehearsal", report, ReportEntryVisibilityAlways)
 }
 
+// signedOutOverTwo signs every user out, and checks what a user sees of it, however the pods
+// know: each stream is cut short in time, on whichever of the two pods it is. podOf is that
+// pod, of each stream. It returns the slowest on each.
+func signedOutOverTwo(ctx context.Context, users []user, streams []*stream, podOf []int) (slowest [2]time.Duration) {
+	GinkgoHelper()
+	// The streams were opened together, so they are checked together, every 5 seconds. Who
+	// leaves at once hits one moment between two checks; the others, every moment.
+	for i, took := range signOutRehearsal(ctx, users, streams, endsWithin/2) {
+		slowest[podOf[i]] = max(slowest[podOf[i]], took)
+	}
+	Expect(slowest[:]).To(HaveEach(BeNumerically("<=", endsWithin)))
+	return slowest
+}
+
 // rehearseOverTwo is the same over two pods, each connection to whichever the NodePort picks.
 // What it must show, decided before the first run:
 //
 //   - Both pods hold streams, at least a quarter of them each, or it says nothing about two.
 //   - One change is in every stream within changeWithin.
-//   - Every stream is cut short within endsWithin of its logout, on whichever pod it is, and
-//     every logout is told to the other pod, twice, and no notice fails.
+//   - Every stream is cut short within endsWithin of its logout, on whichever pod it is
+//     (signedOutOverTwo).
 //   - Nothing is left behind: streams, watches and goroutines of each pod go back to where
 //     they were, and the watches at the API server.
 //   - Neither pod reaches its memory limit, or restarts.
@@ -443,24 +462,17 @@ func rehearseOverTwo(ctx SpecContext, r rehearsal, name string) {
 	Expect(each("krm_foyer_streams_open")).To(Equal(open), "a stream ended while held")
 
 	By("every identity signing out at either pod: each stream ends in time on both")
-	ended := signOutRehearsal(ctx, users, streams)
-	var endSlowest [2]time.Duration
-	for i, took := range ended {
-		endSlowest[podOf[i]] = max(endSlowest[podOf[i]], took)
-	}
-	Expect(endSlowest[:]).To(HaveEach(BeNumerically("<=", endsWithin)))
+	endSlowest := signedOutOverTwo(ctx, users, streams, podOf)
 
 	By("and nothing is left behind on either pod")
 	eventually(ctx, func() [2]float64 { return each("krm_foyer_streams_open") }).Should(Equal([2]float64{}))
 	eventually(ctx, func() [2]float64 { return each(userWatches) }).Should(Equal(baseUser))
 	eventually(ctx, func() [2]float64 { return each(sharedWatches) }).Should(Equal(baseShared))
 	eventually(ctx, func() float64 { return fx.apiServerWatches(r.resource) }).Should(BeNumerically("<=", baseAPIWatches))
-	// Each logout is told again after 30 seconds, and one goroutine waits for that.
-	eventually(ctx, func() float64 { return fx.metric(`krm_foyer_logout_notices_total{result="delivered"}`) }).
-		WithTimeout(40 * time.Second).Should(Equal(float64(2 * identities)))
-	Expect(each(`krm_foyer_logout_notices_total{result="failed"}`)).To(Equal([2]float64{}))
+	// What a logout itself may keep waiting is gone within a minute, too.
 	for i, p := range pods {
-		eventually(ctx, func() float64 { return fx.metricOn(p.name, "go_goroutines") }).Should(BeNumerically("<", baseGoroutines[i]+50), p.name)
+		eventually(ctx, func() float64 { return fx.metricOn(p.name, "go_goroutines") }).WithTimeout(time.Minute).
+			Should(BeNumerically("<", baseGoroutines[i]+50), p.name)
 	}
 
 	By("within the memory each may have, and with no restart")

@@ -567,6 +567,33 @@ func (w *podWatch) since(from time.Time) []podChange {
 	return changes
 }
 
+// serving is the fewest pods that were ready, and not stopping, at any time after from.
+func (w *podWatch) serving(from time.Time) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := map[string]string{}
+	count := func() (n int) {
+		for _, what := range now {
+			if what == "ready" {
+				n++
+			}
+		}
+		return n
+	}
+	fewest := -1
+	for i, c := range w.changes {
+		now[c.Pod] = c.What
+		// What one look at the pods saw belongs together.
+		if last := i == len(w.changes)-1; !last && w.changes[i+1].At.Sub(c.At) < 100*time.Millisecond {
+			continue
+		}
+		if n := count(); c.At.Before(from) || fewest < 0 || n < fewest {
+			fewest = n
+		}
+	}
+	return fewest
+}
+
 // keepRaw adds a line of JSON to name in E2E_MEASUREMENTS, a directory, when that is set: what
 // a measurement saw, beside what its spec concludes.
 func keepRaw(name string, v any) {
