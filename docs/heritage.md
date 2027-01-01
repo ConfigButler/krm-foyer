@@ -60,11 +60,10 @@ means inheriting its semantics exactly, not approximately.*
 
 [krm-stream](https://github.com/ConfigButler/krm-stream) owns the watch-to-browser protocol,
 shared watches, projections, drafts and reconciliation. Voter was its first real consumer, at
-0.4.0, and krm-foyer its second: krm-stream 0.5.0 and 0.6.0 took its
-[initial feedback](investigations/krm-stream-feedback.md), and 0.7.0 took the
-[shared-watch fixes](investigations/krm-stream-shared-watches.md). krm-foyer hosts krm-stream; it does not
-reimplement any of it. Problems found while building on it are reported to krm-stream, the
-way Voter did in its consumer feedback notes.
+0.4.0, and krm-foyer its second. krm-foyer hosts krm-stream; it does not reimplement any of
+it. Problems found while building on it are reported to krm-stream, the way Voter did in its
+consumer feedback notes; what is still open is in the
+[wishlist](investigations/krm-stream-wishlist.md).
 
 ## gitops-reverser: how we build it
 
