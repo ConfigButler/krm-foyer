@@ -111,8 +111,9 @@ NetworkPolicy rule come with two or more replicas and have no settings. The rule
 own pods, in its own namespace.
 
 **At most 8 replicas,** because a pod [tells 15 others](design.md#telling-the-other-pods) of a logout. New
-pods can be ready before the old ones have stopped, so a rollout of 8 can have 16 at once. More than one replica needs Kubernetes 1.30, and the chart says so on
-an older one.
+pods can be ready before the old ones have stopped, so a rollout of 8 can have 16 at once.
+
+More than one replica needs Kubernetes 1.30, and the chart says so on an older one.
 
 ## What it costs
 
