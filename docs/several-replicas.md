@@ -49,8 +49,9 @@ does not arrive. Three things about it matter here:
 - **A repeated or replayed notice** can also end streams that a copy of the cookie opened since the
   logout. It only ever ends streams of that one session.
 - **The chart adds** a headless Service, which lists the pods that are not ready too, since they may
-  still have streams open, and a NetworkPolicy rule that admits krm-foyer's own pods alone to the
-  listener.
+  still have streams open, and a NetworkPolicy rule that admits no pods to the listener but
+  krm-foyer's own. Nodes, and pods on a node's own network, get past any NetworkPolicy; for them
+  there is the seal.
 
 Logout still revokes nothing: a copied cookie works until the session ends, on every pod, as it does
 now.
@@ -90,9 +91,10 @@ listener to be told of a logout on: signing out at the old pod would leave a str
 open for up to `-max-response-duration`. Giving a single replica the listener too would open a port that
 nobody needs.
 
-**Going from one replica to several is the one rollout where that can happen.** The old pod has no
-listener and tells nobody, and it serves beside the first new pod until the others are ready. To rule it
-out, scale to zero first; that is the outage an upgrade of one replica is anyway.
+**Going from one replica to several is the one rollout where that can happen.** Kubernetes first brings
+the old version up to the new number, and then replaces it, so for a while there are several pods that
+have no listener and tell nobody. To rule it out, scale to zero first; that is the outage an upgrade of
+one replica is anyway.
 
 An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
 connections unanswered in about half of the rollouts, and the cause was not found. So this is to be

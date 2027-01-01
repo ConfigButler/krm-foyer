@@ -95,7 +95,7 @@ hop is one of two things:
 
 With [several replicas](several-replicas.md), krm-foyer's pods tell each other of a logout on port
 9091. That port is not for the ingress: it is on no Service an ingress routes to, and the chart's
-NetworkPolicy admits krm-foyer's own pods alone. An ingress may send each request to any pod. Sticky
+NetworkPolicy admits [no other pods](../charts/krm-foyer/README.md#several-replicas). An ingress may send each request to any pod. Sticky
 sessions are allowed, and never needed.
 
 What both models do share is that **krm-foyer never works out its own public address

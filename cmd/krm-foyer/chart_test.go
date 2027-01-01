@@ -46,6 +46,12 @@ var chartValues = []string{
 // and a chart-only edit runs the test again rather than replaying a cached pass.
 func helmTemplate(t *testing.T, valueFiles []string, set ...string) ([]byte, error) {
 	t.Helper()
+	return helmTemplateAs(t, "krm-foyer", "krm-foyer", valueFiles, set...)
+}
+
+// helmTemplateAs is helmTemplate for a release of another name, in another namespace.
+func helmTemplateAs(t *testing.T, release, namespace string, valueFiles []string, set ...string) ([]byte, error) {
+	t.Helper()
 	chart := os.DirFS(chartDir)
 	err := fs.WalkDir(chart, ".", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -56,7 +62,7 @@ func helmTemplate(t *testing.T, valueFiles []string, set ...string) ([]byte, err
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"template", "krm-foyer", chartDir, "--namespace", "krm-foyer"}
+	args := []string{"template", release, chartDir, "--namespace", namespace}
 	for _, f := range valueFiles {
 		if _, err := os.ReadFile(f); err != nil { //nolint:gosec // the test's own values files
 			t.Fatal(err)
@@ -66,7 +72,7 @@ func helmTemplate(t *testing.T, valueFiles []string, set ...string) ([]byte, err
 	for _, s := range append(slices.Clone(chartValues), set...) {
 		args = append(args, "--set", s)
 	}
-	return exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
+	return exec.CommandContext(t.Context(), "helm", args...).CombinedOutput() //nolint:gosec // the test's own arguments
 }
 
 // rendered is the chart's output, by kind.
@@ -761,6 +767,13 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 			if len(pod.TopologySpreadConstraints) != 1 {
 				t.Fatalf("spread %+v, want one constraint", pod.TopologySpreadConstraints)
 			}
+			if p := r.container(t).ReadinessProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" {
+				t.Errorf("readiness %+v: the rollout waits for this, and /readyz says that a login can work", p)
+			}
+			// Of the same version: in a rollout the old pods would count as well.
+			if c := pod.TopologySpreadConstraints[0]; !slices.Equal(c.MatchLabelKeys, []string{"pod-template-hash"}) {
+				t.Errorf("spread %+v counts pods of every version", c)
+			}
 			if c := pod.TopologySpreadConstraints[0]; c.TopologyKey != corev1.LabelHostname || c.MaxSkew != 1 ||
 				c.WhenUnsatisfiable != corev1.ScheduleAnyway || c.LabelSelector == nil ||
 				!maps.Equal(c.LabelSelector.MatchLabels, d.Selector.MatchLabels) {
@@ -771,6 +784,12 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 	t.Run("without a budget", func(t *testing.T) {
 		if r := render(t, nil, "replicaCount=2", "podDisruptionBudget.enabled=false"); len(r.budgets) != 0 {
 			t.Fatalf("budgets %+v", r.budgets)
+		}
+	})
+	// helm upgrade --reuse-values, from a chart that did not have them
+	t.Run("without the values", func(t *testing.T) {
+		if r := render(t, nil, "replicaCount=2", "podDisruptionBudget=null", "topologySpreadConstraints=null"); len(r.budgets) != 1 {
+			t.Fatalf("budgets %+v, want one", r.budgets)
 		}
 	})
 	t.Run("without a spread", func(t *testing.T) {
@@ -846,6 +865,56 @@ func TestChartSaysWhichKubernetesSeveralReplicasNeed(t *testing.T) {
 		if refused := err != nil; refused != tc.refused || refused && !strings.Contains(string(out), "needs Kubernetes 1.30") {
 			t.Errorf("%s replicas on %s: refused is %v, want %v\n%s", tc.replicas, tc.version, refused, tc.refused, out)
 		}
+	}
+}
+
+// Two releases in one namespace keep to themselves, and a release finds its own pods in
+// whichever namespace it is: every selector has the release's name, and the pods are looked
+// up in its namespace.
+func TestChartFollowsTheReleaseAndNamespace(t *testing.T) {
+	out, err := helmTemplateAs(t, "shop", "team-a", nil, "replicaCount=2")
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	r := parseManifests(t, out)
+	selectors := map[string]map[string]string{
+		"the Deployment": r.deployment.Spec.Selector.MatchLabels, "the pods": r.deployment.Spec.Template.Labels,
+	}
+	for _, s := range r.services {
+		selectors["Service "+s.Name] = s.Spec.Selector
+	}
+	for _, c := range r.deployment.Spec.Template.Spec.TopologySpreadConstraints {
+		selectors["the spread"] = c.LabelSelector.MatchLabels
+	}
+	for _, b := range r.budgets {
+		selectors["the budget"] = b.Spec.Selector.MatchLabels
+	}
+	for _, p := range r.networkPolicies {
+		selectors["the policy"] = p.Spec.PodSelector.MatchLabels
+		for _, in := range p.Spec.Ingress {
+			if in.Ports[0].Port.IntVal == 9091 {
+				selectors["the policy's rule for notices"] = in.From[0].PodSelector.MatchLabels
+			}
+		}
+	}
+	if len(selectors) != 9 {
+		t.Errorf("%d selectors, want 9: %v", len(selectors), selectors)
+	}
+	for what, labels := range selectors {
+		if labels["app.kubernetes.io/instance"] != "shop" {
+			t.Errorf("%s: %v, want those of the release shop", what, labels)
+		}
+	}
+	if args := r.container(t).Args; !slices.Contains(args, "-notice-peers=shop-krm-foyer-pods.team-a.svc:9091") {
+		t.Errorf("the pods look for each other elsewhere: %q", args)
+	}
+}
+
+// Without a NetworkPolicy the pods still find each other.
+func TestChartWithoutAPolicyStillTellsThePods(t *testing.T) {
+	r := render(t, nil, "replicaCount=2", "networkPolicy.enabled=false")
+	if !slices.ContainsFunc(r.services, func(s corev1.Service) bool { return s.Name == "krm-foyer-pods" }) {
+		t.Errorf("no Service krm-foyer-pods in %d Services", len(r.services))
 	}
 }
 

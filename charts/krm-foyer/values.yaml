@@ -167,7 +167,7 @@ service:
 
 # How many pods. With one, an update stops the pod before it starts the next. With two or
 # more (Kubernetes 1.30 or later), the next is ready first, and the pods tell each other of
-# a logout, on port 9091, which admits them alone. Every limit in bounds is per pod, and
+# a logout, on port 9091, which admits no other pods. Every limit in bounds is per pod, and
 # when a pod stops, its streams open again on the others: size for one pod less. At most 8:
 # a pod tells 15 others, and during a rollout old and new pods are there together. Change it
 # here and not with kubectl scale, as a pod started as the only one cannot be told. See

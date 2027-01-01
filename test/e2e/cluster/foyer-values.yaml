@@ -41,7 +41,7 @@ image:
   pullPolicy: Never
 # The suite reaches krm-foyer on the node's address on the fixture's Docker network.
 # A NodePort is not published on the host. Metrics stay on their own ClusterIP Service,
-# which the suite scrapes through the API server's service proxy, as admin.
+# and the suite reads each pod's through the API server's pod proxy, as admin.
 service:
   type: NodePort
   nodePort: 30443

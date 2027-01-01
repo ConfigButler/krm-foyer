@@ -149,14 +149,19 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 			ips = append(ips, fx.kubectl("-n", fx.foyerNamespace, "get", "pod", d.pod, "-o", "jsonpath={.status.podIP}"))
 		}
 		own := "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer"
-		connect := func(ns, labels, host string) (string, error) {
-			return fx.probe(ctx, ns, labels, "nc", "-z", "-w", "5", host, port)
+		service := "krm-foyer-pods." + fx.foyerNamespace + ".svc.cluster.local"
+		// run succeeds when script does, in a pod with labels in ns. So a pod that did not run
+		// is not mistaken for one that was refused.
+		run := func(ns, labels, script string) {
+			GinkgoHelper()
+			out, err := fx.probe(ctx, ns, labels, "sh", "-c", script)
+			Expect(err).NotTo(HaveOccurred(), "a pod in %s with %s: %s\n%s", ns, labels, script, out)
 		}
+		const connects = "nc -z -w 5 %s " + port
 
 		By("a pod that is one of them, by its labels: the policy's one way in, and the port is there")
 		for _, ip := range ips {
-			out, err := connect(fx.foyerNamespace, own, ip)
-			Expect(err).NotTo(HaveOccurred(), "%s", out)
+			run(fx.foyerNamespace, own, fmt.Sprintf(connects, ip))
 		}
 
 		By("any other pod: in this namespace, of another release, or in another namespace whatever its labels")
@@ -166,9 +171,9 @@ var _ = Describe("krm-foyer on several pods", Label("foyer"), func() {
 			{fx.foyerNamespace, "app.kubernetes.io/name=krm-foyer,app.kubernetes.io/instance=krm-foyer-brief"},
 			{"fixture", own},
 		} {
-			for _, host := range append([]string{"krm-foyer-pods." + fx.foyerNamespace + ".svc"}, ips...) {
-				out, err := connect(from.ns, from.labels, host)
-				Expect(err).To(HaveOccurred(), "a pod in %s with %s connected to %s: %s", from.ns, from.labels, host, out)
+			run(from.ns, from.labels, "nslookup -type=a "+service+" && ! "+fmt.Sprintf(connects, service))
+			for _, ip := range ips {
+				run(from.ns, from.labels, "! "+fmt.Sprintf(connects, ip))
 			}
 		}
 

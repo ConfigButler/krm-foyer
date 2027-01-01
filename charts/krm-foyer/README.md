@@ -122,21 +122,24 @@ later, and adds:
   10 seconds while the cluster stops sending it connections. Its streams then end, and open again at
   the other pods.
 - **A way for the pods to tell each other of a logout:** port 9091, and the headless Service
-  `<fullname>-pods`. The NetworkPolicy admits this release's own pods to it and no one else, and no
-  setting changes that. With `networkPolicy.enabled: false` only the seal on each notice is left: a
-  pod without the session keys can connect, and end nothing.
+  `<fullname>-pods`. The NetworkPolicy admits no pods to it but this release's own, and no setting
+  changes that. A NetworkPolicy does not stop the nodes, nor pods on a node's own network
+  (`hostNetwork`). For those, and for anyone with `networkPolicy.enabled: false`, only the seal on
+  each notice is left: without the session keys they can connect, and end nothing.
 - **A disruption budget,** so that a node drain takes one pod at a time
   (`podDisruptionBudget.enabled`).
 - **A preference for different nodes** (`topologySpreadConstraints`). It does not insist. Your own
   list replaces it, and a constraint without a `labelSelector` counts this release's pods.
+  `helm upgrade --reuse-values` from a chart version without this value leaves it out.
 
 With one replica there is none of this, and an update stops the pod before it starts the next.
 Nobody is signed out, but for some seconds nothing answers. Two pods side by side would need the
 port above: without it, a logout at one pod leaves the streams at the other open.
 
-**Going from one replica to several is a rollout with such a pod in it.** Until the new pods are ready, a
-logout that the old pod handles does not reach them, and a stream open there goes on, for up to
-`maxResponseDuration`. To rule that out, scale the Deployment to zero first. For the same reason,
+**Going from one replica to several starts with pods that have no such port.** Kubernetes first brings
+the old version up to the new number, and then replaces it. Until that is done, a logout may not reach
+every pod, and a stream open at another goes on, for up to `maxResponseDuration`. To rule that out,
+scale the Deployment to zero first. For the same reason,
 change `replicaCount` and do not use `kubectl scale`: the pods of a single replica have no such port.
 
 Before you raise it:
