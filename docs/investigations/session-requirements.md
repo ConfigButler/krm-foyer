@@ -1,6 +1,7 @@
 # What sessions need, and who can provide it
 
-**Status (2027-01-01): for a decision.** This page lists what krm-foyer wants from sessions, and compares
+**Status (2027-01-01): decided on two points.** Sessions are recorded in Valkey, and krm-foyer gets a webhook
+that lets the API server ask whether a token's session has ended. The rest is advice. This page lists what krm-foyer wants from sessions, and compares
 who could provide it: krm-foyer itself, an existing Go project, another issuer than Dex, or the Kubernetes
 API server. The design it leads to is in [sessions in Valkey](logout-across-pods.md).
 
@@ -13,8 +14,9 @@ so test a project before you rely on it.
   different owner (see below).
 - **Keep our own session records in Valkey.** No Go library or proxy we found has a list of a person's
   sessions, "sign out everywhere" and open streams that end. What we need on top of Valkey is small.
-- **Use short ID tokens, with refresh, as the next step.** The API server cannot take a token back. Only a
-  short life limits a leaked one. Ten minutes is a good value.
+- **Let the API server ask krm-foyer about each token.** By itself it cannot take a token back. People also use
+  `kubectl`, with a token on their own disk that lasts a day. With this webhook, signing out ends that one too.
+- **Short tokens with refresh come later,** and are no longer needed for signing out.
 - **Dex can stay for tests and the demo.** It learned most of this in October 2026, except one thing: a
   second device breaks the refresh of the first. For people who need that, Keycloak fits best.
 
@@ -25,15 +27,14 @@ so test a project before you rely on it.
 | What | Who can end it | If a copy leaks today |
 | --- | --- | --- |
 | **The krm-foyer session** (our cookie) | krm-foyer, with something all pods share | It works until the session ends, 8 hours at most, even after signing out |
-| **The ID token** that krm-foyer sends to the API server | Nobody. It runs out | It works at the API server until it runs out. krm-foyer never gives it to the browser in a readable form |
+| **An ID token** the API server accepts: krm-foyer's, or the one `kubectl` keeps on someone's disk | Nobody today. It runs out | It works at the API server until it runs out. With Dex's default that is a day |
 | **The session at the issuer** | The issuer | Signing in again may need no password |
 
-So a better issuer does not fix our cookie, Valkey does not fix a leaked ID token, and neither replaces
-the other.
+So a better issuer does not fix our cookie, and Valkey alone does not fix a leaked ID token.
 
 ## Requirements
 
-**Must** is needed before we call several replicas and sign-out done. **Next** is the step after that.
+**Must** is needed before we call sign-out done. **Next** is the step after that.
 **Later** is good to have.
 
 ### Signing out
@@ -42,7 +43,7 @@ the other.
 | --- | --- | --- |
 | S1 | Once a sign-out is confirmed, every pod refuses new requests with that cookie, and with any copy of it | Must |
 | S2 | Open streams and watches of that session end within 10 seconds, on every pod | Must |
-| S3 | A person chooses: this session, or all of their sessions | Must |
+| S3 | A person chooses: this session, or all of their sessions. All includes `kubectl` | Must |
 | S4 | A sign-out that could not be completed says so. krm-foyer never claims more than is true | Must |
 | S5 | Nobody can end or see another person's sessions, and no other website can trigger a sign-out | Must |
 | S6 | Ending the session at the issuer, or by an administrator there, also ends it here | Later |
@@ -55,16 +56,31 @@ the other.
 | L1 | A person sees their open sessions: browser and system, when it began, when it was last used, when it ends. This one is marked | Must |
 | L2 | The list shows no identifier that could be used for anything | Must |
 
+### Tokens outside the browser
+
+An application on krm-foyer's origin may offer people a kubeconfig, as gitops-api does. That file holds no
+secret: it starts a login plugin, which gets a token from the issuer and keeps it on the person's disk.
+krm-foyer never sees that login. So far, nothing can end it.
+
+| | Requirement | When |
+| --- | --- | --- |
+| K1 | After signing out everywhere, the API server refuses every token issued to that person before, `kubectl`'s too, within 15 seconds | Must |
+| K2 | After signing out of one browser session, it refuses the token of that session, and no other | Must |
+| K3 | Signing in again works at once | Must |
+| K4 | The person's list shows that `kubectl` is signed in, since when, and when it was last used | Must |
+| K5 | krm-foyer can only take access away. It never gives access, and never says who somebody is | Must |
+| K6 | It works for Kubernetes and for kcp | Must |
+| K7 | If krm-foyer is down, administrators and the cluster's own parts still work | Must |
+
 ### Long sessions with short tokens
 
 | | Requirement | When |
 | --- | --- | --- |
-| T1 | An ID token lives 10 minutes at most, and the API server refuses longer ones itself | Next |
+| T1 | ID tokens can be short, such as 10 minutes, and the API server refuses longer ones itself | Next |
 | T2 | A session still lasts a working day, because krm-foyer refreshes the token | Next |
 | T3 | Signing in on a phone does not end the session on the laptop | Next |
 | T4 | Someone who is disabled at the issuer loses access within one token life | Next |
 | T5 | Refresh tokens never reach the browser. Signing out revokes the one of that session | Next |
-| T6 | The API server refuses the token of a session that was signed out | Later, optional |
 
 ### Running it
 
@@ -86,7 +102,7 @@ the other.
 | L1, L2, the list | **Yes** | Some have a page for it | No |
 | T1, short tokens | No | Sets the time | **Refuses longer ones** |
 | T2 to T5, refresh | Does the refresh | **Decides** if each device has its own | No |
-| T6, refusing an ended session's token | Answers the question | No | **Asks it**, if configured |
+| K1 to K7, ending a token | **Answers the question** | No | **Asks it** |
 
 **Why the issuer alone is not enough.** Issuers that support *back-channel logout* send a message when a
 session ends. It arrives at one pod. The others still have to hear of it, and a copied cookie still has to
@@ -154,44 +170,63 @@ What it does have, from weak to strong:
 
 | | How | Limits |
 | --- | --- | --- |
-| **Only tokens for krm-foyer** | `audiences` in the authentication configuration. Our fixture does this | A leaked krm-foyer token still works |
-| **Only short tokens** (T1) | One rule: `claims.exp - claims.iat <= 600` | It works for those 10 minutes |
-| **Block one person or session** | A rule in the same file, which the API servers reload by themselves | By hand, on every API server. For emergencies |
-| **Ask a service on every request** (T6) | An [authorization webhook](https://kubernetes.io/docs/reference/access-authn-authz/webhook/) before RBAC, which can say no | See below |
+| **Only tokens for known clients** | `audiences` in the authentication configuration. Our fixture does this | A leaked token of such a client still works |
+| **Only short tokens** (T1) | One rule: `claims.exp - claims.iat <= 600` | It works for those 10 minutes, and `kubectl` then needs refresh |
+| **Block one person** | A rule in the same file, which the API servers reload by themselves | By hand, on every API server. For emergencies |
+| **Ask a service on every request** (K1 to K7) | An [authorization webhook](https://kubernetes.io/docs/reference/access-authn-authz/webhook/) before RBAC, which can say no | It has to be fast and up. See below |
 
-**The webhook is the callback.** Issuers with sessions put a session ID (`sid`) in the token. The API
-server can copy it to the user's `extra` fields and pass it to a webhook, which refuses a session that was
-signed out. krm-foyer's records could answer that. It is the only way to stop a leaked ID token at once.
+### The webhook
 
-It costs something:
+**How it would work.** This is a design from reading the source. It has not been run yet.
 
-- It needs control over the API server's settings, which many managed clusters do not give.
-- Our service would be in the path of every matching request. If it is down, those fail, or the check is skipped.
-- Answers are kept for 5 minutes unless that is turned off, and then each request costs a question.
-- Members of `system:masters` are never asked about.
-- It sees new requests only. Watches that are open go on; krm-foyer [checks those it serves](../bounds.md#the-recheck).
+1. The API server checks the token itself, as now. Its configuration copies four claims to the user's `extra`
+   fields: the issuer, the subject, the client, and when the token was issued.
+2. Before RBAC, it sends those to krm-foyer, which looks in Valkey.
+3. krm-foyer answers *no* if that session ended, or if the person signed out everywhere after the token was
+   issued. Otherwise it answers *no opinion*, and RBAC decides as always. It never answers *yes*.
 
-An *authentication* webhook cannot do this beside the built-in check: a token that one of them accepts is
-accepted. Changing the issuer's signing keys is no quick way out either: an API server keeps the keys it has
-until it meets a token with a key it does not know.
+**Person, client and time of issue name a token,** with any issuer and without its help. So this works with
+Dex as it is today. Signing in again gives a later time, and works at once.
 
-**So: T1 for everyone. T6 is an extra for people who run their own API server and need it.**
+**Refresh is the exception.** A `kubectl` that holds a refresh token gets a new, later token after the
+sign-out. For those, krm-foyer also has to remember the issuer's session ID (`sid`), which stays the same. Dex
+has that only with its experimental sessions. gitops-api's kubeconfig asks for no refresh token, so it is not
+affected.
 
-## Recommended order
+**An authorization webhook, not an authentication webhook.** The second would have to replace the API server's
+own check of the token, so krm-foyer would decide who people are. This one leaves that where it is (K5). Note
+that whoever takes over krm-foyer could make it answer *yes*, and the API server would believe it. So the
+webhook is a listener of its own, which only the API servers can reach.
 
-1. **Sessions in Valkey** (S1 to S5, L1, L2, R1 to R6), as [designed](logout-across-pods.md). It is needed with
-   every issuer, and waits for nothing else on this page.
-2. **Short tokens with refresh** (T1 to T5). Valkey makes this simpler than the
-   [present design](../live-access.md#part-2-refresh): the refresh token can stay on the server, encrypted
-   with a key that only the browser's cookie has. The two extra cookies of that
-   design go away, and so do most of their races. Two tabs that refresh at once still need a lock.
+| | Kubernetes 1.37 | kcp 0.34 |
+| --- | --- | --- |
+| Turned on by | A file, `--authorization-config` | Flags: `--authorization-webhook-config-file` |
+| Asked before RBAC | By its place in the file | **Only with `--authorization-order=Webhook,RBAC`.** By default RBAC goes first, and the webhook is not asked about what RBAC allows |
+| Which requests are sent | Only those that match a rule, so only people's own | All of them, kcp's internal ones too |
+| If krm-foyer does not answer | Our choice. *Deny* fits, since only people's own requests are sent (K7) | **The request goes on to RBAC.** An ended token then works again, and there is no setting for it |
+| How long an answer is kept | 30 seconds for *no opinion*, unless set shorter | The same, with a flag |
+
+- **Set the time an answer is kept to 5 seconds** (`unauthorizedTTL`). That bounds both the delay after a
+  sign-out and the number of questions.
+- **Members of `system:masters` are never asked about,** on either.
+- **New requests only.** A `kubectl get -w` that is open goes on until the API server ends it, after 30 to 60
+  minutes by default. krm-foyer [checks those it serves itself](../bounds.md#the-recheck).
+- **Managed clusters mostly do not allow these settings.** That is accepted: krm-foyer is for people who run
+  their own API server or kcp. Without the webhook it still works, and says what signing out then does not end.
+
+## The order
+
+1. **Sessions in Valkey, and the list** (S1 to S5, L1, L2, R1 to R6), as [designed](logout-across-pods.md).
+2. **The webhook** (K1 to K7), on the same Valkey. It starts with a trial on Kubernetes and on kcp, because the
+   section above is read and not tried.
 3. **Listen to the issuer's logout** (S6), for issuers that send it, and sign out there too (S7).
-4. **The API server's webhook** (T6), if someone asks for it.
+4. **Short tokens with refresh** (T1 to T5), for noticing disabled accounts. Valkey makes this simpler than the
+   [present design](../live-access.md#part-2-refresh): the refresh token can stay on the server, encrypted
+   with a key that only the browser's cookie has. The two extra cookies of that design go away, and so do most
+   of their races.
 
-## To decide
+## Still open
 
-1. **Go on with step 1 as designed?** Recommended: yes. Nothing found here changes it, apart from the
-   details added to the design.
-2. **Is refresh the step after that?** Recommended: yes, with 10-minute tokens and Keycloak as a second issuer
-   in the tests.
-3. **Is the webhook worth building?** Recommended: not now. Document the 10-minute rule first.
+1. **kcp goes on when the webhook is down.** Is that acceptable, with several krm-foyer pods, or do we ask kcp
+   for the configuration file that Kubernetes has? Recommended: accept it, write it down, and ask kcp.
+2. **A second issuer in our tests,** Keycloak, once we build refresh. Not before.

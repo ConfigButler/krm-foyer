@@ -85,8 +85,8 @@ of sessions. **More than one replica needs Valkey**: the chart refuses to instal
 - Valkey is one more thing to run, secure and update.
 - The first rollout that turns it on signs everyone out once, since their sessions have no record. Until
   the last old pod is gone, someone who signs in at an old pod may have to do it again.
-- The ID token itself is not taken back. If it leaks, the API server accepts it until it runs out, which
-  only [short tokens](session-requirements.md#what-the-kubernetes-api-server-can-do) limit.
+- The ID token itself is not taken back. If it leaks, the API server accepts it until it runs out. That is what
+  [the webhook](session-requirements.md#the-webhook) is for.
 
 ## How it was chosen
 
