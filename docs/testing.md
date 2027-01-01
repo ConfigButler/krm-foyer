@@ -126,6 +126,7 @@ bugs are here, where they are cheap to find:
   after it did the work, one that lost its data, a process that alone is cut off, and a logout that
   waits while the process stops. One that answers and refuses writes, with Valkey's own errors,
   takes nothing from anybody who is signed in, and nor do more requests than there are connections.
+  Connections that go silent, as when Valkey's node is lost, cost nobody their login or logout.
   What a logout confirms is a table: a session, a copy, an expired one, a cookie sealed with
   another key, none at all, hundreds. Of
   the records: one that was changed at any byte, sealed by another key, moved to another session,
@@ -433,8 +434,9 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   server completed each watch; bob's, and alice's in another browser, go on. Valkey is stopped: who is
   signed in goes on with their streams, a login is refused with a page that says why, a logout holds at
   its pod and says that it is not confirmed, and a third pod does not become ready; with Valkey back,
-  the logout holds everywhere and nobody had to do anything. Valkey is restarted twice under ten
-  requests a second, and every one is a 200. Valkey is emptied, and everyone signs in again. It is made
+  the logout holds everywhere and nobody had to do anything. Valkey is restarted, replaced, and taken
+  away without warning under ten requests a second, and every one is a 200; the first who sign in and
+  out at each pod afterwards can. Valkey is emptied, and everyone signs in again. It is made
   to refuse writes, as a primary without its replicas does, and everyone who is signed in goes on, at a
   pod that never saw them too.
   The attacks: as Valkey's administrator, alice's open record, bob's record, made-up ones and the index

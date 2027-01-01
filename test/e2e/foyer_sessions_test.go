@@ -301,7 +301,7 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 		works(ctx, signInWith(ctx, doors[1].browser(), bob).b)
 	}, SpecTimeout(6*time.Minute))
 
-	It("Valkey restarted, in order or not: nobody notices, and what had ended stays ended", func(ctx SpecContext) {
+	It("Valkey restarted or lost, in order or not: nobody notices, the first who sign in and out after it included, and what had ended stays ended", func(ctx SpecContext) {
 		ns := fx.namespace()
 		fx.grant(ns, aliceK8sName, "configmaps", "get", "list", "watch")
 		doors := each(ctx)
@@ -348,18 +348,51 @@ var _ = Describe("krm-foyer with its sessions in Valkey", Label("foyer", "sessio
 				"-o", "jsonpath={.items[*].status.containerStatuses[*].restartCount}")
 		}
 
+		// Every pod has written something just before, and so has an idle connection to this
+		// Valkey. firstAfter is the first at each pod that writes to the next one.
+		writeBefore := func() {
+			GinkgoHelper()
+			for _, d := range doors {
+				signInWith(ctx, d.browser(), bob)
+			}
+		}
+		firstAfter := func() {
+			GinkgoHelper()
+			for _, d := range doors {
+				signOut(ctx, signInWith(ctx, d.browser(), bob))
+			}
+		}
+
 		By("right after a sign-out, without saving: what it holds comes from the log that it writes as it goes")
+		writeBefore()
 		signOut(ctx, leaving)
 		during(func() {
 			before := restarts()
 			_, _, _ = fx.valkeyExec("admin", fx.valkeyPassword("admin"), "SHUTDOWN", "NOSAVE", "NOW") // which ends the command too
 			eventually(ctx, restarts).WithTimeout(time.Minute).ShouldNot(Equal(before))
 			fx.valkeyReady(ctx)
+			firstAfter()
 		})
 		By("replaced by another pod")
+		writeBefore()
 		during(func() {
 			fx.kubectl("-n", valkeyNamespace, "rollout", "restart", "deployment/valkey")
 			fx.valkeyReady(ctx)
+			firstAfter()
+		})
+		By("taken away at once, as when its node is lost")
+		writeBefore()
+		during(func() {
+			const named, ready = "{.items[*].metadata.name}", `{.items[*].status.conditions[?(@.type=="Ready")].status}`
+			pods := func(what string) string {
+				return fx.kubectl("-n", valkeyNamespace, "get", "pods", "-l", "app.kubernetes.io/name=valkey", "-o", "jsonpath="+what)
+			}
+			lost := pods(named)
+			fx.kubectl("-n", valkeyNamespace, "delete", "pod", lost, "--grace-period=0", "--force")
+			eventually(ctx, func() string { return pods(named + " " + ready) }).WithTimeout(time.Minute).
+				Should(And(Not(ContainSubstring(lost)), HaveSuffix(" True")))
+			fx.valkeyReady(ctx)
+			firstAfter()
 		})
 
 		goOn(ns, streams, watches)

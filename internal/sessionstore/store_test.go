@@ -345,6 +345,9 @@ type lossy struct {
 	lose atomic.Pointer[func() bool]
 	// answered is how many bytes the server has sent.
 	answered atomic.Int64
+	// gone is how many times the server was replaced by another at the same address. Whatever
+	// is sent on a connection from before that reaches nobody, and no answer says so.
+	gone atomic.Int64
 }
 
 func newLossy(t *testing.T, server string) *lossy {
@@ -374,6 +377,7 @@ func (l *lossy) pass(client net.Conn, server string) {
 		return
 	}
 	defer func() { _ = up.Close() }()
+	opened := l.gone.Load()
 	// The client sends a question and waits for the answer, so a question is in one piece.
 	var exec atomic.Bool
 	go func() {
@@ -383,6 +387,9 @@ func (l *lossy) pass(client net.Conn, server string) {
 			n, err := client.Read(in)
 			if err != nil {
 				return
+			}
+			if l.gone.Load() != opened {
+				continue
 			}
 			exec.Store(bytes.Contains(bytes.ToLower(in[:n]), []byte("\r\nexec\r\n")))
 			if _, err := up.Write(in[:n]); err != nil {
@@ -793,6 +800,75 @@ func restartBreaksNothing(t *testing.T, server, client *tls.Config) {
 	wantOpen(t, s, id, rec)
 	if err := s.End(t.Context(), id); err != nil {
 		t.Error(err)
+	}
+}
+
+// Valkey's node is lost, and another Valkey takes its address. The connections to the first lead
+// nowhere, and nothing says so: no reset, no end. Whatever comes first after that succeeds all
+// the same, however many such connections there are; and once they have been idle for some
+// seconds, it does not wait either.
+func TestConnectionsThatGoSilent(t *testing.T) {
+	laptop, phone := sessionstore.ID{Person: jane, Handle: "laptop"}, sessionstore.ID{Person: jane, Handle: "phone"}
+	for _, idle := range []time.Duration{0, 5500 * time.Millisecond} {
+		for what, do := range map[string]func(context.Context, *sessionstore.Store, sessionstore.Record) error{
+			"a login": func(ctx context.Context, s *sessionstore.Store, rec sessionstore.Record) error {
+				return s.Record(ctx, phone, rec)
+			},
+			"a question": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error {
+				_, err := s.Ask(ctx, laptop)
+				return err
+			},
+			"a logout": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error {
+				return s.End(ctx, laptop)
+			},
+			"a logout everywhere": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error {
+				_, err := s.EndAll(ctx, jane)
+				return err
+			},
+			"a list": func(ctx context.Context, s *sessionstore.Store, _ sessionstore.Record) error {
+				_, _, err := s.List(ctx, jane, 10)
+				return err
+			},
+			"when it was last used": func(ctx context.Context, s *sessionstore.Store, rec sessionstore.Record) error {
+				return s.Used(ctx, laptop, rec)
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, %v later", what, idle), func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				between := newLossy(t, f.server.Addr())
+				s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
+				rec := f.record(time.Hour)
+				f.mustRecord(s, laptop, rec)
+
+				// As many connections as there can be, for questions and for the rest.
+				const atOnce = 40
+				errs := make(chan error)
+				f.server.Server().SetPreHook(func(*server.Peer, string, ...string) bool { time.Sleep(time.Millisecond); return false })
+				for range atOnce {
+					go func() { _, err := s.Ask(t.Context(), laptop); errs <- err }()
+					go func() { _, _, err := s.List(t.Context(), joe, 1); errs <- err }()
+				}
+				for range 2 * atOnce {
+					if err := <-errs; err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.server.Server().SetPreHook(nil)
+				between.gone.Add(1)
+				time.Sleep(idle)
+
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				start := time.Now()
+				if err := do(ctx, s, rec); err != nil {
+					t.Error(err)
+				}
+				if took := time.Since(start); idle > 0 && took > 400*time.Millisecond {
+					t.Errorf("it took %v", took)
+				}
+			})
+		}
 	}
 }
 
