@@ -80,7 +80,8 @@ spec:
 ---
 # The backend has no use for the session cookie, so it never leaves Traefik on these
 # routes. An empty value removes the header. hello-web's tripwire refuses any request
-# with a cookie, so every spec through these routes checks this too.
+# with a cookie, so every spec through these routes checks this too. What it answers under the name
+# of krm-foyer's own header is removed too: this comes after the check, whose refusal keeps it.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -90,6 +91,8 @@ spec:
   headers:
     customRequestHeaders:
       Cookie: ""
+    customResponseHeaders:
+      Krm-Foyer-Interruption: ""
 ---
 # Traefik to hello-web is TLS, verified, as on the Gateway's route (BackendTLSPolicy).
 apiVersion: traefik.io/v1alpha1

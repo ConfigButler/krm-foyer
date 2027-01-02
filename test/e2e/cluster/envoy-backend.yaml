@@ -29,6 +29,11 @@ data:
         ssl_certificate_key /etc/workspaces/tls/tls.key;
         ssl_protocols TLSv1.3;
         location / { return 200 "BACKEND request=$request_uri method=$request_method identity=$http_krm_foyer_identity cookie=$cookie\n"; }
+        # A backend that answers in krm-foyer's words.
+        location = /public/copies {
+          add_header Krm-Foyer-Interruption CSRFProofRequired always;
+          return 403 "copied\n";
+        }
       }
     }
 ---

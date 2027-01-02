@@ -76,9 +76,11 @@ type fixture struct {
 	// nginxTransport reaches krm-foyer's name through docs/auth-check.md's nginx recipe
 	// (nginx-door.conf), in front of the main krm-foyer.
 	nginxTransport http.RoundTripper
+	nginxAddr      string
 	// envoyTransport reaches krm-foyer's name through docs/ingress.md's Gateway API recipe on
 	// Envoy Gateway (envoy-door.sh), in front of the main krm-foyer.
 	envoyTransport http.RoundTripper
+	envoyAddr      string
 	// guideTransport reaches the krm-foyer that docs/gateway-api.md leads to
 	// (gateway-guide.sh), a release of its own, under the same name.
 	guideTransport http.RoundTripper
@@ -256,7 +258,9 @@ func loadFixture() *fixture {
 		traefikTransport:       transportTo(env["FOYER_TRAEFIK_ADDR"]),
 		traefikAddr:            env["FOYER_TRAEFIK_ADDR"],
 		nginxTransport:         transportTo(env["FOYER_NGINX_ADDR"]),
+		nginxAddr:              env["FOYER_NGINX_ADDR"],
 		envoyTransport:         transportTo(env["FOYER_ENVOY_ADDR"]),
+		envoyAddr:              env["FOYER_ENVOY_ADDR"],
 		guideTransport:         transportTo(env["FOYER_GUIDE_ADDR"]),
 		pathTransport:          transportTo(env["FOYER_PATH_ADDR"]),
 		clustersTransport:      transportTo(env["FOYER_CLUSTERS_ADDR"]),

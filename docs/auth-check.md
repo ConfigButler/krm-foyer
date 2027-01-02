@@ -185,13 +185,15 @@ spec:
   serverName: krm-foyer.krm-foyer.svc
   rootCAs: [{ secret: krm-foyer-ca }]
 ---
-# The backend and the file server have no use for the session cookie.
+# The backend and the file server have no use for the session cookie. Nor can they answer as
+# krm-foyer. This comes after the check in every route below, so krm-foyer's own refusal keeps the header.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata: { name: no-cookie }
 spec:
   headers:
     customRequestHeaders: { Cookie: "" }
+    customResponseHeaders: { Krm-Foyer-Interruption: "" }
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -284,6 +286,11 @@ location /public/ {
     auth_request_set $foyer_identity $upstream_http_krm_foyer_identity;
     # Overwrites the browser's copy, with krm-foyer's or with nothing.
     proxy_set_header Krm-Foyer-Identity $foyer_identity;
+    # Says to the page's script that krm-foyer refused, and why. Without this, nginx answers a 403
+    # of its own, and the script cannot tell. What the backend says under that name is left out.
+    auth_request_set $foyer_interruption $upstream_http_krm_foyer_interruption;
+    add_header Krm-Foyer-Interruption $foyer_interruption always;
+    proxy_hide_header Krm-Foyer-Interruption;
     proxy_set_header Cookie "";
     proxy_pass http://voter-backend:8080;
 }
@@ -291,6 +298,10 @@ location /public/ {
 location /admin/ {
     auth_request /_check;
     error_page 401 = @login;
+    # As for /public/: says to the page's script that krm-foyer refused, and why.
+    auth_request_set $foyer_interruption $upstream_http_krm_foyer_interruption;
+    add_header Krm-Foyer-Interruption $foyer_interruption always;
+    proxy_hide_header Krm-Foyer-Interruption;
     proxy_set_header Cookie "";
     proxy_pass http://voter-web:8080;
 }
@@ -363,6 +374,9 @@ spec:
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+        # Only krm-foyer's own refusal has this, and Envoy answers that before it gets here.
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: { remove: [Krm-Foyer-Interruption] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
 ---
 # A domain backend that must know who the user is.
@@ -394,6 +408,8 @@ spec:
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie] }
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: { remove: [Krm-Foyer-Interruption] }
       backendRefs: [{ name: workspaces-api, port: 8443 }]
 ---
 # The backend believes the identity it is given, so only this Gateway's Envoy may reach it.
@@ -469,6 +485,11 @@ location ~ ^/teams/(?<foyer_cluster>[a-z0-9.-]+)/ {
     auth_request_set $foyer_identity $upstream_http_krm_foyer_identity;
     # Overwrites the browser's copy, with krm-foyer's or with nothing.
     proxy_set_header Krm-Foyer-Identity $foyer_identity;
+    # Says to the page's script that krm-foyer refused, and why. Without this, nginx answers a 403
+    # of its own, and the script cannot tell. What the backend says under that name is left out.
+    auth_request_set $foyer_interruption $upstream_http_krm_foyer_interruption;
+    add_header Krm-Foyer-Interruption $foyer_interruption always;
+    proxy_hide_header Krm-Foyer-Interruption;
     proxy_set_header Cookie "";
     proxy_pass http://voter-backend:8080;
 }
