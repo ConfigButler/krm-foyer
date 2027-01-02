@@ -1282,17 +1282,18 @@ func TestACrowdKeepsItsConnections(t *testing.T) {
 				time.Sleep(2 * time.Millisecond)
 				return false
 			})
-			var wg sync.WaitGroup
-			for range kind.atOnce {
-				wg.Go(func() {
-					for range each {
+			// Between the rounds nobody uses a connection.
+			for range each {
+				var wg sync.WaitGroup
+				for range kind.atOnce {
+					wg.Go(func() {
 						if err := calls[kind.call](t.Context(), s, id, rec); err != nil && !errors.Is(err, sessionstore.ErrEnded) {
 							t.Error(err)
 						}
-					}
-				})
+					})
+				}
+				wg.Wait()
 			}
-			wg.Wait()
 			if n := between.accepted.Load(); n > int64(kind.atOnce)+1 {
 				t.Errorf("%d calls, %d at once, opened %d connections", each*kind.atOnce, kind.atOnce, n)
 			}
