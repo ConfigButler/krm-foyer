@@ -602,7 +602,7 @@ func (a *Auth) Token(r *http.Request) (gate.Credential, *interruption.Interrupti
 			return gate.CauseSessionUnknown
 		}
 		return ""
-	}}, nil
+	}, SignedOut: func(ctx context.Context) bool { return a.cfg.Sessions.SignedOut(ctx, s) }}, nil
 }
 
 // refusal is the answer to a request the session manager did not let through. This

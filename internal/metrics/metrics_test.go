@@ -76,6 +76,8 @@ func TestNamesAsScraped(t *testing.T) {
 	m.StoreReachable(true)
 	m.LogoutsWaiting(3)
 	m.LogoutsLost(2)
+	m.TokenAnswer(TokenEnded, 0.0007)
+	m.TokenAnswer(TokenOpen, 0.02)
 	m.UnknownKeyCookie(CookieSession)
 	m.UnknownKeyCookie(CookieSession)
 	m.UnknownKeyCookie(CookieLogin)
@@ -87,7 +89,11 @@ func TestNamesAsScraped(t *testing.T) {
 	if strings.Contains(got, "krm_foyer_tls_certificate") {
 		t.Error("the scrape has a certificate's expiry before one is served")
 	}
+	if strings.Contains(got, "krm_foyer_token_webhook_certificate") {
+		t.Error("the scrape has the expiry of a webhook's certificate without one")
+	}
 	m.TLSCertificateExpiry(time.Unix(1_800_000_000, 0))
+	m.WebhookCertificateExpiry(time.Unix(1_900_000_000, 0))
 	got = scrape(t, m)
 	for _, want := range []string{
 		"# TYPE krm_foyer_interruptions_total counter",
@@ -139,6 +145,18 @@ func TestNamesAsScraped(t *testing.T) {
 		"krm_foyer_logouts_waiting 3",
 		"# TYPE krm_foyer_logouts_lost_total counter",
 		"krm_foyer_logouts_lost_total 2",
+		"# TYPE krm_foyer_token_webhook_answers_total counter",
+		`krm_foyer_token_webhook_answers_total{result="ended"} 1`,
+		`krm_foyer_token_webhook_answers_total{result="open"} 1`,
+		`krm_foyer_token_webhook_answers_total{result="no_token"} 0`,
+		`krm_foyer_token_webhook_answers_total{result="presumed"} 0`,
+		`krm_foyer_token_webhook_answers_total{result="unaccounted"} 0`,
+		`krm_foyer_token_webhook_answers_total{result="unknown"} 0`,
+		`krm_foyer_token_webhook_answers_total{result="invalid"} 0`,
+		"# TYPE krm_foyer_token_webhook_answer_duration_seconds histogram",
+		`krm_foyer_token_webhook_answer_duration_seconds_bucket{le="0.001"} 1`,
+		"# TYPE krm_foyer_token_webhook_certificate_expiry_timestamp_seconds gauge",
+		"krm_foyer_token_webhook_certificate_expiry_timestamp_seconds 1.9e+09",
 		"# TYPE krm_foyer_tls_certificate_expiry_timestamp_seconds gauge",
 		"krm_foyer_tls_certificate_expiry_timestamp_seconds 1.8e+09",
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 2`,
@@ -178,4 +196,6 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.StoreReachable(true)
 	m.LogoutsWaiting(1)
 	m.LogoutsLost(1)
+	m.TokenAnswer(TokenOpen, 1)
+	m.WebhookCertificateExpiry(time.Unix(1, 0))
 }

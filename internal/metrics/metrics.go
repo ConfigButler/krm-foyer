@@ -41,6 +41,9 @@ type Metrics struct {
 	storeWrites   *prometheus.GaugeVec
 	logoutsWait   *prometheus.GaugeVec
 	logoutsLost   *prometheus.CounterVec
+	tokenAnswers  *prometheus.CounterVec
+	tokenSeconds  prometheus.Histogram
+	webhookExpiry *prometheus.GaugeVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -116,6 +119,23 @@ const (
 	StoreEnded  = "ended"
 	StoreFailed = "failed"
 	StoreBusy   = "busy"
+)
+
+// What the token webhook answered an API server: the result label of
+// krm_foyer_token_webhook_answers_total. The first three are "no opinion", the others "denied".
+const (
+	// TokenNone: the question was not about a person's token.
+	TokenNone = "no_token"
+	TokenOpen = "open"
+	// TokenPresumed: the store cannot be asked, and said "open" not long ago.
+	TokenPresumed = "presumed"
+	TokenEnded    = "ended"
+	// TokenUnaccounted: from before the store's oldest entry, or older than any is kept.
+	TokenUnaccounted = "unaccounted"
+	// TokenUnknown: the store cannot be asked, and the token is not known here.
+	TokenUnknown = "unknown"
+	// TokenInvalid: the question could not be read.
+	TokenInvalid = "invalid"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -221,6 +241,20 @@ func New() *Metrics {
 			Help: "Logouts that were still waiting when krm-foyer stopped: a copy of those cookies works until its session " +
 				"expires. It counts in the last moment of a pod, so a scrape can miss it; the log has it too.",
 		}, nil),
+		tokenAnswers: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_token_webhook_answers_total",
+			Help: "Answers to an API server that asked whether a token was ended, by result. No opinion: no_token, open, or " +
+				"presumed while the session store cannot be asked. Denied: ended, unaccounted, unknown, or invalid.",
+		}, []string{"result"}),
+		tokenSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "krm_foyer_token_webhook_answer_duration_seconds",
+			Help:    "How long such an answer took. The request at the API server waits for it.",
+			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1},
+		}),
+		webhookExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_token_webhook_certificate_expiry_timestamp_seconds",
+			Help: "When the certificate of the token webhook expires, in seconds since 1970. Absent without the webhook.",
+		}, nil),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -246,6 +280,9 @@ func New() *Metrics {
 		m.storeWrites,
 		m.logoutsWait,
 		m.logoutsLost,
+		m.tokenAnswers,
+		m.tokenSeconds,
+		m.webhookExpiry,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
@@ -272,6 +309,9 @@ func New() *Metrics {
 	}
 	for _, result := range []string{StoreOpen, StoreEnded, StoreFailed, StoreBusy} {
 		m.storeAsked.WithLabelValues(result)
+	}
+	for _, result := range []string{TokenNone, TokenOpen, TokenPresumed, TokenEnded, TokenUnaccounted, TokenUnknown, TokenInvalid} {
+		m.tokenAnswers.WithLabelValues(result)
 	}
 	return m
 }
@@ -471,4 +511,21 @@ func (m *Metrics) LogoutsLost(n int) {
 		return
 	}
 	m.logoutsLost.WithLabelValues().Add(float64(n))
+}
+
+// TokenAnswer counts one answer of the token webhook, which took seconds.
+func (m *Metrics) TokenAnswer(result string, seconds float64) {
+	if m == nil {
+		return
+	}
+	m.tokenAnswers.WithLabelValues(result).Inc()
+	m.tokenSeconds.Observe(seconds)
+}
+
+// WebhookCertificateExpiry records when the certificate the token webhook now serves expires.
+func (m *Metrics) WebhookCertificateExpiry(at time.Time) {
+	if m == nil {
+		return
+	}
+	m.webhookExpiry.WithLabelValues().Set(float64(at.Unix()))
 }

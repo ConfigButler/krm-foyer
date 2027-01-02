@@ -11,8 +11,6 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
-
-	"github.com/ConfigButler/krm-foyer/internal/metrics"
 )
 
 // Interval is how often the files are read again. The kubelet takes up to a minute or so
@@ -28,8 +26,9 @@ type Config struct {
 	// CertFile and KeyFile are PEM: the certificate with its chain, and its private key.
 	CertFile, KeyFile string
 	Logger            *slog.Logger
-	// Metrics may be nil.
-	Metrics *metrics.Metrics
+	// Expires hears when the certificate being served expires, at first and at each renewal.
+	// Nil tells nobody.
+	Expires func(time.Time)
 }
 
 // Certificate is the pair being served: always one that was read whole and fits together.
@@ -106,5 +105,7 @@ func (c *Certificate) read() (*tls.Certificate, error) {
 
 func (c *Certificate) use(pair *tls.Certificate) {
 	c.current.Store(pair)
-	c.cfg.Metrics.TLSCertificateExpiry(pair.Leaf.NotAfter)
+	if c.cfg.Expires != nil {
+		c.cfg.Expires(pair.Leaf.NotAfter)
+	}
 }

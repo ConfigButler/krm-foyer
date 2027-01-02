@@ -322,6 +322,9 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 	case apierrors.IsUnauthorized(err):
 		m.SubjectReview(metrics.SubjectRefused)
 		return nil, gateway.Unauthenticated("the API server does not accept this session's token")
+	case apierrors.IsForbidden(err) && cred.HasSignedOut(ctx):
+		m.SubjectReview(metrics.SubjectRefused)
+		return nil, gateway.Unauthenticated("you have signed out")
 	default:
 		m.SubjectReview(metrics.SubjectError)
 		u.streams.logger.Warn("could not find who a shared stream's caller is", "cause", upstreamerr.Class(err))

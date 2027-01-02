@@ -1,0 +1,506 @@
+package session
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
+)
+
+// newTokens is newRecorded with pods that answer API servers, and have for longer than any
+// token lasts.
+func newTokens(t *testing.T) *recorded {
+	t.Helper()
+	f := newRecorded(t)
+	f.lifetime = 24 * time.Hour
+	f.running()
+	f.advance(2 * f.lifetime)
+	return f
+}
+
+// jwt is a token with these claims. Nobody here checks its signature: krm-foyer did at login.
+func jwt(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "e30." + base64.RawURLEncoding.EncodeToString(raw) + ".sig"
+}
+
+// signsIn is a login of s with a token that has this jti, and what an API server says of it.
+func (f *recorded) signsIn(s Session, jti string) (Session, Token) {
+	f.t.Helper()
+	now := f.clock.Now()
+	claims := map[string]any{"iss": s.Issuer, "sub": s.Subject, "aud": "krm-foyer", "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
+	if jti != "" {
+		claims["jti"] = jti
+	}
+	s.IDToken, s.TokenExpiry = jwt(f.t, claims), now.Add(time.Hour)
+	return s, Token{Issuer: s.Issuer, Subject: s.Subject, Client: "krm-foyer", ID: jti, Issued: now}
+}
+
+// kubectl is a token that somebody got without krm-foyer.
+func (f *recorded) kubectl(s Session, jti string) Token {
+	return Token{Issuer: s.Issuer, Subject: s.Subject, Client: "kubectl", ID: jti, Issued: f.clock.Now()}
+}
+
+// says asks as the webhook does.
+func (p pod) says(t *testing.T, tok Token) Standing {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
+	defer cancel()
+	return p.m.Token(ctx, tok)
+}
+
+func wantStanding(t *testing.T, what string, p pod, tok Token, want Standing) {
+	t.Helper()
+	if got := p.says(t, tok); got != want {
+		t.Errorf("%s: %d, want %d", what, got, want)
+	}
+}
+
+func (p pod) everywhere(t *testing.T, cookie *http.Cookie) error {
+	t.Helper()
+	return p.m.EndEverywhere(httptest.NewRecorder(), request(http.MethodPost, cookie), p.mustLookup(t, cookie))
+}
+
+// K1, K2 and K3 as a process tells them, and every other process with it.
+func TestTokensOfEndedSessions(t *testing.T) {
+	for _, jti := range []bool{true, false} {
+		t.Run(fmt.Sprintf("jti %v", jti), func(t *testing.T) {
+			f := newTokens(t)
+			one, other := f.running(), f.running()
+			id := func(name string) string {
+				if jti {
+					return name
+				}
+				f.advance(time.Second) // then the time names it
+				return ""
+			}
+			laptop, laptopToken := f.signsIn(one.user(), id("laptop"))
+			laptopCookie := one.start(t, laptop)
+			phone, phoneToken := f.signsIn(one.user(), id("phone"))
+			phoneCookie := one.start(t, phone)
+			bob, bobToken := f.signsIn(one.bob(), id("bob"))
+			one.start(t, bob)
+			kubectl := f.kubectl(laptop, id("kubectl"))
+			for _, p := range []pod{one, other} {
+				for what, tok := range map[string]Token{"the laptop's": laptopToken, "the phone's": phoneToken, "bob's": bobToken, "kubectl's": kubectl} {
+					wantStanding(t, what, p, tok, TokenOpen)
+				}
+			}
+
+			if confirmed, _ := one.end(laptopCookie); !confirmed {
+				t.Fatal("the logout is not confirmed")
+			}
+			for _, p := range []pod{one, other, f.running()} {
+				wantStanding(t, "the laptop's, after its logout", p, laptopToken, TokenEnded)
+				for what, tok := range map[string]Token{"the phone's": phoneToken, "bob's": bobToken, "kubectl's": kubectl} {
+					wantStanding(t, what+", after the laptop's logout", p, tok, TokenOpen)
+				}
+			}
+
+			if err := other.everywhere(t, phoneCookie); err != nil {
+				t.Fatal(err)
+			}
+			if jti {
+				id = func(name string) string { return name }
+			}
+			again, againToken := f.signsIn(one.user(), id("again"))
+			one.start(t, again)
+			for _, p := range []pod{one, other, f.running()} {
+				for what, tok := range map[string]Token{"the laptop's": laptopToken, "the phone's": phoneToken, "kubectl's": kubectl} {
+					wantStanding(t, what+", after everywhere", p, tok, TokenEnded)
+				}
+				wantStanding(t, "bob's, after everywhere", p, bobToken, TokenOpen)
+				wantStanding(t, "the new login's", p, againToken, TokenOpen)
+			}
+		})
+	}
+}
+
+// An API server that does not pass the jti on asks by time, whatever the token has.
+func TestATokenWithoutItsID(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "jti")
+	cookie := p.start(t, s)
+	tok.ID = ""
+	wantStanding(t, "before", p, tok, TokenOpen)
+	p.end(cookie)
+	wantStanding(t, "after", p, tok, TokenEnded)
+	wantStanding(t, "after, elsewhere", f.running(), tok, TokenEnded)
+}
+
+// Which client a token was issued to is found out here as an API server is configured to.
+func TestClientOf(t *testing.T) {
+	for _, c := range []struct{ claims, want string }{
+		{`{"aud":"a"}`, "a"}, {`{"aud":["a"]}`, "a"}, {`{"aud":["a","b"]}`, ""}, {`{}`, ""}, {`{"aud":[]}`, ""},
+		{`{"aud":["a","b"],"azp":"b"}`, "b"}, {`{"aud":"a","azp":"a"}`, "a"}, {`{"aud":"a","azp":"b"}`, ""},
+		{`{"aud":"a","azp":7}`, ""}, {`{"aud":[{"x":1}],"azp":"a"}`, ""}, {`{"aud":7}`, ""},
+	} {
+		var claims map[string]any
+		if err := json.Unmarshal([]byte(c.claims), &claims); err != nil {
+			t.Fatal(err)
+		}
+		if got := clientOf(claims["azp"], claims["aud"]); got != c.want {
+			t.Errorf("clientOf(%s) = %q, want %q", c.claims, got, c.want)
+		}
+	}
+}
+
+// What an API server says of iat is without a fraction.
+func TestATokenIssuedWithinASecond(t *testing.T) {
+	at := time.Unix(1798800000, 0)
+	got := tokenOf(jwt(t, map[string]any{"jti": "x", "iat": 1798800000.9, "exp": 1798803600.5, "aud": "krm-foyer"}))
+	want := sessionstore.Token{ByID: sessionstore.NameToken("x", "", at), ByTime: sessionstore.NameToken("", "krm-foyer", at), Issued: 1798800000, Expires: 1798803600}
+	if got != want {
+		t.Errorf("tokenOf = %+v, want %+v", got, want)
+	}
+	for _, bad := range []string{"", "a.b", "a.%.c", "a.e30.c", jwt(t, map[string]any{"iat": "1798800000", "exp": 1798803600})} {
+		if got := tokenOf(bad); got != (sessionstore.Token{}) {
+			t.Errorf("tokenOf(%q) = %+v", bad, got)
+		}
+	}
+}
+
+// A session that is over leaves a token that is not, if the token lasts longer. Signing out ends
+// that too.
+func TestALogoutAfterTheSession(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "long")
+	now := f.clock.Now()
+	s.TokenExpiry = now.Add(20 * time.Hour)
+	s.IDToken = jwt(t, map[string]any{"jti": "long", "iat": now.Unix(), "exp": s.TokenExpiry.Unix()})
+	cookie := p.start(t, s)
+	f.advance(maxAge + time.Minute)
+	wantStanding(t, "after its session", p, tok, TokenOpen)
+	if confirmed, _ := p.end(cookie); !confirmed {
+		t.Error("the logout is not confirmed")
+	}
+	wantStanding(t, "after the logout", f.running(), tok, TokenEnded)
+}
+
+// An issuer that gives out the same token at the next login: the session that began with it goes
+// on, though it replaces one with that token.
+func TestTheSameTokenAgain(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "same")
+	first := p.start(t, s)
+	second := p.start(t, s, first)
+	wantStanding(t, "in its second session", p, tok, TokenOpen)
+	wantStanding(t, "in its second session, elsewhere", f.running(), tok, TokenOpen)
+	p.end(second)
+	wantStanding(t, "after that one", p, tok, TokenEnded)
+	p.start(t, s)
+	wantStanding(t, "in a third", p, tok, TokenOpen)
+}
+
+// While the store cannot be asked: what this process saw open goes on for a while, what it ended
+// has ended, and what it does not know is refused.
+func TestTokensWhileTheStoreIsDown(t *testing.T) {
+	f := newTokens(t)
+	p, other := f.running(), f.running()
+	s, leaves := f.signsIn(p.user(), "leaves")
+	cookie := p.start(t, s)
+	seen, unseen := f.kubectl(s, "seen"), f.kubectl(s, "unseen")
+	wantStanding(t, "one it sees", p, seen, TokenOpen)
+	wantStanding(t, "the same elsewhere", other, seen, TokenOpen)
+	wantStanding(t, "one that ends", other, leaves, TokenOpen)
+
+	p.way.breakIt()
+	wantStanding(t, "one it saw", p, seen, TokenPresumed)
+	wantStanding(t, "one it did not see", p, unseen, TokenUnknown)
+	if confirmed, _ := p.end(cookie); confirmed {
+		t.Error("a logout that the store does not know of is confirmed")
+	}
+	wantStanding(t, "one it ended", p, leaves, TokenEnded)
+	wantStanding(t, "the same, where nobody knows yet", other, leaves, TokenOpen)
+
+	f.advance(storeGrace - time.Second)
+	wantStanding(t, "one it saw just within the time", p, seen, TokenPresumed)
+	f.advance(time.Second)
+	wantStanding(t, "one it saw too long ago", p, seen, TokenUnknown)
+	wantStanding(t, "one it ended, later", p, leaves, TokenEnded)
+
+	p.way.repair()
+	eventually(t, "the logout is written", func() bool { return p.metric(t, "krm_foyer_logouts_waiting 0") })
+	wantStanding(t, "the one that ended, elsewhere", other, leaves, TokenEnded)
+	eventually(t, "the store is asked again", func() bool { return p.says(t, unseen) == TokenOpen })
+}
+
+// krm-foyer stops during a sign-out. What the store did not hear of is told to it before the end.
+func TestTokensOfAPodThatStops(t *testing.T) {
+	f := newTokens(t)
+	p := f.pod()
+	s, tok := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	p.way.breakIt()
+	p.end(cookie)
+	p.way.repair()
+	p.m.Finish(t.Context())
+	wantStanding(t, "at a pod that starts later", f.running(), tok, TokenEnded)
+}
+
+// A sign-out everywhere at this process says nothing of which tokens it ended. None that was
+// open before counts as open if the store goes down right after it.
+func TestEverywhereAndThenDown(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	wantStanding(t, "before", p, kubectl, TokenOpen)
+	if err := p.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	p.way.breakIt()
+	wantStanding(t, "after", p, kubectl, TokenUnknown)
+}
+
+// A sign-out overtakes an answer that is still under way. It does not count as a yes, now or
+// when the store goes down.
+func TestASignOutOvertakesAnAnswerAboutAToken(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	writes := f.pod()
+	p.way.hold()
+	var wg sync.WaitGroup
+	said := make([]Standing, 2)
+	for i, asked := range []Token{tok, kubectl} {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(t.Context(), askTimeout)
+			defer cancel()
+			said[i] = p.m.Token(ctx, asked)
+		})
+	}
+	eventually(t, "the answers are on their way", func() bool { return p.way.holds() >= 2 })
+	// At this process as far as what it knows goes, and with a way of its own to the store.
+	p.m.records.mu.Lock()
+	p.m.records.endToken(p.m.records.withToken(s))
+	p.m.records.mu.Unlock()
+	if err := writes.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	p.way.release()
+	wg.Wait()
+	if said[0] != TokenEnded {
+		t.Errorf("the answer about the token that ended here meanwhile is %d", said[0])
+	}
+	wantStanding(t, "the same, asked anew", p, tok, TokenEnded)
+	wantStanding(t, "kubectl's, asked anew", p, kubectl, TokenEnded)
+}
+
+// A store that hangs, or answers slowly: there is an answer in time, every time.
+func TestTokensWithAStoreThatHangs(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	seen, unseen := f.kubectl(s, "seen"), f.kubectl(s, "unseen")
+	wantStanding(t, "before", p, seen, TokenOpen)
+	p.way.hold()
+	defer p.way.release()
+	for range 5 {
+		for tok, want := range map[Token]Standing{seen: TokenPresumed, unseen: TokenUnknown} {
+			start := time.Now()
+			wantStanding(t, tok.ID, p, tok, want)
+			if took := time.Since(start); took > 950*time.Millisecond {
+				t.Errorf("the answer took %v", took)
+			}
+		}
+	}
+	start := time.Now()
+	wantStanding(t, "once it is known to hang", p, seen, TokenPresumed)
+	if took := time.Since(start); took > 50*time.Millisecond {
+		t.Errorf("the answer took %v, and nobody had to wait for the store", took)
+	}
+}
+
+// Every question about one token that comes while another is under way shares the next one. A
+// token that ended elsewhere before a question came is never open in its answer.
+func TestACrowdThatUsesOneToken(t *testing.T) {
+	f := newTokens(t)
+	p, other := f.running(), f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := other.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	stop := crowd(t, 200, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		defer cancel()
+		p.m.Token(ctx, kubectl)
+	})
+	time.Sleep(300 * time.Millisecond)
+	if err := other.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if got := p.says(t, kubectl); got != TokenEnded {
+			t.Fatalf("after signing out everywhere the token is %d", got)
+		}
+	}
+	stop()
+}
+
+// K4. What is in use is on the list of its person, and written every few minutes, not each time.
+func TestClientsOfAPerson(t *testing.T) {
+	f := newTokens(t)
+	p, other := f.running(), f.running()
+	s, own := f.signsIn(p.user(), "own")
+	cookie := p.start(t, s)
+	session := p.mustLookup(t, cookie)
+	bob, _ := f.signsIn(p.bob(), "bob")
+	bobs := p.mustLookup(t, p.start(t, bob))
+	kubectl := f.kubectl(s, "kubectl")
+	since := kubectl.Issued
+	list := func(p pod, s Session) string {
+		t.Helper()
+		clients, asked, err := p.m.Clients(s)
+		if err != nil || !asked {
+			t.Fatalf("Clients = %v, %v", asked, err)
+		}
+		var lines []string
+		for _, c := range clients {
+			lines = append(lines, fmt.Sprintf("%s since %v used %v", c.Client, c.Issued.Sub(since), c.Used.Sub(since)))
+		}
+		return strings.Join(lines, "; ")
+	}
+	if got := list(p, session); got != "" {
+		t.Errorf("before anything was used: %q", got)
+	}
+	writes := f.asked("ZADD")
+	for range 20 {
+		wantStanding(t, "kubectl's", p, kubectl, TokenOpen)
+		wantStanding(t, "the session's own", p, own, TokenOpen)
+	}
+	eventually(t, "kubectl is on the list", func() bool { return list(other, session) == "kubectl since 0s used 0s" })
+	if got := list(other, bobs); got != "" {
+		t.Errorf("somebody else sees %q", got)
+	}
+	f.advance(usedEvery - time.Second)
+	wantStanding(t, "kubectl's", p, kubectl, TokenOpen)
+	time.Sleep(50 * time.Millisecond)
+	if n := writes(); n != 1 {
+		t.Errorf("it was written %d times within five minutes, want once", n)
+	}
+	f.advance(time.Second)
+	wantStanding(t, "kubectl's", p, kubectl, TokenOpen)
+	eventually(t, "the list says when it was last used", func() bool { return list(p, session) == "kubectl since 0s used 5m0s" })
+
+	p.way.breakIt()
+	if _, asked, err := p.m.Clients(session); !errors.Is(err, ErrUnavailable) || !asked {
+		t.Errorf("without the store: %v, %v", asked, err)
+	}
+	p.way.repair()
+}
+
+// SignedOut is for a refusal of the API server: is it because the user signed out?
+func TestSignedOut(t *testing.T) {
+	f := newTokens(t)
+	p, other := f.running(), f.running()
+	begin := func(jti string) (*http.Cookie, Session) {
+		s, _ := f.signsIn(p.user(), jti)
+		cookie := p.start(t, s)
+		return cookie, p.mustLookup(t, cookie)
+	}
+	cookie, s := begin("one")
+	if p.m.SignedOut(t.Context(), s) {
+		t.Error("an open session has signed out")
+	}
+	other.end(cookie)
+	if !p.m.SignedOut(t.Context(), s) {
+		t.Error("a session that ended elsewhere has not signed out")
+	}
+	// The session goes on, and its token does not: the store knows nothing of the token, as it is
+	// of a pod that did not answer API servers yet.
+	old := *f
+	old.lifetime = 0
+	before := old.running()
+	signs, _ := f.signsIn(before.user(), "")
+	f.server.Del("foyer:tokens-since")
+	s = before.mustLookup(t, before.start(t, signs))
+	if !p.m.SignedOut(t.Context(), s) {
+		t.Error("a session whose token is refused has not signed out")
+	}
+	if before.m.SignedOut(t.Context(), s) {
+		t.Error("where nobody asks about tokens, the session has signed out")
+	}
+	_, s = begin("two")
+	p.way.breakIt()
+	if p.m.SignedOut(t.Context(), s) {
+		t.Error("without the store, an open session has signed out")
+	}
+}
+
+// What is remembered of tokens has an end, whoever makes them up.
+func TestTokensAreForgotten(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s := p.user()
+	for i := range 100 {
+		p.says(t, f.kubectl(s, fmt.Sprint(i)))
+	}
+	count := func() int {
+		p.m.records.mu.Lock()
+		defer p.m.records.mu.Unlock()
+		return len(p.m.records.tokens)
+	}
+	if n := count(); n != 100 {
+		t.Fatalf("%d tokens are remembered, want 100", n)
+	}
+	f.advance(f.lifetime + 2*tokenSlack)
+	p.says(t, f.kubectl(s, "later"))
+	if n := count(); n != 1 {
+		t.Errorf("%d tokens are remembered after all but one expired", n)
+	}
+	p.m.records.mu.Lock()
+	for i := range maxTokens {
+		p.m.records.knownToken(tokenKey{"x", fmt.Sprint(i)}, f.clock.Now().Add(time.Hour))
+	}
+	p.m.records.mu.Unlock()
+	if n := count(); n != maxTokens {
+		t.Errorf("%d tokens are remembered, want %d at most", n, maxTokens)
+	}
+	// One beyond that is asked about like any other, and one that ends here is always remembered.
+	wantStanding(t, "one too many", p, f.kubectl(s, "one too many"), TokenOpen)
+	ends, tok := f.signsIn(s, "ends")
+	cookie := p.start(t, ends)
+	p.way.breakIt()
+	p.end(cookie)
+	wantStanding(t, "one that ended here", p, tok, TokenEnded)
+}
+
+// Without API servers that ask, nothing is known of tokens, and nothing is written about them.
+func TestWithoutAWebhook(t *testing.T) {
+	f := newRecorded(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	wantStanding(t, "any token", p, tok, TokenUnknown)
+	if _, asked, err := p.m.Clients(p.mustLookup(t, cookie)); asked || err != nil {
+		t.Errorf("Clients = %v, %v", asked, err)
+	}
+	if err := p.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	if left := f.server.Keys(); len(left) != 0 {
+		t.Errorf("the store holds %q", left)
+	}
+	if _, err := New(Config{Keys: testKeys(), Origin: origin, AbsoluteTimeout: maxAge, TokenLifetime: time.Hour}); err == nil {
+		t.Error("a Manager answers API servers without a store")
+	}
+}

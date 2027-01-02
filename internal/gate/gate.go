@@ -48,6 +48,16 @@ type Credential struct {
 	// when that cannot be told before ctx ends. Every open response asks it once per
 	// session-check interval, and is cut short when it returns a cause. Nil counts as ended.
 	Live func(ctx context.Context) Cause
+	// SignedOut, if there is one, is what HasSignedOut asks.
+	SignedOut func(ctx context.Context) bool
+}
+
+// HasSignedOut reports whether the session ended, or its token did, so that the API server
+// refuses whatever is asked with it (docs/token-webhook.md). It asks the session store anew. So
+// it is for who was refused by the API server, and has to tell the browser whether signing in
+// again helps. It is false also if nobody can say.
+func (c Credential) HasSignedOut(ctx context.Context) bool {
+	return c.SignedOut != nil && c.SignedOut(ctx)
 }
 
 // LogValue keeps the token and the session out of a log line that is handed a

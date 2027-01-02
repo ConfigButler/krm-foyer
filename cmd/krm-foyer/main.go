@@ -33,6 +33,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/session"
 	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 	"github.com/ConfigButler/krm-foyer/internal/stream"
+	"github.com/ConfigButler/krm-foyer/internal/tokenwebhook"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -62,9 +63,16 @@ type config struct {
 	// metricsListen is where /metrics is served, apart from the origin. Empty
 	// serves no metrics.
 	metricsListen string
+	// webhook is nil when no API server asks about tokens.
+	webhook *webhookConfig
 	// login is nil when no sign-in is configured: krm-foyer then serves its start
 	// page and probes only.
 	login *loginConfig
+}
+
+// webhookConfig is the listener for API servers that ask whether a token was ended.
+type webhookConfig struct {
+	listen, tlsCert, tlsKey, clientCA string
 }
 
 // loginConfig is sign-in and the API half. They come together, because the API
@@ -109,6 +117,8 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		apiPath, clusterNames          string
 		sharedQPS                      float64
 		valkey                         valkeyFlags
+		webhook                        webhookConfig
+		tokenLifetime                  time.Duration
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
 	fs.StringVar(&cfg.tlsCert, "tls-cert-file", "", "serve TLS with this certificate (PEM); needs -tls-key-file. A renewed pair is served without a restart")
@@ -139,6 +149,15 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		"what the name of every key in Valkey starts with; one for each krm-foyer that shares a Valkey")
 	fs.BoolVar(&valkey.tls, "valkey-tls", true, "connect to Valkey with TLS, and check its certificate and name; =false sends the password in the clear")
 	fs.StringVar(&valkey.caFile, "valkey-ca-file", "", "the CA certificates (PEM) that sign Valkey's certificate, instead of the system's")
+	fs.StringVar(&webhook.listen, "webhook-listen", "",
+		"address on which API servers ask whether a token was ended by signing out, never the one browsers use; empty answers nobody. "+
+			"It needs -valkey-address and the other -webhook flags. See docs/token-webhook.md")
+	fs.StringVar(&webhook.tlsCert, "webhook-tls-cert-file", "", "the certificate (PEM) to serve -webhook-listen with. A renewed pair is served without a restart")
+	fs.StringVar(&webhook.tlsKey, "webhook-tls-key-file", "", "the private key for -webhook-tls-cert-file (PEM)")
+	fs.StringVar(&webhook.clientCA, "webhook-client-ca-file", "",
+		"the CA certificates (PEM) of the API servers' client certificates: whoever has one of theirs may ask, and nobody else")
+	fs.DurationVar(&tokenLifetime, "webhook-token-lifetime", DefaultTokenLifetime,
+		"how long the issuer's ID tokens last at most; one that was issued longer ago is refused")
 	fs.StringVar(&loginFile, "login-config-file", "",
 		"a YAML file of extra authorization parameters for the issuer and the claims /auth/session shows; "+
 			"see docs/design.md, \"Login parameters\"")
@@ -210,6 +229,9 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		if valkey != (valkeyFlags{keyPrefix: valkey.keyPrefix, tls: valkey.tls}) {
 			return config{}, errors.New("the -valkey flags need the sign-in flags too")
 		}
+		if webhook != (webhookConfig{}) {
+			return config{}, errors.New("the -webhook flags need the sign-in flags too")
+		}
 		return cfg, nil // no sign-in and no API proxy: the start page and probes only
 	case len(missing) > 0:
 		slices.Sort(missing)
@@ -276,6 +298,24 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	// Where open sessions are recorded.
 	if login.store, err = valkey.config(readFile); err != nil {
 		return config{}, err
+	}
+
+	// Where API servers ask about tokens.
+	if webhook != (webhookConfig{}) {
+		if webhook.listen == "" || webhook.tlsCert == "" || webhook.tlsKey == "" || webhook.clientCA == "" {
+			return config{}, errors.New("-webhook-listen, -webhook-tls-cert-file, -webhook-tls-key-file and -webhook-client-ca-file go together")
+		}
+		if login.store == nil {
+			return config{}, errors.New("-webhook-listen needs -valkey-address: without it nobody knows which tokens were ended")
+		}
+		if webhook.listen == cfg.listen || webhook.listen == cfg.metricsListen {
+			return config{}, errors.New("-webhook-listen needs an address of its own")
+		}
+		if tokenLifetime < time.Minute {
+			return config{}, fmt.Errorf("-webhook-token-lifetime must be a minute at least, got %v", tokenLifetime)
+		}
+		cfg.webhook = &webhook
+		login.sessions.TokenLifetime, login.store.TokenLifetime = tokenLifetime, tokenLifetime
 	}
 
 	// The bounds every request through the API half is held to.
@@ -368,6 +408,10 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	cfg.login = login
 	return cfg, nil
 }
+
+// DefaultTokenLifetime is the -webhook-token-lifetime when none is given: what Dex gives an ID
+// token by default, and longer than most issuers do.
+const DefaultTokenLifetime = 24 * time.Hour
 
 // valkeyFlags are the -valkey flags as they were given.
 type valkeyFlags struct {
@@ -524,11 +568,27 @@ func run(cfg config, logger *slog.Logger) error {
 	if cfg.tlsCert != "" {
 		// Before anything listens: with no certificate to fall back on, a bad one stops
 		// krm-foyer.
-		cert, err := servingcert.New(servingcert.Config{CertFile: cfg.tlsCert, KeyFile: cfg.tlsKey, Logger: logger, Metrics: m})
+		cert, err := servingcert.New(servingcert.Config{CertFile: cfg.tlsCert, KeyFile: cfg.tlsKey, Logger: logger, Expires: m.TLSCertificateExpiry})
 		if err != nil {
 			return err
 		}
 		srv.TLSConfig.GetCertificate = cert.GetCertificate
+		go cert.Run(ctx)
+	}
+	var webhookSrv *http.Server
+	if cfg.webhook != nil {
+		cert, err := servingcert.New(servingcert.Config{CertFile: cfg.webhook.tlsCert, KeyFile: cfg.webhook.tlsKey,
+			Logger: logger, Expires: m.WebhookCertificateExpiry})
+		if err != nil {
+			return fmt.Errorf("the token webhook: %w", err)
+		}
+		webhookSrv, err = tokenwebhook.NewServer(tokenwebhook.ServerConfig{
+			Address: cfg.webhook.listen, Certificate: cert.GetCertificate, ClientCAFile: cfg.webhook.clientCA, Logger: logger,
+			Handler: tokenwebhook.New(tokenwebhook.Config{Tokens: foyer.sessions, Logger: logger, Metrics: m}),
+		})
+		if err != nil {
+			return fmt.Errorf("the token webhook: %w", err)
+		}
 		go cert.Run(ctx)
 	}
 	go foyer.discover(ctx)
@@ -541,7 +601,7 @@ func run(cfg config, logger *slog.Logger) error {
 
 	// Either listener failing stops krm-foyer: running without the metrics it was
 	// configured to serve would hide that they are missing.
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 
 	// Metrics have a listener of their own, never the origin, where any page could
 	// read them. Plain HTTP: what they say is counts, and the deployment keeps the
@@ -561,9 +621,17 @@ func run(cfg config, logger *slog.Logger) error {
 		}()
 	}
 
+	if webhookSrv != nil {
+		go func() {
+			if err := webhookSrv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+				errs <- fmt.Errorf("the token webhook: %w", err)
+			}
+		}()
+	}
+
 	go func() {
 		logger.Info("krm-foyer listening", "addr", cfg.listen, "version", version,
-			"tls", cfg.tlsCert != "", "login", cfg.login != nil)
+			"tls", cfg.tlsCert != "", "login", cfg.login != nil, "token_webhook", cfg.webhook != nil)
 		if cfg.tlsCert != "" {
 			// No files: GetCertificate has them.
 			errs <- srv.ListenAndServeTLS("", "")
@@ -582,6 +650,11 @@ func run(cfg config, logger *slog.Logger) error {
 	// default) before killing the pod, so stop well inside that.
 	stopBy, cancel := context.WithTimeout(context.Background(), shutdownDrain+shutdownTimeout)
 	defer cancel()
+	if webhookSrv != nil {
+		// At once: an API server holds one connection, and goes to another pod when this one says
+		// that it ends. What it has asked is still answered.
+		go func() { _ = webhookSrv.Shutdown(stopBy) }()
+	}
 	shutdown(srv, endRequests, shutdownDrain, shutdownTimeout, logger)
 	if foyer.sessions != nil {
 		// Only now: until its last request was answered, this pod could still handle a

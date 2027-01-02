@@ -30,6 +30,8 @@ type recorded struct {
 	t      *testing.T
 	server *miniredis.Miniredis
 	clock  *clock
+	// lifetime is the TokenLifetime of the pods.
+	lifetime time.Duration
 }
 
 func newRecorded(t *testing.T) *recorded {
@@ -58,13 +60,13 @@ func (f *recorded) pod() pod {
 	f.t.Helper()
 	p := pod{way: newWay(f.t, f.server.Addr()), metrics: metrics.New(), logs: &syncBuffer{}}
 	store, err := sessionstore.New(sessionstore.Config{Address: p.way.addr, KeyPrefix: "foyer", Now: f.clock.Now,
-		Sealer: testKeys().For(SessionRecord)})
+		Sealer: testKeys().For(SessionRecord), TokenLifetime: f.lifetime})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { _ = store.Close() })
 	m, err := New(Config{Keys: testKeys(), Origin: origin, AbsoluteTimeout: maxAge, Now: f.clock.Now,
-		Store: store, Metrics: p.metrics, Logger: slog.New(slog.NewTextHandler(p.logs, nil))})
+		Store: store, TokenLifetime: f.lifetime, Metrics: p.metrics, Logger: slog.New(slog.NewTextHandler(p.logs, nil))})
 	if err != nil {
 		f.t.Fatal(err)
 	}

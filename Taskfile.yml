@@ -54,6 +54,7 @@ tasks:
       - go test -run '^$' -fuzz '^FuzzCheckMutation$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzForgedCookie$' -fuzztime 10s ./internal/session/
       - go test -run '^$' -fuzz '^FuzzLocalPath$' -fuzztime 10s ./internal/auth/
+      - go test -run '^$' -fuzz '^FuzzNeverAllowed$' -fuzztime 10s ./internal/tokenwebhook/
       # The browser helper, /_foyer/foyer.js, and the examples, with Node's own test runner: no npm,
       # no build. tsc, from the ci stage, compares the helper with its types.
       - node --test 'internal/pages/*.test.js' 'examples/*.test.js'

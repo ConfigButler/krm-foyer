@@ -164,7 +164,9 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is asked whether this user may list and watch the scope: before the stream
 		// is served from it, at each new snapshot, and every recheck interval. That is all
 		// of it: WhileOpen asks with a credential, which this principal is not.
-		opts.Authorizer, opts.WhileOpen = sh.authorize, nil
+		opts.Authorizer, opts.WhileOpen = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
+			return signedOut(ctx, a.Credential, sh.authorize.Authorize(ctx, p, scope))
+		}), nil
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch
 		// those alone.
@@ -292,7 +294,32 @@ func (u *upstream) backend(_ context.Context, _ string, p gateway.Principal) (ga
 	if err != nil {
 		return nil, err
 	}
-	return gateway.ObserveBackend(kb, observer{u.streams.gate.Metrics(), metrics.IdentityUser}), nil
+	return gateway.ObserveBackend(userBackend{kb, cred}, observer{u.streams.gate.Metrics(), metrics.IdentityUser}), nil
+}
+
+// userBackend is a backend that acts as the user behind cred, and tells a refusal from the end
+// of their session.
+type userBackend struct {
+	gateway.Backend
+	cred gate.Credential
+}
+
+func (b userBackend) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watcher, error) {
+	w, err := b.Backend.Watch(ctx, scope)
+	return w, signedOut(ctx, b.cred, err)
+}
+
+// signedOut returns err, or if it says that Kubernetes refuses cred's user what they asked, and
+// that is because they signed out, an error that says so. The API server refuses an ended token
+// everything (docs/token-webhook.md), with the same 403 as for what its user may not do.
+func signedOut(ctx context.Context, cred gate.Credential, err error) error {
+	var se *gateway.StreamError
+	if apierrors.IsForbidden(err) || (errors.As(err, &se) && se.Code == gateway.CodeForbidden) {
+		if cred.HasSignedOut(ctx) {
+			return gateway.Unauthenticated("you have signed out")
+		}
+	}
+	return err
 }
 
 // userConfig reaches the API server as the user behind cred. Built by hand, with
