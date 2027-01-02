@@ -41,6 +41,14 @@ func (u user) watch(ctx context.Context, path string) *stream {
 // when its spec does and left it open.
 func (u user) open(ctx context.Context, target string) *stream {
 	GinkgoHelper()
+	s, err := u.tryOpen(ctx, target)
+	Expect(err).NotTo(HaveOccurred())
+	return s
+}
+
+// tryOpen is open, for an answer that may be cut short before its head has arrived.
+func (u user) tryOpen(ctx context.Context, target string) (*stream, error) {
+	GinkgoHelper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	Expect(err).NotTo(HaveOccurred())
 	marker := "krm-foyer-e2e/" + randomID()
@@ -49,13 +57,15 @@ func (u user) open(ctx context.Context, target string) *stream {
 		req.AddCookie(c)
 	}
 	resp, err := u.b.transport.RoundTrip(req) //nolint:bodyclose // closed by DeferCleanup below, after the spec
-	Expect(err).NotTo(HaveOccurred())
+	if err != nil {
+		return nil, err
+	}
 	s := &stream{resp: resp, body: bufio.NewReader(resp.Body), target: target, Marker: marker}
 	DeferCleanup(func() {
 		_ = resp.Body.Close()
 		s.record()
 	})
-	return s
+	return s, nil
 }
 
 // record adds to the token scan what the stream has sent: what the spec read of it, and what

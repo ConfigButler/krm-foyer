@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,39 +83,80 @@ func TestACallDuringACheck(t *testing.T) {
 	}
 }
 
+// lateAnswer gives the API server's answer to a watch to krm-foyer when that is cut short, and no
+// sooner: krm-foyer then has a 200 in its hands that it has not passed on.
+type lateAnswer struct{ http.RoundTripper }
+
+func (l lateAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.RoundTripper.RoundTrip(r)
+	<-r.Context().Done()
+	return resp, err
+}
+
 // A call that comes while an answer is being opened is about it too: the API server may have let
-// the request in before the change, and not have sent anything yet.
+// the request in before the change. As long as nothing of its answer was passed on, the browser
+// gets a 403, and no connection that breaks, which could be any trouble with the network.
 func TestACallDuringTheOpening(t *testing.T) {
-	reviews, arrived := &rechecktest.Reviews{}, make(chan struct{})
-	api := newAPIServerWith(t, true, func(w http.ResponseWriter, r *http.Request) {
-		if !reviews.Serve(w, r) {
-			close(arrived)
-			<-r.Context().Done()
-		}
-	})
-	c, options := recheckedAPI{apiServer: api}.calling(t, "alice")
-	f := newFoyerWith(t, api, credentials{token: userToken}, options)
-	ended := make(chan error, 1)
-	go func() {
-		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/k8s/api/v1/pods?watch=1", nil)
-		if err == nil {
-			var resp *http.Response
-			if resp, err = f.client.RoundTrip(r); err == nil {
-				_, err = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
+	for name, tc := range map[string]struct{ answers, http2 bool }{
+		"before the API server answers": {}, "before its answer is passed on": {answers: true},
+		"before the API server answers, HTTP/2": {http2: true}, "before its answer is passed on, HTTP/2": {true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reviews, arrived := &rechecktest.Reviews{}, make(chan struct{})
+			api := newAPIServerWith(t, true, func(w http.ResponseWriter, r *http.Request) {
+				if reviews.Serve(w, r) {
+					return
+				}
+				if tc.answers {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_ = http.NewResponseController(w).Flush()
+				}
+				close(arrived)
+				<-r.Context().Done()
+			})
+			c, options := recheckedAPI{apiServer: api}.calling(t, "alice")
+			options.http2 = tc.http2
+			if tc.answers {
+				options.wrap = func(h http.Handler) http.Handler {
+					p := h.(*Proxy)
+					p.transport = lateAnswer{p.transport}
+					return p
+				}
 			}
-		}
-		ended <- err
-	}()
-	<-arrived
-	reviews.Allow(func(rechecktest.Review) bool { return false })
-	c.CheckNow("", "alice")
-	select {
-	case err := <-ended:
-		if err == nil {
-			t.Error("it ended as if it were complete")
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("it is still open")
+			f := newFoyerWith(t, api, credentials{token: userToken}, options)
+			type answer struct {
+				resp *http.Response
+				body []byte
+				err  error
+			}
+			got := make(chan answer, 1)
+			go func() {
+				var a answer
+				r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/k8s/api/v1/pods?watch=1", nil)
+				if a.err = err; err == nil {
+					if a.resp, a.err = f.client.RoundTrip(r); a.err == nil {
+						a.body, a.err = io.ReadAll(a.resp.Body)
+						_ = a.resp.Body.Close()
+					}
+				}
+				got <- a
+			}()
+			<-arrived
+			reviews.Allow(func(rechecktest.Review) bool { return false })
+			c.CheckNow("", "alice")
+			select {
+			case a := <-got:
+				if a.err != nil {
+					t.Fatalf("the browser is told nothing: %v", a.err)
+				}
+				if a.resp.StatusCode != http.StatusForbidden || a.resp.Header.Get("Krm-Foyer-Interruption") != "AccessEnded" ||
+					!strings.Contains(string(a.body), `"reason":"AccessEnded"`) {
+					t.Errorf("%d %v %s", a.resp.StatusCode, a.resp.Header, a.body)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("it is still open")
+			}
+		})
 	}
 }

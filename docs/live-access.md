@@ -190,7 +190,8 @@ It needs [the recheck](bounds.md#the-recheck) itself, so krm-foyer refuses it to
   grants that runs a moment behind, and there can be several API servers. The second check is for one that had not
   heard of the change when the first one came.
 - **Nothing old counts.** A reused answer from before the call is forgotten. If a question is already under way, the
-  call has it asked once more. An answer that is being opened when the call comes is checked too.
+  call has it asked once more. An answer that is being opened when the call comes is checked too, and is
+  a 403 if none of it was sent yet.
 - **A pod checks at most 500 open answers a second because of calls,** so that one call about everybody does not become a flood. Who
   is named goes first, then whoever has not been checked. So:
 

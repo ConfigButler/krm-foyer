@@ -231,7 +231,8 @@ bugs are here, where they are cheap to find:
   the recheck). What is no call is refused: a field that is empty, `null`, unknown or there twice in other letters.
   A name matches exactly one person, and an answer whose user nobody knows yet is checked at every call. An
   answer that is being opened, or that is being asked about already, is asked about once more, and nothing
-  from before the call is reused. Crowds of calls and of open answers stay within their rates, and who is named does not wait for
+  from before the call is reused. If the API server's answer was not passed on yet, the browser gets a 403 and not a
+  connection that breaks, over HTTP/1.1 and HTTP/2. Crowds of calls and of open answers stay within their rates, and who is named does not wait for
   the others. Between pods: messages that are made up, changed, sent again, old, or taken from another deployment
   are refused, a Valkey that is down or hangs gives the 503 in time, and a pod that
   listens again checks everything. krm-foyer itself is started with real certificates, and lets in nobody without one of the callers' CA.
@@ -512,7 +513,8 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   in front of kcp, with a timer of ten minutes, so that it does nothing within a spec. Bob's grants are removed, and nothing ends, also after calls about
   people with almost his name. Then one pod is called, and his stream, native watch, followed log and shared
   stream at the **other** pod end within two seconds; alice's go on. On kcp the call is about a workspace, and what bob has open in another goes on.
-  Watches are opened in the moment that the grant goes and the call comes, and each is refused or ends in time.
+  Watches are opened in the moment that the grant goes and the call comes, and each is refused with a 403, by Kubernetes or
+  by krm-foyer, or ends in time.
   The attacks: calls with no certificate, with one of another CA, with one of the CA that krm-foyer's own is from, and
   through the browsers' address; and messages in Valkey that are copied, changed, made up, or another krm-foyer's. With the
   channel taken away, and with Valkey stopped, the pod that was called does its part and says that the other was not told, and

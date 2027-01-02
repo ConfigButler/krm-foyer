@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
@@ -280,6 +281,28 @@ type Admission struct {
 	gate  *Gate
 	cut   context.CancelCauseFunc
 	close func()
+
+	mu      sync.Mutex
+	begun   bool // Begin said yes
+	refused bool // the user's access ended before that
+}
+
+// Begin says that the answer to the browser is about to be written, and reports whether it may be.
+// It may not if the user's access ended while it was being fetched: then nothing was written, and
+// the browser can be told why, where a response that has begun can only be aborted.
+func (a *Admission) Begin() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.begun = !a.refused
+	return a.begun
+}
+
+// refuse has Begin say no, and reports whether it was in time for that.
+func (a *Admission) refuse() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refused = !a.begun
+	return a.refused
 }
 
 // Admit lets r through, or answers it with an interruption and returns nil: no
@@ -446,6 +469,11 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 				asking = false
 				if why == "" || ctx.Err() != nil {
 					continue
+				}
+				if why == CauseAccessEnded && a.refuse() {
+					// The handler answers, so its write must not fail.
+					a.cut(why)
+					return
 				}
 				a.Cut(why)
 			case <-ctx.Done():

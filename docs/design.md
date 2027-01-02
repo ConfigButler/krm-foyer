@@ -225,6 +225,7 @@ answer, it says so in a form the requester can read:
 | An [`Audit-ID`](#audit-id) that is not one plain value | 400 | `Status` | A page saying so | No |
 | Path under `/k8s` that is not an [API route](#api-contract) | 404 | `Status`, reason `NotFound` | A page saying so | No |
 | Missing CSRF proof or cross-origin request | 403 | `Status` with reason `CSRFProofRequired` or `CrossOriginRequest`, never RBAC's `Forbidden` | A page saying so | No |
+| The user's access ended while the API server's answer was being fetched, and none of it was passed on yet: its [recheck](bounds.md#the-recheck) said no | 403 | `Status`, reason `AccessEnded`. Asked again, the API server gives its own 403 | A page saying so | Yes, and it is a read |
 | Unsupported protocol or subresource | 501 | `Status` naming what is unsupported | A page saying so | No |
 | A `/stream/v1` request that is not a `GET` | 405 | `Status`, reason `MethodNotAllowed` | The same `Status`: only a `GET` is answered with a page | No |
 | A [bound](bounds.md) reached | 429 for the request rate, for concurrent requests and for streams open; 502 for a response known to exceed its size bound before it starts | `Status` naming the bound, with `Retry-After` for the request rate | A page saying so | No for a 429; yes for a 502 |

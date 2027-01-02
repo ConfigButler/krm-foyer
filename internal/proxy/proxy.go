@@ -160,6 +160,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Watches and logs stream: write every chunk as it arrives.
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
+			if !a.Begin() {
+				return accessEnded()
+			}
 			if err := checkResponse(resp); err != nil {
 				return err
 			}
@@ -171,6 +174,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// ReverseProxy hands its error handler the outgoing request, whose headers
 		// are the allowlisted ones. How to answer depends on the browser's request.
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if !a.Begin() {
+				err = accessEnded()
+			}
 			if refused := p.upstreamError(r, cluster, err); refused != nil {
 				a.Interrupt(w, refused)
 			}
@@ -299,6 +305,15 @@ func heldBack(field, value string) *interruption.Interruption {
 		Status: http.StatusBadGateway, Reason: "BadGateway",
 		Message: "the API server answered with content krm-foyer does not pass on, by its " + field,
 		Causes:  []interruption.Cause{{Reason: "HeldBack", Field: field, Message: value}},
+	}
+}
+
+// accessEnded is for a read that the API server let in, and said no to before any of its answer
+// was passed on. Asking again gets the API server's own refusal.
+func accessEnded() *interruption.Interruption {
+	return &interruption.Interruption{
+		Status: http.StatusForbidden, Reason: "AccessEnded",
+		Message: "the API server says that you may not read this any more",
 	}
 }
 

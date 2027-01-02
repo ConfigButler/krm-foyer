@@ -98,8 +98,11 @@ channel, `<keyPrefix>:recheck`. krm-foyer's user needs these besides what it has
 ```
 
 They go after `resetchannels`, and `+…` after `-@all`. Without that setting krm-foyer uses none of them, so leave them out. Nothing is stored
-for it. If Valkey passes a message on and a pod does not get it, that pod checks everything it has open once it
-listens again.
+for it. A pod that lost its connection checks everything it has open once it listens again.
+
+A Valkey in cluster mode passes a message on to all of its nodes, whatever slot the name of the channel would have. So
+one pod may publish at one node and another listen at the next. Between two nodes a message can get lost without
+any pod noticing. Then, as for everything that nobody calls about, the timer finds what should have ended.
 
 ## When it is down
 

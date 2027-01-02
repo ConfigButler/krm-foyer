@@ -358,35 +358,49 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 		}, SpecTimeout(2*time.Minute))
 	}
 
-	It("ends an answer that is being opened as the grant goes and the call comes", func(ctx SpecContext) {
+	It("ends an answer that is being opened as the grant goes and the call comes, and says so if none of it was sent yet", func(ctx SpecContext) {
 		c := checkedAt(ctx, "Kubernetes")
 		c.revoke()
-		refusedOnes, endedOnes, last := 0, 0, time.Duration(0)
-		for round := range 16 {
+		byKubernetes, byFoyer, endedOnes, broken, last := 0, 0, 0, 0, time.Duration(0)
+		for round := range 24 {
 			revoke := c.grant(c.ns, bobK8sName, "configmaps", "get", "list", "watch")
 			c.answers(ctx, c.bob.token, configMapsOf(c.ns), http.StatusOK)
-			opened := make(chan *stream, 1)
+			type opening struct {
+				s   *stream
+				err error
+			}
+			opened := make(chan opening, 1)
 			go func() {
 				defer GinkgoRecover()
 				defer close(opened)
-				time.Sleep(time.Duration(round) * 4 * time.Millisecond) // kubectl takes some 30 ms
-				opened <- c.bob.watch(ctx, configMapsOf(c.ns)+"?watch=1")
+				time.Sleep(time.Duration(round) * 3 * time.Millisecond) // kubectl takes some 30 ms
+				s, err := c.bob.tryOpen(ctx, fx.foyerURL+c.api+configMapsOf(c.ns)+"?watch=1")
+				opened <- opening{s, err}
 			}()
 			revoke()
 			called := time.Now()
 			Expect(c.checkNow(ctx, bobK8sName)).To(Equal(told))
-			s := <-opened
-			Expect(s).NotTo(BeNil())
-			if s.resp.StatusCode == http.StatusForbidden {
-				refusedOnes++
-				continue
+			o := <-opened
+			switch {
+			case o.err != nil:
+				broken++
+			case o.s.resp.StatusCode == http.StatusForbidden && o.s.resp.Header.Get("Krm-Foyer-Interruption") == "":
+				byKubernetes++
+			case o.s.resp.StatusCode == http.StatusForbidden:
+				Expect(o.s.resp.Header.Get("Krm-Foyer-Interruption")).To(Equal("AccessEnded"))
+				byFoyer++
+			default:
+				Expect(o.s.resp.StatusCode).To(Equal(http.StatusOK))
+				last = max(last, ended([]*fate{fateOf(fmt.Sprintf("the watch of round %d", round), o.s)}, called, soon))
+				endedOnes++
 			}
-			Expect(s.resp.StatusCode).To(Equal(http.StatusOK))
-			last = max(last, ended([]*fate{fateOf(fmt.Sprintf("the watch of round %d", round), s)}, called, soon))
-			endedOnes++
 		}
-		GinkgoWriter.Printf("%d watches ended, within %v of the call, and %d were refused\n", endedOnes, last, refusedOnes)
+		GinkgoWriter.Printf("%d watches ended, within %v of the call; %d were refused by Kubernetes, %d by krm-foyer, and %d connections broke\n",
+			endedOnes, last, byKubernetes, byFoyer, broken)
 		Expect(endedOnes).To(BeNumerically(">", 0), "each was refused, so this shows nothing")
+		// Once krm-foyer has begun to write the head, there is nothing but to cut the connection, and
+		// the browser may not have the head yet. That is some microseconds of each opening.
+		Expect(broken).To(BeNumerically("<=", 1), "connections that broke, where a 403 was possible")
 	}, SpecTimeout(3*time.Minute))
 
 	It("Attack: nobody calls without a certificate of the callers' CA, nor through the browsers' address", func(ctx SpecContext) {

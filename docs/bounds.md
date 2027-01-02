@@ -207,7 +207,7 @@ A response can end in six ways:
 | The response duration is reached | An aborted response |
 | The response-byte bound is reached | An aborted response |
 | Its session ends: logout or a new login in the same browser, or absolute or token expiry. Or Valkey gives no answer about it [for too long](design.md#sessions-in-valkey) | An aborted response, within the [session check](#the-session-check) |
-| Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why |
+| Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why. If the API server says no before any of the answer was passed on, it is [a 403](design.md#interruptions) |
 
 When krm-foyer cuts a response short, it does two things:
 
