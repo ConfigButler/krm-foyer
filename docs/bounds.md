@@ -530,6 +530,12 @@ An API server that [asks about tokens](token-webhook.md) has bounds of its own, 
 | Tokens a pod remembers, for when Valkey is down | 20,000 | The others are asked about all the same, and denied when Valkey is down |
 | Programs in a person's list | 20, and each is written at most once in 5 minutes | The one used longest ago goes. Signing out ends it all the same |
 
+**What it adds to a request,** by the API server's own clock
+(`apiserver_authorization_webhook_duration_seconds`), in the e2e fixture with Valkey behind it and about 1000
+requests a second: all of 1000 within 5 ms. The first use of a token is written down, which takes longer: 90 of
+100 within 25 ms. That needs CPU: with a limit of a tenth of one, 78 of 100 were within 5 ms, and with a
+Valkey that hangs every answer still came within a second. The chart sets no CPU limit.
+
 ## Left out: a bound on page size
 
 A Kubernetes list takes `limit`, the most items to return in one page; the API server

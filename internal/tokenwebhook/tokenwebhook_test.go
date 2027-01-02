@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,12 +172,18 @@ func TestWhatCannotBeRead(t *testing.T) {
 		"extra of a string": `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"extra":{"` + issuerKey + `":"secret-jti"}}}`,
 	}
 	for name, change := range map[string]func(map[string]authorizationv1.ExtraValue){
-		"two issuers":              set(issuerKey, "https://issuer.test", "https://other.test"),
-		"the same issuer twice":    set(issuerKey, "https://issuer.test", "https://issuer.test"),
-		"no value for the issuer":  set(issuerKey),
-		"an empty issuer":          set(issuerKey, ""),
-		"no issuer":                drop(issuerKey),
-		"the issuer in capitals":   instead(issuerKey, "ConfigButler.ai/token/Issuer"),
+		"two issuers":             set(issuerKey, "https://issuer.test", "https://other.test"),
+		"the same issuer twice":   set(issuerKey, "https://issuer.test", "https://issuer.test"),
+		"no value for the issuer": set(issuerKey),
+		"an empty issuer":         set(issuerKey, ""),
+		"no issuer":               drop(issuerKey),
+		"the issuer in capitals":  instead(issuerKey, "ConfigButler.ai/token/Issuer"),
+		"every key in capitals": func(extra map[string]authorizationv1.ExtraValue) {
+			for key, values := range maps.Clone(extra) {
+				delete(extra, key)
+				extra[strings.ToUpper(key)] = values
+			}
+		},
 		"an issuer more":           set("configbutler.ai/token/ISSUER", "https://other.test"),
 		"no subject":               drop(subjectKey),
 		"two subjects":             set(subjectKey, "jane", "joe"),

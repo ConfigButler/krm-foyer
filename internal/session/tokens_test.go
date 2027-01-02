@@ -306,6 +306,28 @@ func TestASignOutOvertakesAnAnswerAboutAToken(t *testing.T) {
 	wantStanding(t, "kubectl's, asked anew", p, kubectl, TokenEnded)
 }
 
+// The same, and the store goes down before anybody asks again: an answer from before the sign-out
+// here does not keep the token going for ten minutes.
+func TestALateAnswerAboutATokenAndThenDown(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	p.way.hold()
+	var wg sync.WaitGroup
+	wg.Go(func() { p.m.Token(t.Context(), kubectl) })
+	eventually(t, "the answer is on its way", func() bool { return p.way.holds() == 1 })
+	release := p.way.part()
+	if err := p.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	wg.Wait()
+	p.way.breakIt()
+	wantStanding(t, "after", p, kubectl, TokenUnknown)
+}
+
 // A store that hangs, or answers slowly: there is an answer in time, every time.
 func TestTokensWithAStoreThatHangs(t *testing.T) {
 	f := newTokens(t)
@@ -354,6 +376,65 @@ func TestACrowdThatUsesOneToken(t *testing.T) {
 		}
 	}
 	stop()
+}
+
+// The store is well, and a question gets no turn in time. That its token was open a moment ago
+// does not count then: it may have ended at another pod, and a crowd must not keep it going.
+func TestAQuestionThatGetsNoTurn(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	wantStanding(t, "before", p, kubectl, TokenOpen)
+	turns := p.m.records.askingTokens
+	for range cap(turns) {
+		turns <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	said := make(chan Standing)
+	go func() { said <- p.m.Token(ctx, kubectl) }()
+	eventually(t, "it waits for a turn", func() bool {
+		p.m.records.mu.Lock()
+		defer p.m.records.mu.Unlock()
+		for _, k := range p.m.records.tokens {
+			if k.question.next != nil {
+				return true
+			}
+		}
+		return false
+	})
+	wantSession(t, "the store answers others", p, cookie, nil)
+	cancel()
+	if got := <-said; got != TokenUnknown {
+		t.Errorf("without a turn the token is %d, want %d", got, TokenUnknown)
+	}
+	for range cap(turns) {
+		<-turns
+	}
+	wantStanding(t, "after", p, kubectl, TokenOpen)
+}
+
+// API servers ask far more than browsers do. Neither has to wait for the other's questions.
+func TestQuestionsAboutTokensHaveTurnsOfTheirOwn(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	kubectl := f.kubectl(s, "kubectl")
+	for name, turns := range map[string]chan struct{}{"sessions": p.m.records.asking, "tokens": p.m.records.askingTokens} {
+		for range cap(turns) {
+			turns <- struct{}{}
+		}
+		if name == "sessions" {
+			wantStanding(t, "while every question about a session waits", p, kubectl, TokenOpen)
+		} else {
+			wantSession(t, "while every question about a token waits", p, cookie, nil)
+		}
+		for range cap(turns) {
+			<-turns
+		}
+	}
 }
 
 // K4. What is in use is on the list of its person, and written every few minutes, not each time.
