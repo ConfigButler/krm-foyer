@@ -17,30 +17,28 @@ Every change ends with `task verify` green.
 
 The aim is a service that someone outside this repository can deploy, use and operate.
 
-1. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
+1. **Several replicas**, [designed](several-replicas.md). With one, losing a pod or upgrading is an
+   outage, and that keeps people from choosing krm-foyer. Sessions need no shared storage. What is
+   left is logins that finish on any pod, a logout that reaches every pod, the chart, and measurements.
+2. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
    suite installs through it. [What is left](#deployment) is to state which Kubernetes versions are
    supported, and to run the plain-HTTP model for real.
-2. **Capacity and failure behavior beyond one small scope.** Measure large snapshots, many
+3. **Capacity and failure behavior beyond one small scope.** Measure large snapshots, many
    distinct scopes, staggered subscriptions, sustained writes, slow readers and reconnect bursts,
    with the API server's load beside krm-foyer's memory. Then decide and test the
    [bounds that are missing](bounds.md#streams): snapshot and cache bytes, which the stream count
    does not limit, and anonymous login traffic. Exercise outages of the API server and the issuer,
    and rotating the shared-watch credential. The [rehearsal](bounds.md#measured-the-rehearsal)
    stays as the regression test for sharing a watch.
-3. **An application that is not ours.** Both [examples](../examples) use krm-foyer without a change
+4. **An application that is not ours.** Both [examples](../examples) use krm-foyer without a change
    to it, but we wrote them to show that. The [release criteria](design.md#release-criteria) ask for
    reuse by others. Voter's CoffeeConfig editor is the nearest candidate
    ([what it asked for](implementer-feedback.md)).
-4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Until it is built, a longer ID
+5. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Until it is built, a longer ID
    token with a matching `-session-absolute-timeout` keeps a page signed in, and the
    [recheck](bounds.md#the-recheck) ends lost cluster access within a minute. Without it, a session
    that ends costs a page load, and with that every unsaved edit the page did not store itself. It can
    be built and tested on one replica.
-5. **Coordination, before more than one replica.** Sessions need no shared storage: they are in
-   their cookies. What needs a design is how a callback reaches a login that another process
-   started, how the session keys rotate on all of them together, and how the per-session bounds and
-   logout's reach work across processes. So does any stronger promise about logout than clearing the
-   cookie.
 6. **Release and maintenance evidence.** Scan dependencies and the image for known vulnerabilities in
    the CI image, install the published artifacts as an adopter would, and document
    rollback.
@@ -75,9 +73,13 @@ With [refresh](live-access.md#part-2-refresh):
 - [ ] The time until Dex refuses a removed user's refresh, measured in the fixture and documented.
       For another issuer, the documented bound is the absolute session expiry until someone measures it
 
-With more than one replica:
+With [several replicas](several-replicas.md#the-order-of-work):
 
-- [ ] Logins in progress, per-session bounds and logout's reach across processes
+- [ ] A login that finishes on another pod than it started on, and survives a restart
+- [ ] A logout that ends the session's open answers on every pod, and notices that cannot be forged
+- [ ] Two replicas in the chart, and the e2e suite on them
+- [ ] A rolling upgrade and a lost pod, measured under load: nobody signed out, no request refused or
+      left unanswered
 
 ### Seeing what happened
 
@@ -99,7 +101,6 @@ Each has a reason to wait, and what would bring it back.
 
 | What | Why it waits |
 | --- | --- |
-| A rollout that swallows no connection | Operator work the project does not need yet: one pod replaces another, so a rollout refuses connections for a moment, and now and then leaves one unanswered. The [measurements](investigations/rollout-connections.md) and a pending spec are kept |
 | A scope list in krm-foyer | A [browser identity](application-scope.md#a-browser-identity-in-kubernetes) in the cluster's authentication configuration does it. A list is for a cluster whose configuration cannot be changed |
 | Proxy subresources, exec and port-forward | Refused as unsupported. Every request through a proxy subresource will need CSRF proof, whatever its method, with a test that a cross-site `GET` navigation never reaches the backend ([why](design.md#api-contract)) |
 | The ingress runs the login | For an adopter with an auth proxy they cannot give up ([design B](ingress-decisions.md#b-the-ingress-runs-the-oidc-login-and-passes-the-users-token-to-krm-foyer)) |
