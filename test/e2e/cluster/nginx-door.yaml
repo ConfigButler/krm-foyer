@@ -16,7 +16,7 @@ spec:
       labels:
         app: nginx-door
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       automountServiceAccountToken: false
       # The recipe's backends are this pod's second server (nginx-door.conf).
