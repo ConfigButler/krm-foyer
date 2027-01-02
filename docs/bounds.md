@@ -302,7 +302,7 @@ adds whatever time the API server caches that webhook's answers
 API server, and cannot see past its cache.
 
 A program that changes access can have what is open [asked about at once](live-access.md#a-call-to-check-now). Such a
-call forgets the answers that are reused, and brings nothing but this same question sooner. A pod asks about
+call brings nothing but this same question sooner, and reuses no answer from before it. A pod asks about
 at most 500 open answers a second because of calls.
 
 `-recheck-interval=0` turns the recheck off, and an open answer then outlives lost access for

@@ -130,8 +130,13 @@ sequenceDiagram
 ```
 
 **A call decides nothing.** It has the same question asked sooner, with the token of the person whose answer
-is open, and the API server decides. So a wrong call, or one too many, ends nothing that may stay open. And
-the caller does not hear who has what open, or whether anybody has.
+is open, and the API server decides. So a wrong call, or one too many, ends nothing that may stay open, as long as the
+API server answers. And the caller does not hear who has what open, or whether anybody has.
+
+**Do not call about everybody while the API server is in trouble.** Nobody's access is taken for granted: if the
+API server cannot say (an error, a 429, or nothing within 10 seconds), the open answer ends, as at a turn of the timer. But
+the timer spreads that over its interval, and a call has it happen within seconds to everybody that it is about. A
+stream ends with `UPSTREAM_UNAVAILABLE` then, so a page can open it again.
 
 **Call after the change, not before it.** And keep the timer: it finds what nobody calls about, such as a
 change by hand.
@@ -157,7 +162,7 @@ with somebody's page open.
 
 | Answer | Means | Do |
 | --- | --- | --- |
-| `200` `{"thisPod": "checking", "otherPods": "told"}` | Valkey has passed it on to every pod that listens. A pod that does not listen at that moment checks everything as soon as it does again | Nothing |
+| `200` `{"thisPod": "checking", "otherPods": "told"}` | Valkey has passed it on to every pod that listens. A pod that does not listen at that moment checks everything as soon as it does again | Nothing, as long as the [clocks of the pods](#several-pods) are right |
 | `200` `{"thisPod": "checking", "otherPods": "none"}` | There is no Valkey, and so there should be one pod | Nothing |
 | `503` `{"thisPod": "checking", "otherPods": "not told"}` | This pod does its part. Nobody knows whether the others have heard | Call again, a few times. The timer finds it in the end |
 | `400`, `404`, `405` `{"error": "…"}` | Nothing is checked | Repair the call |
@@ -193,9 +198,10 @@ cluster is taken to be about it.
 - **Each answer is checked at once, and again a second later.** An API server decides from a copy of the
   grants that runs a moment behind, and there can be several API servers. The second check is for one that had not
   heard of the change when the first one came.
-- **Nothing old counts.** A reused answer from before the call is forgotten. If a question is already under way, the
+- **Nothing old counts.** These checks reuse no answer from before the call. If a question is already under way, the
   call has it asked once more. An answer that is being opened when the call comes is checked too, and is
-  a 403 if none of it was sent yet.
+  a 403 if none of it was sent yet. A [shared stream](watches.md) that is opened after the call can still be let in by a reused
+  answer from before it. Then it is checked because of the call as well, and ends within the same time.
 - **A pod checks at most 500 open answers a second because of calls,** so that one call about everybody does not become a flood. Who
   is named goes first, then whoever has not been checked. So:
 
@@ -220,6 +226,11 @@ The pods tell each other through a channel in [Valkey](session-store.md), which 
 - **A message can be lost, and that is made up for.** Valkey forgets what it has passed on. So a pod that
   did not listen for a while checks everything it has open when it listens again. A connection
   that has gone silent is noticed within 4 seconds.
+- **The clocks of two pods may be up to a minute apart.** If it is more, each refuses what the other passes on,
+  because it cannot tell it from an old message. The caller still reads `told`: Valkey does not know that. Then
+  `krm_foyer_recheck_messages_total{result="refused"}` rises, and the log of the pod that refuses has
+  `a message about what to check was refused`, with the clocks as the reason. Pods with other
+  [session keys](design.md#rotating-the-session-keys) refuse each other in the same way.
 - **Without Valkey it works too,** for the one pod that krm-foyer should then be.
 
 [What is measured](bounds.md#what-is-measured): the calls, the checks they led to, and whether each pod listens, never a name.

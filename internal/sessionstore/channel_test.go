@@ -154,6 +154,27 @@ func TestAChannelThatBreaks(t *testing.T) {
 	}
 }
 
+// The library can connect again by itself, and then Valkey confirms the subscription once more.
+// Whoever listens hears of that: something may have been said in between.
+func TestAChannelThatTheLibraryConnectsAgain(t *testing.T) {
+	f := newFixture(t)
+	c := f.store().Channel("recheck")
+	f.server.Server().SetPreHook(func(p *server.Peer, command string, _ ...string) bool {
+		if command != "PING" {
+			return false
+		}
+		p.Block(func(w *server.Writer) { // in place of the answer, which a new connection would not have
+			w.WritePushLen(3)
+			w.WriteBulk("subscribe")
+			w.WriteBulk(c.Name())
+			w.WriteInt(1)
+		})
+		return true
+	})
+	e := listen(t.Context(), c)
+	e.until(t, "new beginning", func(_ []string, began int) bool { return began == 2 })
+}
+
 // Without the right to it, that is said at once: when listening, and when publishing.
 func TestAChannelWithoutTheRight(t *testing.T) {
 	f := newFixture(t)

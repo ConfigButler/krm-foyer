@@ -228,10 +228,13 @@ bugs are here, where they are cheap to find:
   Kubernetes' own `RequestInfoFactory`, once and by hand (2026-12-24): 2.5 million fuzzed
   requests, no difference.
 - **The call to check now** ([internal/checknow](../internal/checknow), and the tests of it beside those of
-  the recheck). What is no call is refused: a field that is empty, `null`, unknown or there twice in other letters.
+  the recheck). What is no call is refused: a field that is empty, `null`, unknown, there twice, or not what Go reads in it. So is half a
+  call that never comes to its end.
   A name matches exactly one person, and an answer whose user nobody knows yet is checked at every call. An
   answer that is being opened, or that is being asked about already, is asked about once more, and nothing
-  from before the call is reused. If the API server's answer was not passed on yet, the browser gets a 403 and not a
+  from before the call is reused. Calls every 20 milliseconds, about nobody or about everybody, end no shared stream and keep to their share
+  of its identity's requests, while others are opened. Somebody who loses access with nothing open, and then
+  opens a shared stream on an answer from before the call, loses that in time. If the API server's answer was not passed on yet, the browser gets a 403, or a 401 if it is the token that is refused, and not a
   connection that breaks, over HTTP/1.1 and HTTP/2. Crowds of calls and of open answers stay within their rates, and who is named does not wait for
   the others. Between pods: messages that are made up, changed, sent again, old, or taken from another deployment
   are refused, a Valkey that is down or hangs gives the 503 in time, and a pod that
@@ -256,8 +259,7 @@ bugs are here, where they are cheap to find:
   timeout ends its stream within the bound. A shared watch stuck opening, before even
   its headers, holds up no other scope, and is cancelled at the API server once the
   stream that asked for it leaves, freeing its slot. Both failed before their fixes,
-  as a review found them. krm-stream's `CachedAuthorizer` keeps the decisions, and has
-  tests of its own. Here, someone with the username of a user just allowed, but another
+  as a review found them. Someone with the username of a user just allowed, but another
   UID, other groups or other extras, is asked about anew and refused, while the first one's
   next stream asks nothing. The reviews ask about no label selector, and a test fails if
   they start to. A rate-budget regression spends the shared identity's burst

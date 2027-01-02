@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -218,6 +220,14 @@ func TestWhatACallSays(t *testing.T) {
 		{one, `alice`, 400, ""},
 		{one, ``, 400, ""},
 		{one, "{\"user\": \"al\xffice\"}", 400, ""},
+		// JSON that Go reads as another name than it says, or as one of two.
+		{one, `{"user": "\ud800alice"}`, 400, ""},
+		{several, `{"user": "alice", "cluster": "team-a\udfff"}`, 400, ""},
+		{one, `{"user": "alice", "user": "bob"}`, 400, ""},
+		{one, `{"user": "alice", "\u0075ser": "alice"}`, 400, ""},
+		{several, `{"cluster": "team-a", "user": "alice", "cluster": "team-b"}`, 400, ""},
+		{one, `{"user": "alice"`, 400, ""},
+		{one, `{"user": {"user": "alice"}}`, 400, ""},
 		{one, `{"user": "` + strings.Repeat("a", 1025) + `"}`, 400, ""},
 		{one, `{"user": "alice"` + strings.Repeat(" ", 9<<10) + `}`, 400, ""},
 	} {
@@ -242,6 +252,28 @@ func TestWhatACallSays(t *testing.T) {
 	}
 	if did := p.take(); len(did) != 0 {
 		t.Errorf("they check %q", did)
+	}
+}
+
+// A caller that sends half a call and no more does not hold its connection for long.
+func TestACallThatDoesNotComeIn(t *testing.T) {
+	p := newPod(t, one)
+	s := httptest.NewServer(p.Service)
+	defer s.Close()
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := io.WriteString(c, "POST /check HTTP/1.1\r\nHost: foyer\r\nContent-Length: 17\r\n\r\n{\"user\""); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(answerWithin + 2*time.Second))
+	if said, err := io.ReadAll(c); err != nil || !strings.HasPrefix(string(said), "HTTP/1.1 400 ") {
+		t.Errorf("after %v: %q, %v", answerWithin, said, err)
+	}
+	if did := p.take(); len(did) != 0 {
+		t.Errorf("it checks %q", did)
 	}
 }
 

@@ -8,12 +8,14 @@
 package checknow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -176,29 +178,45 @@ func read(body io.Reader) (target, error) {
 	if err != nil {
 		return target{}, errors.New("the call is too long, or did not come in whole")
 	}
-	var said map[string]json.RawMessage
-	// Go would put another character for bytes that are none, and another name is somebody else's.
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &said) != nil || said == nil {
-		return target{}, errors.New(`the call is no JSON object, such as {"user": "alice"}`)
+	noObject := errors.New(`the call is no JSON object, such as {"user": "alice"}`)
+	// By hand, since Unmarshal takes the last one of two names, and the caller may mean the first.
+	in := json.NewDecoder(bytes.NewReader(raw))
+	if first, err := in.Token(); !utf8.Valid(raw) || err != nil || first != json.Delim('{') {
+		return target{}, noObject
 	}
-	var t target
-	for key, value := range said {
-		var name string
-		// A null would leave the name empty, without an error.
-		if json.Unmarshal(value, &name) != nil || name == "" {
-			return target{}, errors.New("user and cluster are names: leave out what is not meant")
+	said := map[string]string{}
+	for in.More() {
+		key, err := in.Token()
+		if err != nil {
+			return target{}, noObject
 		}
-		switch key {
-		case "user":
-			t.User = name
-		case "cluster":
-			t.Cluster = name
-		default:
+		value, err := in.Token()
+		if err != nil {
+			return target{}, noObject
+		}
+		k, _ := key.(string)
+		if k != "user" && k != "cluster" {
 			return target{}, errors.New("a call has user and cluster, and nothing else")
 		}
+		if _, twice := said[k]; twice {
+			return target{}, errors.New("a call has one " + k)
+		}
+		// Go puts utf8.RuneError for what is no character, such as half of a surrogate pair, and
+		// another name is somebody else's.
+		name, _ := value.(string)
+		if name == "" || strings.ContainsRune(name, utf8.RuneError) {
+			return target{}, errors.New("user and cluster are names: leave out what is not meant")
+		}
+		said[k] = name
 	}
-	if len(t.User) > maxUser {
+	if _, err := in.Token(); err != nil { // the }
+		return target{}, noObject
+	}
+	if _, err := in.Token(); !errors.Is(err, io.EOF) {
+		return target{}, noObject
+	}
+	if len(said["user"]) > maxUser {
 		return target{}, errors.New("that is too long for a username")
 	}
-	return t, nil
+	return target{Cluster: said["cluster"], User: said["user"]}, nil
 }
