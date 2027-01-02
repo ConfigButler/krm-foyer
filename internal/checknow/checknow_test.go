@@ -397,6 +397,9 @@ func TestACrowdOfCallsIsFewMessages(t *testing.T) {
 		v.set(nil, 100*time.Millisecond)
 		const calls = 200
 		var wg sync.WaitGroup
+		// One is under way when the crowd comes, so that all of it goes together in the next round.
+		wg.Go(func() { here.call(t, http.MethodPost, Path, `{"cluster": "team-b"}`) })
+		synctest.Wait()
 		for i := range calls {
 			wg.Go(func() {
 				body := fmt.Sprintf(`{"user": "%s %d", "cluster": "team-a"}`, strings.Repeat("<", 1000), i%100)
@@ -408,11 +411,11 @@ func TestACrowdOfCallsIsFewMessages(t *testing.T) {
 		wg.Wait()
 		did := there.take()
 		slices.Sort(did)
-		if got := len(slices.Compact(did)); got != 100 {
-			t.Errorf("the other pod heard of %d people, want all 100", got)
+		if got := len(slices.Compact(did)); got != 1+100 {
+			t.Errorf("the other pod heard of %d, want the first one and all 100 people", got)
 		}
-		if n := len(v.published); n > 1+100/perMessage+1 {
-			t.Errorf("%d calls about 100 people are %d messages", calls, n)
+		if n, want := len(v.published), 1+(100+perMessage-1)/perMessage; n != want {
+			t.Errorf("a call, and then %d about 100 people, are %d messages, want %d", calls, n, want)
 		}
 		for _, m := range v.published {
 			if len(m) > 256<<10 { // as much as sessionstore.Channel takes
