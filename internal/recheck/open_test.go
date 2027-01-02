@@ -408,6 +408,20 @@ func TestACallAboutSharedAnswers(t *testing.T) {
 		want("the other", two, ErrDenied, 2)
 		one.Close()
 		two.Close()
+
+		// An answer from before the call is reused no more, so what is opened now needs no check.
+		time.Sleep(c.remembered())
+		mu.Lock()
+		room = 1
+		mu.Unlock()
+		late := opened()
+		time.Sleep(time.Minute)
+		mu.Lock()
+		if late.woken != 0 {
+			t.Errorf("woken %d times for a call from long ago", late.woken)
+		}
+		mu.Unlock()
+		late.Close()
 		time.Sleep(time.Minute)
 	})
 }

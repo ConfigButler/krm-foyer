@@ -129,10 +129,13 @@ func TestRunTakesCalls(t *testing.T) {
 	other := valkey.NewSubscriber()
 	defer other.Close()
 	other.Subscribe("krm-foyer:recheck")
-	heard := make(chan string, 100) // miniredis waits until each message is read
-	go func() {
+	heard := make(chan string, 1)
+	go func() { // all of them: miniredis waits until each message is read
 		for m := range other.Messages() {
-			heard <- m.Message
+			select {
+			case heard <- m.Message:
+			default:
+			}
 		}
 	}()
 	if code, said := post("https://"+calls+"/check", operators); code != http.StatusOK {

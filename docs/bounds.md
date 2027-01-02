@@ -535,12 +535,19 @@ RoleBindings, at the default `-shared-watch-qps`.
 | 800 per-user | 0.8 seconds | 1.7 seconds | 800 |
 | 1000 per-user | 1.0 seconds | 2.1 seconds | 969 |
 | 1800 per-user | 1.9 seconds | 3.8 seconds | 959 |
-| 200 shared | 2.1 seconds | 6.0 seconds | 99 |
-| 400 shared | 6.1 seconds | 14.0 seconds | 99 |
-| 1000 shared | 18.0 seconds | 38.0 seconds | 99 |
+| 200 shared, one for each person | 2.1 seconds | 6.0 seconds | 99 |
+| 400 shared, two of the same for each | 2.1 seconds | 6.0 seconds | 197 |
+| 1000 shared, five of the same for each | 2.1 seconds | 6.0 seconds | 495 |
+
+So with shared streams it is the number of different questions that counts, and not the number of streams.
 
 One person who was named in a second call, 0.2 seconds after the first, did not have to wait for the per-user
-ones: 8 to 23 ms. The pod used 0.3 to 2 seconds of CPU for each row.
+ones: 3 to 10 ms. The pod used 0.3 to 0.8 seconds of CPU for each row.
+
+**Too many calls end nothing.** With a stand-in for the API server, 200 people opened 1800 shared streams of one scope
+within 30 seconds, at the default settings, and kept them for 45 more. None ended, and none was refused: not without
+calls (2778 reviews), not with a call about a stranger every second (2800), and not with one about
+everybody every second (4192).
 
 ## The token webhook
 

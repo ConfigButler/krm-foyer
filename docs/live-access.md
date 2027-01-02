@@ -209,7 +209,7 @@ cluster is taken to be about it.
 | --- | --- |
 | One person | All they can have open |
 | Everybody at a cluster | About 950. With 1800, half had ended after 1.9 seconds and the last after 3.8 |
-| The same, with [shared streams](watches.md) | About 100. Each check is two questions, asked with the shared identity, and calls take at most half of its `-shared-watch-qps`. With 200, the last ended after 6 seconds |
+| The same, with [shared streams](watches.md) | About 100 different questions: a person's streams of the same objects are one. Each is two reviews by the shared identity, and calls take at most half of its `-shared-watch-qps`. With 200 questions, the last stream ended after 6 seconds |
 
   [Measured](bounds.md#measured-a-call-about-everybody) on one machine, next to the API server.
 - **Calls come together.** However many calls come about the same answer, it is checked once a second at most.
