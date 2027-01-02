@@ -1,11 +1,28 @@
 # Versions, and the published image and Helm chart. The shape follows gitops-reverser's
 # release.yml, where it was tuned first; the differences are noted where they occur.
 #
-# On every push to main, the full CI workflow runs first, and only on a green commit does
-# release-please do anything: `fix:` is a patch, and `feat:` and `feat!:` are both a minor
-# while the version is below 1.0 (`bump-minor-pre-major`). The first release is 0.1.0
-# (`initial-version`; without it release-please starts at 1.0.0). Nothing moves to 1.0 on
+# On every push to main the full CI workflow runs. Then the commit that brings a new version, the
+# merged release pull request, is released if CI passed on it. release-pr.yml keeps that pull
+# request up to date without waiting for any of this. `fix:` is a patch, and `feat:` and `feat!:`
+# are both a minor while the version is below 1.0 (`bump-minor-pre-major`). The first release is
+# 0.1.0 (`initial-version`; without it release-please starts at 1.0.0). Nothing moves to 1.0 on
 # its own: that is a deliberate `release-as` once other people use krm-foyer happily.
+#
+# No other commit releases that version, and the release-please job sees to it.
+# release-please itself does not look at the commit of its run: it releases what it finds merged
+# and without a tag. So the run of an earlier push, still in CI when the release pull request is
+# merged, would build the release from a commit without the version, and a later one would put its
+# own change in. gitops-reverser published five broken releases that way. It has its runs queue
+# for this; here they do not depend on their order, so none waits for another.
+#
+# If a job fails on that commit for a reason that is not in it, re-run the failed jobs (not all
+# jobs: a release is cut once). If the commit is broken, that version is never released:
+#   1. Delete its draft release, if there is one.
+#   2. Tag the commit: git push origin <commit>:refs/tags/v<version>. Without that tag
+#      release-please finds no last release, and proposes the whole history.
+#   3. Remove the label `autorelease: pending` from the merged release pull request, if it still
+#      has it. Until then release-please opens no other.
+# The fix is the next push to main, and the next version.
 #
 # The repository has immutable releases switched on: a published release accepts no more
 # assets. So release-please creates the release as a draft (`draft` in
@@ -34,11 +51,6 @@ env:
 permissions:
   contents: read
 
-# Never cancel a release halfway through publishing; a following push queues.
-concurrency:
-  group: release-main
-  cancel-in-progress: false
-
 jobs:
   ci:
     name: ci
@@ -53,6 +65,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: ci
+    # Not at the same time as release-pr.yml: between a cut and its check for drafts, that would
+    # propose the whole history. `queue: max`, or a newer run would take the place of a waiting cut.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -61,7 +79,39 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 2 # with the commit before it
+      - id: commit
+        name: does this commit bring a new version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          version="$(jq -er '."."' .release-please-manifest.json)"
+          before="$(git show HEAD^:.release-please-manifest.json | jq -er '."."')"
+          if [ "$version" = "$before" ]; then
+            echo "::notice::This commit brings no new version, so it releases nothing."
+            exit 0
+          fi
+          # Before anything is cut: a chart of another version would overwrite that one.
+          for field in version appVersion; do
+            grep -qx "$field: $version" charts/krm-foyer/Chart.yaml \
+              || { echo "charts/krm-foyer/Chart.yaml: $field is not $version" >&2; exit 1; }
+          done
+          # release-please releases every merged release pull request with this label.
+          waiting="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --limit 200 --json labels,mergeCommit \
+            --jq '[.[] | select(any(.labels[]; .name == "autorelease: pending")) | .mergeCommit.oid] | join(" ")')"
+          if [ "$waiting" != "$GITHUB_SHA" ]; then
+            echo "$version is cut already, or another release waits too (waiting: ${waiting:-none})." >&2
+            echo "Nothing is released. See the top of release.yml." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - id: release
+        if: steps.commit.outputs.version != ''
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -73,6 +123,17 @@ jobs:
           # propose a bogus version. release-please-pr opens it once the release is
           # published.
           skip-github-pull-request: true
+      # Every job that publishes needs this one.
+      - name: the release is of this commit
+        if: steps.commit.outputs.version != ''
+        env:
+          CUT: ${{ steps.release.outputs.version }} at ${{ steps.release.outputs.sha }}
+          THIS: ${{ steps.commit.outputs.version }} at ${{ github.sha }}
+        run: |
+          if [ "$CUT" != "$THIS" ]; then
+            echo "release-please cut '$CUT', and this is '$THIS': nothing is published" >&2
+            exit 1
+          fi
 
   # Unlike gitops-reverser, which retags the multi-arch digests its CI run already pushed,
   # the image is built here: krm-foyer is amd64 only, and its CI builds without pushing.
@@ -307,26 +368,33 @@ jobs:
           TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
         run: gh release edit "$TAG_NAME" --draft=false --repo "${{ github.repository }}"
 
-  # The pull request half of release-please, run separately so it sees a published
-  # release instead of the draft. It runs after publish-release when a release was cut,
-  # and on every other green push so the pending release pull request keeps up; after a
-  # failed publish (the release still a draft) it opens nothing.
+  # The next release pull request, if there is anything for it already. Only here is the release
+  # published, and no longer a draft that release-please does not see. On every other push
+  # release-pr.yml does this.
   release-please-pr:
     name: release-please (pull request)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [ci, release-please, publish-release]
-    if: >-
-      ${{ !cancelled()
-          && needs.ci.result == 'success'
-          && needs.release-please.result == 'success'
-          && (needs.publish-release.result == 'success'
-              || needs.release-please.outputs.release_created != 'true') }}
+    needs: publish-release
+    concurrency:
+      group: release-pr # release-pr.yml's
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+      # As in release-pr.yml. Here it is for a re-run of this job, while a later release is a draft.
+      - id: draft
+        name: look for a release that is still a draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          drafts="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft) | .tagName] | join(" ")')"
+          echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
+      - if: steps.draft.outputs.drafts == ''
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json

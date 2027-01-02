@@ -35,9 +35,12 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 release-please reads them to cut versions: `fix:` is a patch, `feat:` a minor and `feat!:`
 a breaking change. Before 1.0 a breaking change bumps the minor version.
 
-Pushes to `main` keep a release pull request up to date. Merging it tags the release, and
-the image `ghcr.io/configbutler/krm-foyer:<version>` is published once CI has passed on
-that commit.
+Every push to `main` brings the release pull request up to date, within a minute or so. Merge it once
+the "release pull request" workflow has finished for the last push: a change that came in after that
+would be released without being in the changelog. (`ci:`, `chore:`, `test:`, `build:` and `style:` are
+never listed.) Merge it by itself, not in a stack. Earlier pushes may still be in CI: once CI has
+passed on the commit of that merge, the release is tagged and the image
+`ghcr.io/configbutler/krm-foyer:<version>` is published from it, with nothing in it that came later.
 
 ## Style
 
