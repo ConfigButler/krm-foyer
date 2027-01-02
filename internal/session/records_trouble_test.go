@@ -669,8 +669,14 @@ func TestAnswersThatAreAlwaysLost(t *testing.T) {
 	}
 }
 
-// The first answer gets lost, and then the queue does not move. Who waits has one patience for both.
+// The first answer gets lost, and then the queue does not move. Who waits has one patience for
+// both, and nothing is asked again for somebody who has left.
 func TestAQueueAfterALostAnswer(t *testing.T) {
+	t.Run("who waits", func(t *testing.T) { queueAfterALostAnswer(t, false, patience) })
+	t.Run("who has left", func(t *testing.T) { queueAfterALostAnswer(t, true, askTimeout) })
+}
+
+func queueAfterALostAnswer(t *testing.T, leaves bool, want time.Duration) {
 	t.Parallel()
 	f := newRecorded(t)
 	p, other := f.running(), f.running()
@@ -687,10 +693,18 @@ func TestAQueueAfterALostAnswer(t *testing.T) {
 		c.Close()
 		return true
 	})
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
 	start, answer := time.Now(), make(chan error, 1)
-	go func() { _, err := p.lookup(unseen); answer <- err }()
+	go func() {
+		_, err := p.m.Lookup(request(http.MethodGet, unseen).WithContext(ctx))
+		answer <- err
+	}()
 	<-asked
 	wantSession(t, "another meanwhile", p, fine, nil)
+	if leaves {
+		leave()
+	}
 	turns := p.m.records.asking
 	go func() {
 		for range cap(turns) {
@@ -701,8 +715,8 @@ func TestAQueueAfterALostAnswer(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) {
 		t.Errorf("a session it never saw: %v, want %v", err, ErrUnavailable)
 	}
-	if took < patience-100*time.Millisecond || took > patience+500*time.Millisecond {
-		t.Errorf("it waited %s, want %s", took, patience)
+	if took < want-100*time.Millisecond || took > want+500*time.Millisecond {
+		t.Errorf("it waited %s, want %s", took, want)
 	}
 	for range cap(turns) {
 		<-turns
