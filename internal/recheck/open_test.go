@@ -38,8 +38,9 @@ func calling(t *testing.T, whoIs WhoIs) *Checker {
 // woken is when one open answer was asked about, since the start.
 type woken struct {
 	*Open
-	mu sync.Mutex
-	at []time.Duration
+	start time.Time
+	mu    sync.Mutex
+	at    []time.Duration
 }
 
 func (w *woken) times() []time.Duration {
@@ -49,11 +50,11 @@ func (w *woken) times() []time.Duration {
 }
 
 func open(c *Checker, cluster, token string) *woken {
-	w, start := &woken{}, time.Now()
+	w := &woken{start: time.Now()}
 	w.Open = c.Opened(kubeapi.Cluster{Name: cluster}, gate.Credential{Token: token, User: token + "@example.test"}, OpenOptions{Wake: func(time.Time) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.at = append(w.at, time.Since(start))
+		w.at = append(w.at, time.Since(w.start))
 	}})
 	return w
 }
@@ -238,6 +239,48 @@ func TestACrowdIsSpread(t *testing.T) {
 	})
 }
 
+// Nobody waits for their first check until others have had their second.
+func TestTheFirstCheckGoesBeforeAnySecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		var early, late []*woken
+		for i := range 2 * PerSecond {
+			early = append(early, open(c, "a", fmt.Sprint("one of them ", i)))
+			defer early[i].Close()
+		}
+		for i := range PerSecond / 2 {
+			late = append(late, open(c, "b", fmt.Sprint("another ", i)))
+			defer late[i].Close()
+		}
+		time.Sleep(time.Minute)
+		c.CheckNow("a", "")
+		time.Sleep(2500 * time.Millisecond) // every one of them had the first, and some the second
+		called := time.Since(early[0].start)
+		c.CheckNow("b", "")
+		time.Sleep(time.Minute)
+		for _, w := range late {
+			if at := w.times()[0] - called; at > 500*time.Millisecond+2*round {
+				t.Fatalf("checked first %v after the call, behind the second checks of others", at)
+			}
+		}
+	})
+}
+
+// An answer that has ended is not asked about any more.
+func TestACheckThatIsNoLongerNeeded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		w := open(c, "", "alice")
+		c.CheckNow("", "")
+		time.Sleep(pause / 2)
+		w.Close()
+		time.Sleep(time.Minute)
+		if got := w.times(); len(got) != 1 {
+			t.Errorf("checked at %v, and it ended after %v", got, pause/2)
+		}
+	})
+}
+
 // With nothing to take calls, a call does nothing and nobody is asked who anybody is.
 func TestWithoutCalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -317,6 +360,12 @@ func TestACallForgetsWhatWasAnswered(t *testing.T) {
 		t.Errorf("who asked before the call got %v", err)
 	}
 	ask(alice, ErrDenied, 0) // and the late yes did not replace it
+
+	// Nobody can say which was first of an answer and a call at the same instant.
+	f.clock.advance(DefaultDecisionTTL)
+	ask(bob, ErrDenied, 1)
+	f.CheckNow("", bobToken)
+	ask(bob, ErrDenied, 1)
 }
 
 // The second check asks anew too, or it would only hear the first one's answer again.

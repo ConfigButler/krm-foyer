@@ -327,6 +327,12 @@ func TestMessagesThatNoPodSent(t *testing.T) {
 				t.Errorf("%s: a pod checks %q", name, did)
 			}
 		}
+		// The clock of the pod that sent this one is ahead, so it can be taken for new for longer.
+		ahead := made(ours.For(session.RecheckMessage), "foyer:recheck", func(m *message) { m.From = "a pod ahead"; m.At += 50 })
+		v.say("foyer:recheck", ahead)
+		if did := there.take(); len(did) != 1 {
+			t.Errorf("one from a clock that is ahead has %q checked", did)
+		}
 		v.say("foyer:recheck", good) // so it was for the reasons above
 		if did := there.take(); len(did) != 1 {
 			t.Errorf("a good one has %q checked", did)
@@ -334,11 +340,15 @@ func TestMessagesThatNoPodSent(t *testing.T) {
 		// Again, as long as it could still be taken for a new one, and after that.
 		for range 200 {
 			v.say("foyer:recheck", good)
+			v.say("foyer:recheck", ahead)
 			v.say("foyer:recheck", heard)
 			time.Sleep(time.Second)
 			if here.call(t, http.MethodPost, Path, `{"cluster": "team-b"}`); slices.ContainsFunc(there.take(), func(did string) bool { return strings.Contains(did, "alice") }) {
 				t.Fatal("a message is taken twice")
 			}
+		}
+		if n := len(there.relay.heard); n != 1 {
+			t.Errorf("it remembers %d pods, want the one that it still hears", n)
 		}
 		if logs := there.logs.String(); strings.Contains(logs, "alice") || !strings.Contains(logs, "refused") || strings.Count(logs, "\n") > 5 {
 			t.Errorf("the log:\n%s", logs)
@@ -357,7 +367,7 @@ func TestACrowdOfCallsIsFewMessages(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range calls {
 			wg.Go(func() {
-				body := fmt.Sprintf(`{"user": "user %d", "cluster": "team-a"}`, i%100)
+				body := fmt.Sprintf(`{"user": "%s %d", "cluster": "team-a"}`, strings.Repeat("<", 1000), i%100)
 				if code, said := here.call(t, http.MethodPost, Path, body); code != 200 {
 					t.Errorf("%d %s", code, said)
 				}
@@ -371,6 +381,11 @@ func TestACrowdOfCallsIsFewMessages(t *testing.T) {
 		}
 		if n := len(v.published); n > 1+100/perMessage+1 {
 			t.Errorf("%d calls about 100 people are %d messages", calls, n)
+		}
+		for _, m := range v.published {
+			if len(m) > 256<<10 { // as much as sessionstore.Channel takes
+				t.Errorf("a message of %d KiB", len(m)>>10)
+			}
 		}
 	})
 }
@@ -400,6 +415,10 @@ func TestTheOthersAreNotReached(t *testing.T) {
 							t.Errorf("it took %v", took)
 						}
 					})
+				}
+				// How long the Valkey takes is nothing to the pod itself.
+				if synctest.Wait(); len(here.did) != 20 {
+					t.Errorf("the pod that was called checks %q before it hears of the others", here.did)
 				}
 				wg.Wait()
 				if did := here.take(); len(did) != 20 {

@@ -173,6 +173,26 @@ func TestACallReachesSharedStreams(t *testing.T) {
 	}
 }
 
+// The second check of a shared stream asks anew too: the API server may hear of the change only
+// after the first.
+func TestTheSecondCheckOfASharedStream(t *testing.T) {
+	api, m := newSharedAPI(t), metrics.New()
+	c, connect := calling(t, api.apiServer, m)
+	f := sharedFoyer(t, api, byHeader{}, m, time.Hour, func(cfg *Config) { cfg.Recheck = c })
+	connect(f)
+	bob := f.open(t.Context(), t, notes, as(otherToken))
+	bob.until(t, "synced")
+	before := len(api.subjectReviews())
+	c.CheckNow("", "oidc:bob@example.com")
+	for start := time.Now(); gauge(t, m, `krm_foyer_recheck_called_checks_total{result="allowed"}`) != "1"; time.Sleep(time.Millisecond) {
+		if time.Since(start) > 900*time.Millisecond {
+			t.Fatalf("no first check, %d reviews", len(api.subjectReviews())-before)
+		}
+	}
+	api.allow("oidc:bob@example.com", false)
+	wantForbidden(t, bob)
+}
+
 // Every check of a shared stream is a request of the one identity that asks for all of them, and
 // one that waits too long for its turn ends its stream. So a call about many of them takes half of
 // the turns at most, and leaves the others for who opens a stream.

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
 func TestParseConfigCalls(t *testing.T) {
@@ -121,6 +123,36 @@ func TestRunTakesCalls(t *testing.T) {
 		}
 		if time.Since(start) > 10*time.Second {
 			t.Fatalf("a call = %d %s\n%s", code, said, logs)
+		}
+	}
+	// It tells the other pods, in what only they can read, and listens to them.
+	other := valkey.NewSubscriber()
+	defer other.Close()
+	other.Subscribe("krm-foyer:recheck")
+	heard := make(chan string, 100) // miniredis waits until each message is read
+	go func() {
+		for m := range other.Messages() {
+			heard <- m.Message
+		}
+	}()
+	if code, said := post("https://"+calls+"/check", operators); code != http.StatusOK {
+		t.Errorf("a call = %d %s", code, said)
+	}
+	select {
+	case sealed := <-heard:
+		ours, err := session.ParseKeys([]byte(testSessionKeys))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plain, err := ours.For(session.RecheckMessage).Open([]byte(sealed), "krm-foyer:recheck"); err != nil || !strings.Contains(string(plain), `"alice"`) {
+			t.Errorf("the others hear %q, %v", plain, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the others hear nothing")
+	}
+	for start := time.Now(); valkey.PubSubNumSub("krm-foyer:recheck")["krm-foyer:recheck"] != 2; time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("it does not listen to the others")
 		}
 	}
 	for name, tc := range map[string]struct {
