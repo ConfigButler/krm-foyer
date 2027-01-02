@@ -54,8 +54,9 @@ while krm-foyer is away, and ended tokens that work meanwhile. Either way, run
 and has no setting for that. So its Service needs `clusterIP: None`. The name of such a Service stands for
 the pods that are ready, and without one there is no name, and nothing to wait for. A Service with an address
 can keep it when it has no pods, and on many networks nobody then answers there. What is left is a pod that
-vanishes without closing its connections, with its node or its network: kcp can wait until it notices, for up
-to a minute or so.
+stops answering without closing its connections: it hangs, or its node or network is gone. kcp then waits until
+it notices, for 45 seconds in a trial, and after that goes on without krm-foyer. A second pod does not help
+with that.
 
 **When krm-foyer answers, and cannot ask Valkey:** a token that this pod last saw open less than 10
 minutes ago goes on, as [a session does](design.md#sessions-in-valkey). Any other is denied.
