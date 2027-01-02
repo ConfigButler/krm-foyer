@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +38,15 @@ var chartValues = []string{
 	"sessionKeys.secretName=krm-foyer-session-keys",
 	// Plain HTTP, the default, needs the ingress named.
 	"networkPolicy.from[0].namespaceSelector.matchLabels.role=ingress",
+}
+
+// withValkey are the values that more than one replica needs.
+var withValkey = []string{"valkey.address=valkey.valkey.svc:6379", "valkey.auth.secretName=foyer-valkey"}
+
+// renderSeveral is render with two replicas, and the values they need.
+func renderSeveral(t *testing.T, set ...string) rendered {
+	t.Helper()
+	return render(t, nil, slices.Concat(withValkey, []string{"replicaCount=2"}, set)...)
 }
 
 // helmTemplate renders the chart with the required values, then the values files and
@@ -284,8 +292,8 @@ func TestChartRendersArgsTheBinaryAccepts(t *testing.T) {
 			{"replicaCount=2"},
 			{"replicaCount=3", "metrics.enabled=false", "tls.secretName=tls", "fullnameOverride=edge"},
 		} {
-			if cfg := parseRendered(t, render(t, nil, set...)); cfg.login == nil {
-				t.Fatalf("%q: no login", set)
+			if cfg := parseRendered(t, render(t, nil, append(slices.Clone(withValkey), set...)...)); cfg.login.store == nil {
+				t.Fatalf("%q: no session store", set)
 			}
 		}
 	})
@@ -563,15 +571,15 @@ func TestChartRefusesValues(t *testing.T) {
 		"TLS that is not checked":      {[]string{"valkey.tls.insecureSkipVerify=true"}, "insecureSkipVerify"},
 		"a CA without TLS": {[]string{"valkey.address=valkey:6379", "valkey.auth.secretName=valkey", "valkey.tls.enabled=false",
 			"valkey.tls.caConfigMap.name=ca"}, "of no use with valkey.tls.enabled=false"},
-		"no replicas":                    {[]string{"replicaCount=0"}, "/replicaCount"},
-		"fewer than no replicas":         {[]string{"replicaCount=-1"}, "/replicaCount"},
-		"a number of replicas in words":  {[]string{"replicaCount=two"}, "/replicaCount"},
-		"more replicas than can be told": {[]string{"replicaCount=9"}, "/replicaCount"},
-		"a misspelt budget":              {[]string{"podDisruptionBudget.enable=false"}, "enable"},
-		"a spread that is no list":       {[]string{"topologySpreadConstraints=none"}, "/topologySpreadConstraints"},
-		"another port on the Service":    {[]string{"service.ports[0].port=9091"}, "ports"},
-		"plain HTTP open to anyone":      {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
-		"an account named by no one":     {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
+		"no replicas":                       {[]string{"replicaCount=0"}, "/replicaCount"},
+		"fewer than no replicas":            {[]string{"replicaCount=-1"}, "/replicaCount"},
+		"a number of replicas in words":     {[]string{"replicaCount=two"}, "/replicaCount"},
+		"several replicas without a Valkey": {[]string{"replicaCount=2"}, "replicaCount 2 needs valkey.address"},
+		"a misspelt budget":                 {[]string{"podDisruptionBudget.enable=false"}, "enable"},
+		"a spread that is no list":          {[]string{"topologySpreadConstraints=none"}, "/topologySpreadConstraints"},
+		"another port on the Service":       {[]string{"service.ports[0].port=9999"}, "ports"},
+		"plain HTTP open to anyone":         {[]string{"networkPolicy.from=null"}, "networkPolicy.from must name the ingress"},
+		"an account named by no one":        {[]string{"serviceAccount.create=false"}, "/serviceAccount"},
 		"the pod's account as the shared identity": {
 			[]string{"sharedWatches.resources={configmaps}", "sharedWatches.serviceAccount.name=krm-foyer"},
 			"must not be the pod's own service account",
@@ -615,7 +623,7 @@ func TestChartGivesThePodsAccountNothing(t *testing.T) {
 			"sharedWatches.resources={configmaps}"}, "krm-foyer-shared-token"},
 		"a shared account it brings": {[]string{"sharedWatches.resources={configmaps}",
 			"sharedWatches.serviceAccount.create=false", "sharedWatches.serviceAccount.name=watcher"}, "watcher-token"},
-		"several replicas": {[]string{"replicaCount=3", "sharedWatches.resources={configmaps}"}, "krm-foyer-shared-token"},
+		"several replicas": {append(slices.Clone(withValkey), "replicaCount=3", "sharedWatches.resources={configmaps}"), "krm-foyer-shared-token"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := render(t, nil, tc.set...)
@@ -786,26 +794,40 @@ func TestChartGrantsANamespacedResourceInItsNamespacesAlone(t *testing.T) {
 // With plain HTTP, the hop from the ingress carries session cookies, so only the
 // ingress may reach the origin port (docs/ingress.md); the chart refuses to render
 // without it being named. With TLS the origin is open, and metrics are open unless
-// limited. No other port is admitted.
+// limited. No other port is admitted. A policy holds only for the pods it selects, and not for
+// what is open on the node's own network, so that is checked along with it.
 func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 	type rule struct {
 		port int32
-		from int
+		from string // as JSON; null is everybody
 	}
+	const ingress = `[{"namespaceSelector":{"matchLabels":{"role":"ingress"}}}]`
 	for name, tc := range map[string]struct {
 		set  []string
 		want []rule
 	}{
-		"plain HTTP":           {nil, []rule{{8080, 1}, {9090, 0}}},
-		"TLS":                  {[]string{"tls.secretName=tls", "networkPolicy.from=null"}, []rule{{8443, 0}, {9090, 0}}},
-		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, 1}, {9090, 1}}},
-		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, 1}}},
-		"two replicas":         {[]string{"replicaCount=2"}, []rule{{8080, 1}, {9090, 0}, {9091, 1}}},
+		"plain HTTP":           {nil, []rule{{8080, ingress}, {9090, "null"}}},
+		"TLS":                  {[]string{"tls.secretName=tls", "networkPolicy.from=null"}, []rule{{8443, "null"}, {9090, "null"}}},
+		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, ingress}, {9090, `[{"podSelector":{"matchLabels":{"app":"prometheus"}}}]`}}},
+		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, ingress}}},
+		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, ingress}, {9090, "null"}}},
+		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, ingress}, {9090, "null"}}},
 		"turned off with TLS":  {[]string{"tls.secretName=tls", "networkPolicy.enabled=false"}, nil},
 		"turned off, explicit": {[]string{"networkPolicy.from=null", "networkPolicy.enabled=false"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := render(t, nil, tc.set...)
+			if r.deployment.Spec.Template.Spec.HostNetwork {
+				t.Error("the pods are on the node's network, where no policy holds")
+			}
+			if c := r.deployment.Spec.Template.Spec.InitContainers; len(c) != 0 {
+				t.Errorf("init containers %+v, which nothing here looks at", c)
+			}
+			for _, p := range r.container(t).Ports {
+				if p.HostPort != 0 {
+					t.Errorf("port %d is open on the node", p.ContainerPort)
+				}
+			}
 			if tc.want == nil {
 				if len(r.networkPolicies) != 0 {
 					t.Fatalf("%d NetworkPolicies, want none", len(r.networkPolicies))
@@ -815,17 +837,31 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 			if len(r.networkPolicies) != 1 {
 				t.Fatalf("%d NetworkPolicies, want 1", len(r.networkPolicies))
 			}
+			if ns := r.networkPolicies[0].Namespace; ns != r.deployment.Namespace {
+				t.Fatalf("the policy is in namespace %q, and the pods in %q", ns, r.deployment.Namespace)
+			}
 			p := r.networkPolicies[0].Spec
-			if !slices.Equal(p.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) ||
-				p.PodSelector.MatchLabels["app.kubernetes.io/name"] != "krm-foyer" {
+			if !slices.Equal(p.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 				t.Fatalf("policy %+v", p)
+			}
+			own := r.deployment.Spec.Template.Labels
+			if len(own) == 0 || !maps.Equal(p.PodSelector.MatchLabels, own) || len(p.PodSelector.MatchExpressions) > 0 {
+				t.Fatalf("the policy is for %+v, and the pods are labelled %v", p.PodSelector, own)
 			}
 			var got []rule
 			for _, in := range p.Ingress {
 				if len(in.Ports) != 1 {
 					t.Fatalf("a rule with ports %+v", in.Ports)
 				}
-				got = append(got, rule{in.Ports[0].Port.IntVal, len(in.From)})
+				port := in.Ports[0]
+				if port.Port == nil || port.Port.Type != intstr.Int || port.EndPort != nil {
+					t.Fatalf("a rule for more than one port, or for a named one: %+v", port)
+				}
+				from, err := json.Marshal(in.From)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, rule{port.Port.IntVal, string(from)})
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("admits %+v, want %+v", got, tc.want)
@@ -834,67 +870,86 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 	}
 }
 
-// With one replica the pod is stopped before its successor starts, and nothing of what
-// several need is there: two pods side by side, without the port they tell each other on,
-// would leave a logout at one of them unknown to the other.
+// Without a Valkey the pod is stopped before its successor starts: two pods side by side
+// would leave the streams of a logout at one of them open at the other. And one pod needs
+// nothing of what several need.
 func TestChartWithOneReplica(t *testing.T) {
 	for name, set := range map[string][]string{
 		"by default": nil,
 		"asked for":  {"replicaCount=1", "podDisruptionBudget.enabled=true"},
 		// helm upgrade --reuse-values, from a chart that did not have them
-		"without the values": {"replicaCount=null", "podDisruptionBudget=null", "topologySpreadConstraints=null"},
+		"without the values": {"replicaCount=null", "podDisruptionBudget=null", "topologySpreadConstraints=null", "valkey=null"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := helmTemplate(t, nil, set...)
-			if err != nil {
-				t.Fatalf("helm template: %v\n%s", err, out)
-			}
-			if strings.Contains(string(out), "notice-") || strings.Contains(string(out), "9091") {
-				t.Errorf("the port between pods is rendered:\n%s", out)
-			}
-			r := parseManifests(t, out)
+			r := render(t, nil, set...)
 			if n := orZero(r.deployment.Spec.Replicas); n != 1 {
 				t.Errorf("replicas %d, want 1", n)
 			}
 			if s := r.deployment.Spec.Strategy; s.Type != appsv1.RecreateDeploymentStrategyType || s.RollingUpdate != nil {
 				t.Errorf("strategy %+v, want Recreate", s)
 			}
-			if len(r.budgets) != 0 {
-				t.Errorf("a disruption budget, which would stop every drain: %+v", r.budgets)
+			if l := r.container(t).Lifecycle; l != nil {
+				t.Errorf("lifecycle %+v", l)
 			}
-			pod := r.deployment.Spec.Template.Spec
-			if len(pod.TopologySpreadConstraints) != 0 || r.container(t).Lifecycle != nil {
-				t.Errorf("spread %+v, lifecycle %+v", pod.TopologySpreadConstraints, r.container(t).Lifecycle)
-			}
+			wantAlone(t, r)
 		})
+	}
+	t.Run("with a Valkey", func(t *testing.T) {
+		r := render(t, nil, withValkey...)
+		if n := orZero(r.deployment.Spec.Replicas); n != 1 {
+			t.Errorf("replicas %d, want 1", n)
+		}
+		wantRolling(t, r)
+		wantAlone(t, r)
+	})
+}
+
+// wantAlone checks that nothing is there that only several pods need.
+func wantAlone(t *testing.T, r rendered) {
+	t.Helper()
+	if len(r.budgets) != 0 {
+		t.Errorf("a disruption budget, which would stop every drain: %+v", r.budgets)
+	}
+	if c := r.deployment.Spec.Template.Spec.TopologySpreadConstraints; len(c) != 0 {
+		t.Errorf("spread %+v", c)
 	}
 }
 
-// With two or more, a new pod is ready before an old one stops, which serves on for 10
-// seconds and then has krm-foyer's own 25 to stop in; a drain takes one pod at a time, and
-// the pods prefer different nodes.
+// wantRolling checks that a new pod is ready before an old one stops, which serves on for 10
+// seconds and then has krm-foyer's own 25 to stop in.
+func wantRolling(t *testing.T, r rendered) {
+	t.Helper()
+	s := r.deployment.Spec.Strategy
+	if u := s.RollingUpdate; s.Type != appsv1.RollingUpdateDeploymentStrategyType || u == nil ||
+		u.MaxUnavailable == nil || *u.MaxUnavailable != intstr.FromInt32(0) ||
+		u.MaxSurge == nil || *u.MaxSurge != intstr.FromInt32(1) {
+		t.Errorf("strategy %+v, want RollingUpdate with maxUnavailable 0 and maxSurge 1", s)
+	}
+	const sleep = 10
+	if l := r.container(t).Lifecycle; l == nil || l.PreStop == nil || l.PreStop.Sleep == nil || l.PreStop.Sleep.Seconds != sleep {
+		t.Errorf("lifecycle %+v, want preStop to sleep %d seconds", l, sleep)
+	}
+	const stops = shutdownDrain + shutdownTimeout // at most, the last logouts included
+	if g := orZero(r.deployment.Spec.Template.Spec.TerminationGracePeriodSeconds); g != 45 || time.Duration(g-sleep)*time.Second <= stops {
+		t.Errorf("grace period %d, want 45: more than the sleep and krm-foyer's own %v", g, stops)
+	}
+	if p := r.container(t).ReadinessProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" {
+		t.Errorf("readiness %+v: the rollout waits for this, and /readyz says that a login can work", p)
+	}
+}
+
+// Two or more roll like one with a Valkey does. A drain takes one pod at a time, and the
+// pods prefer different nodes.
 func TestChartWithSeveralReplicas(t *testing.T) {
-	for _, n := range []string{"2", "5"} {
+	for _, n := range []string{"2", "20"} {
 		t.Run(n, func(t *testing.T) {
-			r := render(t, nil, "replicaCount="+n)
+			r := render(t, nil, append(slices.Clone(withValkey), "replicaCount="+n)...)
+			wantRolling(t, r)
 			d := r.deployment.Spec
 			if got := orZero(d.Replicas); strconv.Itoa(int(got)) != n {
 				t.Errorf("replicas %d, want %s", got, n)
 			}
-			if u := d.Strategy.RollingUpdate; d.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType || u == nil ||
-				u.MaxUnavailable == nil || *u.MaxUnavailable != intstr.FromInt32(0) ||
-				u.MaxSurge == nil || *u.MaxSurge != intstr.FromInt32(1) {
-				t.Errorf("strategy %+v, want RollingUpdate with maxUnavailable 0 and maxSurge 1", d.Strategy)
-			}
 			pod := d.Template.Spec
-			const sleep = 10
-			if l := r.container(t).Lifecycle; l == nil || l.PreStop == nil || l.PreStop.Sleep == nil || l.PreStop.Sleep.Seconds != sleep {
-				t.Errorf("lifecycle %+v, want preStop to sleep %d seconds", l, sleep)
-			}
-			const stops = shutdownDrain + shutdownTimeout // at most, the last notices included
-			if g := orZero(pod.TerminationGracePeriodSeconds); g != 45 || time.Duration(g-sleep)*time.Second <= stops {
-				t.Errorf("grace period %d, want 45: more than the sleep and krm-foyer's own %v", g, stops)
-			}
 			if len(r.budgets) != 1 {
 				t.Fatalf("%d disruption budgets, want 1", len(r.budgets))
 			}
@@ -904,9 +959,6 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 			}
 			if len(pod.TopologySpreadConstraints) != 1 {
 				t.Fatalf("spread %+v, want one constraint", pod.TopologySpreadConstraints)
-			}
-			if p := r.container(t).ReadinessProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" {
-				t.Errorf("readiness %+v: the rollout waits for this, and /readyz says that a login can work", p)
 			}
 			// Of the same version: in a rollout the old pods would count as well.
 			if c := pod.TopologySpreadConstraints[0]; !slices.Equal(c.MatchLabelKeys, []string{"pod-template-hash"}) {
@@ -920,18 +972,18 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 		})
 	}
 	t.Run("without a budget", func(t *testing.T) {
-		if r := render(t, nil, "replicaCount=2", "podDisruptionBudget.enabled=false"); len(r.budgets) != 0 {
+		if r := renderSeveral(t, "podDisruptionBudget.enabled=false"); len(r.budgets) != 0 {
 			t.Fatalf("budgets %+v", r.budgets)
 		}
 	})
 	// helm upgrade --reuse-values, from a chart that did not have them
 	t.Run("without the values", func(t *testing.T) {
-		if r := render(t, nil, "replicaCount=2", "podDisruptionBudget=null", "topologySpreadConstraints=null"); len(r.budgets) != 1 {
+		if r := renderSeveral(t, "podDisruptionBudget=null", "topologySpreadConstraints=null"); len(r.budgets) != 1 {
 			t.Fatalf("budgets %+v, want one", r.budgets)
 		}
 	})
 	t.Run("without a spread", func(t *testing.T) {
-		if c := render(t, nil, "replicaCount=2", "topologySpreadConstraints=null").deployment.Spec.Template.Spec.TopologySpreadConstraints; len(c) != 0 {
+		if c := renderSeveral(t, "topologySpreadConstraints=null").deployment.Spec.Template.Spec.TopologySpreadConstraints; len(c) != 0 {
 			t.Fatalf("spread %+v", c)
 		}
 	})
@@ -939,6 +991,7 @@ func TestChartWithSeveralReplicas(t *testing.T) {
 		values := filepath.Join(t.TempDir(), "values.yaml")
 		if err := os.WriteFile(values, []byte(`
 replicaCount: 2
+valkey: {address: "valkey:6379", auth: {secretName: valkey}}
 topologySpreadConstraints:
   - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule}
   - {maxSkew: 2, topologyKey: rack, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {tier: edge}}}
@@ -967,50 +1020,29 @@ func TestChartRefusesAFractionOfAReplica(t *testing.T) {
 	}
 }
 
-// A pod tells a fixed number of others of a logout. In a rollout every old pod may still be
-// stopping, with streams open, beside every new one, so the chart runs half as many.
-func TestChartRunsNoMorePodsThanAreTold(t *testing.T) {
-	source, err := os.ReadFile("../../internal/peers/sender.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	told := regexp.MustCompile(`\bmaxPeers\s+= (\d+)\n`).FindSubmatch(source)
-	if told == nil {
-		t.Fatal("internal/peers/sender.go says no maxPeers")
-	}
-	others, _ := strconv.Atoi(string(told[1]))
-	most := (others + 1) / 2
-	if got := *render(t, nil, fmt.Sprintf("replicaCount=%d", most)).deployment.Spec.Replicas; int(got) != most {
-		t.Errorf("%d replicas, want %d", got, most)
-	}
-	if out, err := helmTemplate(t, nil, fmt.Sprintf("replicaCount=%d", most+1)); err == nil || !strings.Contains(string(out), "/replicaCount") {
-		t.Errorf("%d replicas: want an error naming /replicaCount, got %v:\n%s", most+1, err, out)
-	}
-}
-
 // preStop.sleep is on by default from Kubernetes 1.30. An older API server refuses the
-// Deployment for a reason that does not say so; the chart does. One replica has no need of it.
-func TestChartSaysWhichKubernetesSeveralReplicasNeed(t *testing.T) {
+// Deployment for a reason that does not say so; the chart does. Without a Valkey there is no
+// need of it.
+func TestChartSaysWhichKubernetesARollingUpdateNeeds(t *testing.T) {
 	for _, tc := range []struct {
-		version, replicas string
-		refused           bool
-	}{{"v1.29.9", "2", true}, {"v1.29.9", "1", false}, {"v1.30.0", "2", false}, {"v1.30.1-gke.5", "2", false}} {
+		version string
+		set     []string
+		refused bool
+	}{{"v1.29.9", withValkey, true}, {"v1.29.9", nil, false}, {"v1.30.0", withValkey, false}, {"v1.30.1-gke.5", withValkey, false}} {
 		args := []string{"template", "krm-foyer", chartDir, "--kube-version", tc.version}
-		for _, s := range append(slices.Clone(chartValues), "replicaCount="+tc.replicas) {
+		for _, s := range append(slices.Clone(chartValues), tc.set...) {
 			args = append(args, "--set", s)
 		}
 		out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput() //nolint:gosec // the test's own arguments
 		if refused := err != nil; refused != tc.refused || refused && !strings.Contains(string(out), "needs Kubernetes 1.30") {
-			t.Errorf("%s replicas on %s: refused is %v, want %v\n%s", tc.replicas, tc.version, refused, tc.refused, out)
+			t.Errorf("%q on %s: refused is %v, want %v\n%s", tc.set, tc.version, refused, tc.refused, out)
 		}
 	}
 }
 
-// Two releases in one namespace keep to themselves, and a release finds its own pods in
-// whichever namespace it is: every selector has the release's name, and the pods are looked
-// up in its namespace.
-func TestChartFollowsTheReleaseAndNamespace(t *testing.T) {
-	out, err := helmTemplateAs(t, "shop", "team-a", nil, "replicaCount=2")
+// Two releases in one namespace keep to themselves: every selector has the release's name.
+func TestChartSelectsItsOwnPods(t *testing.T) {
+	out, err := helmTemplateAs(t, "shop", "team-a", nil, append(slices.Clone(withValkey), "replicaCount=2")...)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
@@ -1029,139 +1061,13 @@ func TestChartFollowsTheReleaseAndNamespace(t *testing.T) {
 	}
 	for _, p := range r.networkPolicies {
 		selectors["the policy"] = p.Spec.PodSelector.MatchLabels
-		for _, in := range p.Spec.Ingress {
-			if in.Ports[0].Port.IntVal == 9091 {
-				selectors["the policy's rule for notices"] = in.From[0].PodSelector.MatchLabels
-			}
-		}
 	}
-	if len(selectors) != 9 {
-		t.Errorf("%d selectors, want 9: %v", len(selectors), selectors)
+	if len(selectors) != 7 {
+		t.Errorf("%d selectors, want 7: %v", len(selectors), selectors)
 	}
 	for what, labels := range selectors {
 		if labels["app.kubernetes.io/instance"] != "shop" {
 			t.Errorf("%s: %v, want those of the release shop", what, labels)
 		}
-	}
-	if args := r.container(t).Args; !slices.Contains(args, "-notice-peers=shop-krm-foyer-pods.team-a.svc:9091") {
-		t.Errorf("the pods look for each other elsewhere: %q", args)
-	}
-}
-
-// Without a NetworkPolicy the pods still find each other.
-func TestChartWithoutAPolicyStillTellsThePods(t *testing.T) {
-	r := render(t, nil, "replicaCount=2", "networkPolicy.enabled=false")
-	if !slices.ContainsFunc(r.services, func(s corev1.Service) bool { return s.Name == "krm-foyer-pods" }) {
-		t.Errorf("no Service krm-foyer-pods in %d Services", len(r.services))
-	}
-}
-
-// The port that several pods tell each other of a logout on takes what it is sent from
-// krm-foyer's own pods alone. What is sent there is sealed, and this is the wall in front
-// of it. So with every setting that widens something, and with names that differ, this looks
-// for a way to the port: a rule that admits anyone else, a Service that leads there, or a
-// port on the node.
-func TestChartKeepsThePortBetweenPodsToThePods(t *testing.T) {
-	const port = 9091
-	for name, set := range map[string][]string{
-		"defaults": nil,
-		"everything open, with TLS": {"tls.secretName=tls", "networkPolicy.from=null", "networkPolicy.metricsFrom=null",
-			"service.type=NodePort", "service.nodePort=30443"},
-		"every namespace admitted": {"networkPolicy.from[0].namespaceSelector.matchLabels=null", "networkPolicy.from[0].podSelector.matchLabels=null",
-			"networkPolicy.metricsFrom[0].namespaceSelector.matchLabels=null"},
-		"every address admitted": {"networkPolicy.from[0].ipBlock.cidr=0.0.0.0/0", "networkPolicy.metricsFrom[0].ipBlock.cidr=0.0.0.0/0"},
-		"without metrics":        {"metrics.enabled=false"},
-		"other names":            {"nameOverride=gate", "fullnameOverride=edge"},
-		"without a budget":       {"podDisruptionBudget.enabled=false"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := render(t, nil, append([]string{"replicaCount=2"}, set...)...)
-			own := r.deployment.Spec.Template.Labels
-			if own["app.kubernetes.io/instance"] != "krm-foyer" || own["app.kubernetes.io/name"] == "" {
-				t.Fatalf("the pods are labelled %v", own)
-			}
-			if len(r.networkPolicies) != 1 || !maps.Equal(r.networkPolicies[0].Spec.PodSelector.MatchLabels, own) {
-				t.Fatalf("policies %+v, want one, of these pods", r.networkPolicies)
-			}
-			rules := 0
-			for _, in := range r.networkPolicies[0].Spec.Ingress {
-				if len(in.Ports) == 0 {
-					t.Errorf("a rule for every port: %+v", in)
-				}
-				for _, p := range in.Ports {
-					if p.Port == nil || p.Port.Type != intstr.Int || p.EndPort != nil {
-						t.Errorf("a rule for more than one port, or for a named one: %+v", p)
-						continue
-					}
-					if p.Port.IntVal != port {
-						continue
-					}
-					rules++
-					if len(in.From) != 1 {
-						t.Errorf("admits %+v, want one peer: none is everyone", in.From)
-						continue
-					}
-					// Without a namespaceSelector, a podSelector is for this namespace.
-					f := in.From[0]
-					if f.NamespaceSelector != nil || f.IPBlock != nil || f.PodSelector == nil ||
-						len(f.PodSelector.MatchExpressions) > 0 || !maps.Equal(f.PodSelector.MatchLabels, own) {
-						t.Errorf("admits %+v, want the pods labelled %v", f, own)
-					}
-				}
-			}
-			if rules != 1 {
-				t.Errorf("%d rules for port %d, want 1", rules, port)
-			}
-
-			fullname := r.deployment.Name
-			found := false
-			for _, s := range r.services {
-				for _, p := range s.Spec.Ports {
-					leads := p.Port == port || p.TargetPort.IntValue() == port || p.TargetPort.StrVal == "notices"
-					if s.Name != fullname+"-pods" {
-						if leads {
-							t.Errorf("Service %s leads to port %d: %+v", s.Name, port, p)
-						}
-						continue
-					}
-					found = leads && len(s.Spec.Ports) == 1
-				}
-				if s.Name != fullname+"-pods" {
-					continue
-				}
-				if s.Spec.ClusterIP != corev1.ClusterIPNone || s.Spec.Type != "" && s.Spec.Type != corev1.ServiceTypeClusterIP || len(s.Spec.ExternalIPs) > 0 {
-					t.Errorf("Service %s is not headless: %+v", s.Name, s.Spec)
-				}
-				// With addresses of both families, each pod would be listed, and told, twice.
-				if s.Spec.IPFamilyPolicy != nil || len(s.Spec.IPFamilies) > 0 {
-					t.Errorf("Service %s asks for address families: %+v", s.Name, s.Spec)
-				}
-				// A pod that is starting, or stopping, may have streams of the session open.
-				if !s.Spec.PublishNotReadyAddresses {
-					t.Errorf("Service %s leaves out the pods that are not ready", s.Name)
-				}
-				if !maps.Equal(s.Spec.Selector, own) {
-					t.Errorf("Service %s is of %v, want %v", s.Name, s.Spec.Selector, own)
-				}
-			}
-			if !found {
-				t.Errorf("no Service %s-pods for port %d alone", fullname, port)
-			}
-
-			if r.deployment.Spec.Template.Spec.HostNetwork {
-				t.Error("the pod is on the node's network")
-			}
-			c := r.container(t)
-			for _, p := range c.Ports {
-				if p.HostPort != 0 {
-					t.Errorf("a port on the node: %+v", p)
-				}
-			}
-			for _, want := range []string{"-notice-listen=:9091", "-notice-peers=" + fullname + "-pods.krm-foyer.svc:9091"} {
-				if !slices.Contains(c.Args, want) {
-					t.Errorf("no argument %s in %q", want, c.Args)
-				}
-			}
-		})
 	}
 }

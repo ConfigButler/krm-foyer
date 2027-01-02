@@ -17,9 +17,10 @@ Every change ends with `task verify` green.
 
 The aim is a service that someone outside this repository can deploy, use and operate.
 
-1. **Two replicas by default.** With one, losing a pod or upgrading is an outage, and that keeps
-   people from choosing krm-foyer. The chart runs [several](several-replicas.md) when asked. What is
-   left is to measure a rollout and a lost pod under load, and then to change the default.
+1. **Two replicas as the recommended way.** With one, losing a pod is an outage, and that keeps
+   people from choosing krm-foyer. The chart runs [several](several-replicas.md) when asked, with
+   [Valkey](session-store.md). What is left is to measure a rollout and a lost pod under load, and then to
+   recommend it.
 2. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
    suite installs through it. [What is left](#deployment) is to state which Kubernetes versions are
    supported, and to run the plain-HTTP model for real.

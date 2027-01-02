@@ -45,9 +45,6 @@ we treat the following as security bugs:
 - **Session and login flaws.** Session fixation, a missing CSRF check on a mutation or
   logout, an open redirect through the login return path, or a callback accepted without
   state, nonce or PKCE validation.
-- **A forged notice between pods.** Something without the session keys that ends a session's
-  responses through the [listener for logouts](docs/design.md#telling-the-other-pods), or a
-  genuine notice that ends those of another session.
 - **Forwarding what must be stripped.** A browser-supplied `Authorization`, impersonation or
   forwarding header, or the session cookie, reaching the API server. In the other
   direction: an upstream `Set-Cookie` or CORS header reaching the browser, a redirect

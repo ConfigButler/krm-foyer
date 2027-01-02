@@ -124,8 +124,7 @@ also exist. `/readyz` records that the issuer was discovered once, and, with
 of the API server or shared-watch permissions.
 
 Metrics are served on a listener of their own (`-metrics-listen`), never on the origin;
-see [metrics](bounds.md#metrics). So are the notices that pods send each other about a
-[logout](#sessions) (`-notice-listen`).
+see [metrics](bounds.md#metrics).
 
 For example, POSTing to
 `/k8s/apis/workspaces.example.com/v1/namespaces/team-a/workspacerequests` creates a
@@ -610,18 +609,18 @@ would succeed without the link its sender relies on.
   larger cookie.
 - **Logout** is a CSRF-protected `POST /auth/logout` that clears the cookie. It ends the
   responses the session has open, within the
-  [session-check interval](bounds.md#the-session-check): each process has a registry of
-  its open responses, and [tells the others](#telling-the-other-pods). Only with
-  [Valkey](#sessions-in-valkey) does it end the session itself. Without, a copy of the cookie,
-  taken before, authenticates until the session's end: after logout, after another login,
-  after a restart, and on any process with the key. A request already in flight when the
-  logout arrives may complete. The frontend closes its streams and forgets its session and
-  CSRF token on logout. Without a session, the same origin is required all the same: a
-  browser keeps its cookie back from another site's form, but would still clear it if the
-  answer said so.
+  [session-check interval](bounds.md#the-session-check). With [Valkey](#sessions-in-valkey) it
+  ends the session itself, and so that holds on every pod. Without, a process ends only what it
+  has open itself, and a copy of the cookie, taken before, authenticates until the session's end:
+  after logout, after another login, after a restart, and on any process with the key. A request
+  already in flight when the logout arrives may complete. The frontend closes its streams and
+  forgets its session and CSRF token on logout. Without a session, the same origin is required
+  all the same: a browser keeps its cookie back from another site's form, but would still clear
+  it if the answer said so.
 - **One replica or several.** The chart installs one, and [more](several-replicas.md) when
-  asked. Any pod serves any session and finishes any login, so both survive a rollout. The
-  per-session [bounds](bounds.md) are each pod's own.
+  asked, which takes [Valkey](#sessions-in-valkey): without it, a pod does not find out about a
+  logout at another. Any pod serves any session and finishes any login, so both survive a
+  rollout. The per-session [bounds](bounds.md) are each pod's own.
 
 Use a maintained OIDC library. Bind login transactions to the browser; validate issuer,
 audience and callback state; accept only validated local return paths. Issue a new
@@ -794,51 +793,6 @@ copy of the cookie goes on working there, until Valkey takes writes again or the
   stay open, and a login that Valkey answers too late can leave a record that nobody has a cookie
   for. Both count as sessions of that person until they are ended or expire.
 
-### Telling the other pods
-
-With `-notice-listen` and `-notice-peers`, the pod that handles a logout, or a new login in
-the same browser, sends a notice to every other pod, which ends what it has open of that
-session. Both flags go together. The chart sets them with two or more replicas. A single
-replica has neither, so nothing listens and nothing is sent: it is stopped before its
-successor starts, and there is no other pod to tell.
-
-- **What is sent** is the session's handle and the time. The handle is a hash of the
-  session's ID: nobody can sign in with it. The notice is sealed with a key derived from the
-  session keys for this purpose alone, so only a krm-foyer with the same keys can write or
-  read one, and a session cookie is no notice, nor the other way round. The pods need no
-  certificates for each other, and no permissions in Kubernetes.
-- **Where:** each pod listens on an address of its own for this (`-notice-listen`), never on
-  the origin. It takes `POST /notice` and nothing else, at most 512 bytes, within 5 seconds.
-  A notice that does not open, or is more than a minute old or ahead, ends nothing. Every
-  well-formed request that is refused gets the same empty 404; the log says why.
-- **To whom:** every address that DNS gives for the host in `-notice-peers`, a headless
-  Service that lists the pods, except the pod's own. Plain HTTP.
-- **When:** at once, and again after 30 seconds with a new lookup and a new notice, for a pod
-  that DNS did not list yet or that did not answer. The user does not wait for either. A
-  lookup gets 2 seconds and each pod 3, all at the same time, so one that does not answer
-  delays no other.
-- **A pod that gets a notice does not pass it on.** A repeated or replayed notice ends what
-  that session has open by then, which a copy of the cookie may have opened since the logout.
-  It ends nothing of another session's.
-- **If a notice never arrives,** that pod's responses go on until the session ends, or
-  `-max-response-duration` cuts them. Each failure is
-  [counted](bounds.md#what-is-measured), and the log has a line about them every 10 seconds at most.
-- **It is bounded.** An expired session has nothing open, and its logout sends nothing. However
-  often one session's logout is repeated, it causes one round of notices a second at most, and
-  one second notice. One request tells of 4 sessions; a browser holds one. A pod tells of 1000
-  sessions at once, 500 of them waiting for their second notice, and tells 15 other addresses.
-  What is past that is not sent, and is counted as failed. The chart runs at most 8
-  replicas, since a rollout can have twice as many pods.
-- **Those bounds are not shared out fairly.** Somebody who signs in a thousand times, and keeps
-  signing out of all of those sessions, can keep others' notices from being sent meanwhile. The
-  streams of those others then go on as when a notice never arrives. Their own pod still ends
-  what it has open at once.
-- **A pod that stops** sends the second notices that wait right away, since a pod that starts in
-  the same rollout is one they are for. It listens until its own last stream has ended. All of
-  that fits in the 25 seconds it takes to stop at most.
-- **Pods of two releases tell each other** during a rollout, so a change to the format of a
-  notice takes two releases, as one to a cookie does.
-
 ### Rotating the session keys
 
 krm-foyer reads the keys when it starts, so each step is a change to the Secret and a
@@ -872,7 +826,7 @@ tracks the rest.
 | --- | --- |
 | Logout, or a new login in the same browser, with Valkey | The session is over once the answer is sent, for every copy of the cookie, on every pod that reaches Valkey; on one that is cut off, [within 10 minutes](#sessions-in-valkey). While Valkey cannot be told, it is over on the pod that handled it, and a logout is answered with a 202 that says so. A login that could be recorded, and could not end the session it replaces, does not say so; the pod goes on trying |
 | The same without Valkey | The browser's cookie is cleared before the 204. A copy of it stays a session until its expiry, on every process with the key |
-| Responses and streams open at logout, or at a new login in the same browser | They are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. With [other pods](#telling-the-other-pods), that holds on every pod the first notice reaches; on one that only the second reaches, about 30 seconds later; on one that neither reaches, at `-max-response-duration` or the session's end. With Valkey, every pod finds out at its own next check, told or not. Without, a copy of the cookie may open new ones |
+| Responses and streams open at logout, or at a new login in the same browser | They are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. With Valkey, that holds on every pod that reaches it, since each asks for itself; on one that is cut off, [within 10 minutes](#sessions-in-valkey), and while Valkey takes no writes, [only on the pod that handled it](#sessions-in-valkey). Without, it holds in the process that handled the logout, and a copy of the cookie may open new ones |
 | Restart or replacement, same keys | Established sessions go on, with the same CSRF token and end; open responses end with the process and reconnect. A login in progress is finished by the new process |
 | Keys rotated [in three steps](#rotating-the-session-keys) | Every session and every login in progress goes on, on every pod, throughout |
 | Valkey turned on | Everybody signs in again once: their cookies have no record |

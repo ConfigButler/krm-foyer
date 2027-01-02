@@ -2,7 +2,6 @@
 {{- $scheme := ternary "https" "http" $tls }}
 {{- $shared := or .Values.sharedWatches.resources .Values.sharedWatches.namespacedResources }}
 {{- $login := include "krm-foyer.login" . }}
-{{- $several := include "krm-foyer.several" . }}
 {{- /* Absent after helm upgrade --reuse-values from a chart that did not know it. */}}
 {{- $valkey := .Values.valkey | default dict }}
 {{- $valkeyCA := "" }}
@@ -19,8 +18,11 @@
 {{- fail "valkey.auth and valkey.tls.caConfigMap need valkey.address: without it, krm-foyer records no sessions" }}
 {{- end }}
 {{- end }}
-{{- if and $several (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
-{{- fail (printf "replicaCount %d needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" (int .Values.replicaCount) .Capabilities.KubeVersion.Version) }}
+{{- if and $valkey.address (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "valkey.address needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" .Capabilities.KubeVersion.Version) }}
+{{- end }}
+{{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
+{{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -31,15 +33,15 @@ metadata:
 spec:
   replicas: {{ int (.Values.replicaCount | default 1) }}
   strategy:
-    {{- if $several }}
+    {{- if $valkey.address }}
     # The new pod is ready before an old one stops.
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
     {{- else }}
-    # Stopped before its successor starts. Side by side, a logout at one would leave the
-    # streams open at the other, and a single replica has no listener to be told on.
+    # Stopped before its successor starts. Side by side and without a Valkey, a logout at
+    # one would leave the streams open at the other.
     type: Recreate
     {{- end }}
   selector:
@@ -67,7 +69,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if $several }}
+      {{- if $valkey.address }}
       # The 10 seconds of preStop, the 25 krm-foyer takes at most to stop, and a margin.
       terminationGracePeriodSeconds: 45
       {{- end }}
@@ -86,10 +88,6 @@ spec:
             - -tls-key-file=/etc/krm-foyer/tls/tls.key
             {{- end }}
             - {{ printf "-metrics-listen=%s" (ternary ":9090" "" .Values.metrics.enabled) | quote }}
-            {{- if $several }}
-            - -notice-listen=:9091
-            - {{ printf "-notice-peers=%s-pods.%s.svc:9091" (include "krm-foyer.fullname" .) .Release.Namespace | quote }}
-            {{- end }}
             - {{ printf "-public-url=%s" .Values.publicURL | quote }}
             - {{ printf "-oidc-issuer=%s" .Values.oidc.issuer | quote }}
             - {{ printf "-oidc-client-id=%s" .Values.oidc.clientID | quote }}
@@ -171,15 +169,13 @@ spec:
             - name: metrics
               containerPort: 9090
             {{- end }}
-            {{- if $several }}
-            - name: notices
-              containerPort: 9091
+          {{- if $valkey.address }}
           lifecycle:
             # Serves on while the cluster stops sending this pod connections.
             preStop:
               sleep:
                 seconds: 10
-            {{- end }}
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -325,7 +321,7 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if $several }}
+      {{- if include "krm-foyer.several" . }}
       {{- with .Values.topologySpreadConstraints }}
       topologySpreadConstraints:
         {{- range . }}

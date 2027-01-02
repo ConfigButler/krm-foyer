@@ -38,8 +38,6 @@ const (
 	SessionCookie Purpose = "session cookie"
 	// LoginCookie seals a login in progress into the browser that started it.
 	LoginCookie Purpose = "login cookie"
-	// PodNotice seals what one krm-foyer pod tells another.
-	PodNotice Purpose = "pod notice"
 	// SessionRecord seals what the session store holds about a session.
 	SessionRecord Purpose = "session record"
 )
@@ -139,7 +137,7 @@ func (s *Sealer) byID(id []byte) (key, bool) {
 // given.
 func ParseKeys(text []byte) (*Keys, error) {
 	ks := Keys{sealers: map[Purpose]*Sealer{}}
-	for _, p := range []Purpose{SessionCookie, LoginCookie, PodNotice, SessionRecord} {
+	for _, p := range []Purpose{SessionCookie, LoginCookie, SessionRecord} {
 		ks.sealers[p] = &Sealer{purpose: p}
 	}
 	seen := map[[KeySize]byte]bool{}

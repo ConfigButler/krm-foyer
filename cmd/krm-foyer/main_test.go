@@ -27,7 +27,6 @@ import (
 	"github.com/alicebob/miniredis/v2"
 
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
-	"github.com/ConfigButler/krm-foyer/internal/peers"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 )
@@ -95,25 +94,6 @@ func TestParseConfigLogin(t *testing.T) {
 	if l := cfg.login.auth.Login; l.AuthorizationParameters["connector_id"].Default != "audience" ||
 		l.SessionClaims.Connector != "/federated_claims/connector_id" {
 		t.Fatalf("%+v", l)
-	}
-}
-
-// With neither flag there are no other pods: nothing listens, and nothing is sent.
-func TestParseConfigNotices(t *testing.T) {
-	secret := files(map[string]string{"/secret": "s", "/keys": testSessionKeys})
-	cfg, err := parseConfig(loginArgs, secret, io.Discard)
-	if err != nil || cfg.notices != (noticeConfig{}) {
-		t.Fatalf("without the flags: %+v, %v", cfg.notices, err)
-	}
-	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others != nil {
-		t.Errorf("without the flags: %+v, %v; want nobody to tell", s, err)
-	}
-	cfg, err = parseConfig(append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "krm-foyer-pods.krm-foyer.svc:9091"), secret, io.Discard)
-	if want := (noticeConfig{":9091", peers.Service{Host: "krm-foyer-pods.krm-foyer.svc", Port: 9091}}); err != nil || cfg.notices != want {
-		t.Fatalf("%+v, %v; want %+v", cfg.notices, err, want)
-	}
-	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others == nil {
-		t.Errorf("with the flags: %+v, %v; want the other pods told", s, err)
 	}
 }
 
@@ -331,11 +311,6 @@ func TestParseConfigRefuses(t *testing.T) {
 		"Valkey's CA without TLS":     {append(valkeyArgs, "-valkey-ca-file", "/ca", "-valkey-tls=false"), withPassword, "of no use"},
 		"Valkey without login":        {[]string{"-valkey-address", "valkey.test:6379", "-valkey-password-file", "/password"}, withPassword, "sign-in flags"},
 		"Valkey's password in a flag": {append(loginArgs, "-valkey-password", "x"), secret, "valkey-password"},
-		"notices without peers":       {append(loginArgs, "-notice-listen", ":9091"), secret, "go together"},
-		"notices without listener":    {append(loginArgs, "-notice-peers", "pods.test:9091"), secret, "go together"},
-		"notices without login":       {[]string{"-notice-listen", ":9091", "-notice-peers", "pods.test:9091"}, nil, "need the sign-in flags"},
-		"notice peers, no port":       {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "pods.test"), secret, "-notice-peers"},
-		"notice peers, a URL":         {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "http://pods.test:9091"), secret, "-notice-peers"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseConfig(tc.args, files(tc.files), io.Discard)

@@ -64,11 +64,16 @@ Then set [`valkey`](../charts/krm-foyer/README.md#sessions-in-valkey) in krm-foy
 **Everyone signs in again once.** The cookies from before have no record, and a cookie without one is no
 session. During that first rollout old and new pods serve side by side, and the old ones do not know of
 records. So somebody who signs in at an old pod may have to do so again, and a logout at an old pod does not
-reach copies. It ends with the rollout. Scale to zero first to rule it out.
+reach copies. It also leaves streams that are open at other pods open, for up to `-max-response-duration`.
+All of it ends with the rollout. Scale to zero first to rule it out.
 
 The same happens when `valkey.keyPrefix` changes, or the address of another, empty Valkey is set. Turning it
-off signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
+off takes one replica, signs nobody out, and brings a copied cookie back to what it was without Valkey: good until its session
 ends. Remove [the session key](design.md#rotating-the-session-keys) then too, if that matters.
+
+**Turn it on with one replica, and raise `replicaCount` in a later upgrade.** In one upgrade, Kubernetes
+first brings the old version up to the new number, so for a while there are several pods without Valkey:
+until the new ones are ready, which they never are if, for example, the password is wrong.
 
 **The password** is read at the start, and is in two Secrets: Valkey's (`valkey-users` above) and
 krm-foyer's. To change it without a moment in which the two do not match, go by way of a second user:
@@ -76,7 +81,6 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
 1. Add a user with the same permissions to Valkey's values, and its password to Valkey's Secret. Upgrade
    Valkey, and see that it has restarted.
 2. Set `valkey.auth.username` to the new user, put its password in krm-foyer's Secret, and restart krm-foyer.
-   With one replica, it is away while it restarts.
 3. Remove the old user from Valkey's values and Secret, and see that Valkey has restarted. Until then it
    still takes the old password.
 
@@ -86,8 +90,8 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
 
 - **Do not replace krm-foyer's pods while Valkey is down.** New ones do not become ready, and a pod that
   stops loses what it still had to write: with `krm_foyer_logouts_waiting` above 0, those are logouts, and a
-  copy of those cookies works again until its session ends. With several replicas a rollout waits by itself,
-  as a new pod has to be ready first.
+  copy of those cookies works again until its session ends. A rollout waits by itself, as a new pod has to be
+  ready first.
 - **Nothing has to be done afterwards.** krm-foyer finds out within about a second, and writes what waited.
 - **For about two minutes after it, a login can still fail,** though Valkey is well, and the user has to
   repeat it. While Valkey is away, some clusters do not refuse a connection to it, but send it nowhere (k3s

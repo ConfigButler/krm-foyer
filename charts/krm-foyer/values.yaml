@@ -47,9 +47,10 @@ sessionKeys:
 
 # A Valkey that records the open sessions. With it, a logout ends a session everywhere, for
 # a copy of its cookie too. Without it (no address), krm-foyer keeps nothing, and a copied
-# cookie works until its session ends. This chart does not install Valkey: how to run one,
-# and the user krm-foyer needs there, are in docs/session-store.md. Turning it on signs
-# everyone out once.
+# cookie works until its session ends. With it (Kubernetes 1.30 or later), an update has the
+# new pod ready before the old one stops; without it, the old one stops first. This chart
+# does not install Valkey: how to run one, and the user krm-foyer needs there, are in
+# docs/session-store.md. Turning it on signs everyone out once.
 valkey:
   # A host and a port, such as valkey.valkey.svc:6379.
   address: ""
@@ -119,8 +120,7 @@ tls:
 # A NetworkPolicy admitting traffic to krm-foyer's ports alone. With plain HTTP (no
 # tls.secretName), from must name the ingress's pods, as NetworkPolicyPeers: that hop
 # carries session cookies (docs/ingress.md). With TLS, empty admits the origin from
-# anywhere. metricsFrom limits who may scrape; empty admits anyone. With two or more
-# replicas, port 9091 admits krm-foyer's own pods, and nothing here adds to that.
+# anywhere. metricsFrom limits who may scrape; empty admits anyone.
 networkPolicy:
   enabled: true
   from: []
@@ -192,13 +192,10 @@ service:
   type: ClusterIP
   nodePort: null
 
-# How many pods. With one, an update stops the pod before it starts the next. With two or
-# more (Kubernetes 1.30 or later), the next is ready first, and the pods tell each other of
-# a logout, on port 9091, which admits no other pods. Every limit in bounds is per pod, and
-# when a pod stops, its streams open again on the others: size for one pod less. At most 8:
-# a pod tells 15 others, and during a rollout old and new pods are there together. Change it
-# here and not with kubectl scale, as a pod started as the only one cannot be told. See
-# docs/several-replicas.md.
+# How many pods. More than one needs valkey.address: that is where a pod finds out that a
+# session ended at another. Set that first, with one replica, and raise this in a later
+# upgrade (README.md, "Several replicas"). Every limit in bounds is per pod, and when a pod stops, its
+# streams open again on the others: size for one pod less. See docs/several-replicas.md.
 replicaCount: 1
 
 # With two or more replicas: a node drain takes one pod at a time.

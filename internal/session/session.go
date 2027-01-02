@@ -4,8 +4,7 @@
 // record there, and one without a record has ended: a copy of its cookie too. Without one,
 // krm-foyer stores nothing, and a copy of a cookie works until its session expires. The
 // package also decides which requests carry enough proof that the user's own page sent
-// them (CSRF and same-origin checks), and ends the responses a logout leaves open: in this
-// process, and through Config.Ended and EndResponses in the others.
+// them (CSRF and same-origin checks), and ends the responses a logout leaves open.
 // docs/design.md, "Login and sessions", is the contract.
 package session
 
@@ -80,13 +79,6 @@ func (s Session) Handle() string {
 	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
-// IsHandle reports whether handle has the shape of a session's Handle.
-func IsHandle(handle string) bool {
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(handle)
-	// The length as well: the decoder skips line breaks.
-	return err == nil && len(raw) == sha256.Size && len(handle) == base64.RawURLEncoding.EncodedLen(sha256.Size)
-}
-
 // Config is what a Manager needs.
 type Config struct {
 	// Keys seal and open session cookies.
@@ -104,10 +96,6 @@ type Config struct {
 	Store *sessionstore.Store
 	// Logger hears that the store cannot be reached. Nil logs nothing.
 	Logger *slog.Logger
-	// Ended hears the handle of every live session whose responses a logout, or a login
-	// in the same browser, ended in this process, so that other processes can be told. It
-	// must not block: the user is waiting. Nil tells nobody.
-	Ended func(handle string)
 	// Metrics counts the cookies that name a key not in Keys, and what the store answers.
 	// Nil leaves it out.
 	Metrics *metrics.Metrics
@@ -119,7 +107,6 @@ type Manager struct {
 	origin   string
 	absolute time.Duration
 	now      func() time.Time
-	ended    func(handle string)
 	metrics  *metrics.Metrics
 	open     openResponses
 	// records is nil without a store.
@@ -143,7 +130,7 @@ func New(cfg Config) (*Manager, error) {
 		now = time.Now
 	}
 	m := &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now,
-		ended: cfg.Ended, metrics: cfg.Metrics}
+		metrics: cfg.Metrics}
 	if cfg.Store != nil {
 		m.records = newRecords(cfg, now)
 	}
@@ -303,9 +290,8 @@ func (m *Manager) CheckEnd(r *http.Request) error {
 }
 
 // End ends r's session: it clears the browser's cookie, ends the responses the session has
-// open in this process (Config.Ended hears of it), and removes its record. If the store does
-// not take that, this process refuses the session all the same, and Run and Finish go on
-// trying.
+// open in this process, and removes its record. If the store does not take that, this process
+// refuses the session all the same, and Run and Finish go on trying.
 //
 // confirmed is that r's session has ended everywhere, for every copy of its cookie: its
 // record was removed, or it had expired. It is false for a cookie that does not open, as
@@ -360,9 +346,9 @@ func (m *Manager) EndEverywhere(w http.ResponseWriter, r *http.Request, s Sessio
 
 // Watch registers a response to s as open until ctx ends, and returns what says whether s may
 // still be used for it: ErrNoSession once s has expired, or has ended, or once its responses
-// have been ended since, by a logout or a login in the same browser, or by EndResponses, and
-// ErrUnavailable when the store gave no answer for too long. An open response asks it, and is
-// cut short on an error.
+// have been ended since, by a logout or a login in the same browser, and ErrUnavailable when
+// the store gave no answer for too long. An open response asks it, and is cut short on an
+// error.
 func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Context) error) {
 	ended := m.open.add(ctx, s.Handle())
 	return func(ctx context.Context) error {
@@ -376,9 +362,9 @@ func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Conte
 	}
 }
 
-// maxEnded is how many sessions of one request are ended in the store, and told to Ended. A
-// browser holds one cookie of this name; a request with hundreds is made by hand, and must not
-// become hundreds of writes, nor hundreds of notices to every pod.
+// maxEnded is how many sessions of one request are ended in the store. A browser holds one
+// cookie of this name; a request with hundreds is made by hand, and must not become hundreds
+// of writes.
 const maxEnded = 4
 
 // endHeld ends the open responses of every session r's cookies hold, and the sessions
@@ -403,9 +389,6 @@ func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
 			continue
 		}
 		live = append(live, s)
-		if m.ended != nil {
-			m.ended(s.Handle())
-		}
 	}
 	switch {
 	case m.records == nil:
@@ -414,13 +397,6 @@ func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
 		return m.records.settled()
 	}
 	return m.records.end(live) && all
-}
-
-// EndResponses ends the responses open in this process of the session handle names,
-// because another process ended that session's. It does not call Ended: what came from
-// another process is not passed on.
-func (m *Manager) EndResponses(handle string) {
-	m.open.end(handle)
 }
 
 // payload is a session as its cookie holds it. Times are Unix seconds.

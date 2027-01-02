@@ -16,10 +16,10 @@ for applications whose domain is modelled that way.
 > **Status: a working prototype, not yet for a cluster that matters.** Sign-in, sessions, the
 > API proxy, live streams and opt-in shared watches work, and a Helm chart installs them. Specs
 > against a real API server and Dex try to get past each security boundary. What to know before
-> you use it: one replica is the default, and [several](docs/several-replicas.md) are not yet
-> measured under load; there is no token refresh, so a session lasts no longer than its
-> ID token; and a logout ends a copied cookie only with [Valkey](docs/session-store.md). The [roadmap](docs/roadmap.md) says what
-> comes next.
+> you use it: one replica is the default, and [several](docs/several-replicas.md) need a
+> [Valkey](docs/session-store.md) and are not yet measured under load; there is no token refresh, so a session lasts no longer than its
+> ID token; and a logout ends a copied cookie only with that Valkey. The
+> [roadmap](docs/roadmap.md) says what comes next.
 
 ## Try it
 
@@ -140,11 +140,7 @@ documents above explain them: [login parameters and session claims](docs/design.
 
 With `-valkey-address` and `-valkey-password-file`, krm-foyer records the open sessions in
 [Valkey](docs/session-store.md), and a logout ends one everywhere, for a copy of its cookie too. Without
-them it stores nothing.
-
-`-notice-listen` and `-notice-peers` are how the pods of one krm-foyer
-[tell each other](docs/design.md#telling-the-other-pods) of a logout. The chart sets them with two or
-more replicas; a single one needs neither.
+them it stores nothing. [Several replicas](docs/several-replicas.md) need it.
 
 With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
 [renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the

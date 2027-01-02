@@ -253,11 +253,9 @@ response: fail closed, as the [session lifecycle](design.md#session-lifecycle)
 requires. So a response is cut short within one interval of its session ending, plus at
 most one more for a check that hangs: 5 seconds normally, 10 at worst, with the defaults.
 
-Without Valkey the check reads nothing: it compares two times and a flag, in memory. With several
-pods, a logout also marks the responses in the others' registries: the pod that handles it
-[tells them](design.md#telling-the-other-pods) at once. So without Valkey, the bound holds on every
-pod that this first notice reaches. One that only the second notice reaches ends its responses about 30
-seconds later, and one that neither reaches at the response duration.
+Without Valkey the check reads nothing: it compares two times and a flag, in memory. A logout
+then ends responses in the process that handles it alone, which is why the chart runs
+[several pods](several-replicas.md) only with Valkey.
 
 ### The recheck
 
@@ -403,9 +401,6 @@ apart again:
   limit to nine tenths of the container's (cgroup v2) when it starts, and logs it. A
   `GOMEMLIMIT` that is already set is left alone; the chart has no value for one. It is no cap:
   if what is in use does not fit, krm-foyer slows down and can still be killed.
-- **What [telling other pods](design.md#telling-the-other-pods) of logouts costs** is bounded by
-  the sessions and pods it tells at once. At that bound, 1000 logouts within 3 seconds and 15
-  other pods that all accept and never answer, it was measured at about 150 MiB.
 
 What is not bounded yet:
 
@@ -623,8 +618,6 @@ Names as scraped:
 | `krm_foyer_session_store_writable` | gauge | | 1 when Valkey takes writes, 0 from a write that it did not take until it takes them again. Absent without Valkey |
 | `krm_foyer_logouts_waiting` | gauge | | Logouts that Valkey could not be told of yet: until then, other pods accept a copy of those cookies. Absent without Valkey |
 | `krm_foyer_logouts_lost_total` | counter | | Logouts that still waited when krm-foyer stopped. It rises in a pod's last moment, so a scrape can miss it; the log has the number too |
-| `krm_foyer_logout_notices_total` | counter | `result` | Attempts to [tell another pod](design.md#telling-the-other-pods) that a session's responses end: `delivered` or `failed`, one for each pod and attempt. A DNS lookup that fails is one failure, as is a notice left out because there are too many |
-| `krm_foyer_logout_notices_received_total` | counter | `result` | Requests to the listener for those notices: `accepted`, or `refused` and nothing ended |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
 | `krm_foyer_unknown_key_cookies_total` | counter | `cookie` | Cookies that name a key this krm-foyer does not have: a `session`, or a `login` in progress |
 | `krm_foyer_tls_certificate_expiry_timestamp_seconds` | gauge | | When the certificate being served expires, in seconds since 1970; absent when krm-foyer serves plain HTTP. See [a renewed certificate](ingress.md#a-renewed-certificate) |
@@ -726,7 +719,3 @@ Rules of thumb for tuning:
   can sign in, though everybody else goes on. Alert on `krm_foyer_logouts_waiting > 0` too, and do
   not replace the pods while it is: what waits in a pod that stops is lost. None of them names a
   session or a person.
-- **With several pods, `krm_foyer_logout_notices_total{result="failed"}` should rise only in a
-  rollout,** when DNS still lists a pod that is gone. One that keeps rising means streams that
-  outlive a logout; the log names the pod, at most once in 10 seconds. A `refused` one is a pod with other session keys, a
-  clock a minute off, or something that should not reach that port.

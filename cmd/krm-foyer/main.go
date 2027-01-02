@@ -26,7 +26,6 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
-	"github.com/ConfigButler/krm-foyer/internal/peers"
 	"github.com/ConfigButler/krm-foyer/internal/proxy"
 	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	"github.com/ConfigButler/krm-foyer/internal/server"
@@ -63,19 +62,9 @@ type config struct {
 	// metricsListen is where /metrics is served, apart from the origin. Empty
 	// serves no metrics.
 	metricsListen string
-	// notices is how this krm-foyer and its other pods tell each other of logouts. Without
-	// an address to listen on, it is the only one.
-	notices noticeConfig
 	// login is nil when no sign-in is configured: krm-foyer then serves its start
 	// page and probes only.
 	login *loginConfig
-}
-
-// noticeConfig is where the notices of other pods arrive, apart from the origin, and where
-// the other pods are found. It needs login: without sessions there are no logouts.
-type noticeConfig struct {
-	listen string
-	pods   peers.Service
 }
 
 // loginConfig is sign-in and the API half. They come together, because the API
@@ -119,17 +108,12 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		streamWrites                   time.Duration
 		apiPath, clusterNames          string
 		sharedQPS                      float64
-		noticePeers                    string
 		valkey                         valkeyFlags
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
 	fs.StringVar(&cfg.tlsCert, "tls-cert-file", "", "serve TLS with this certificate (PEM); needs -tls-key-file. A renewed pair is served without a restart")
 	fs.StringVar(&cfg.tlsKey, "tls-key-file", "", "the private key for -tls-cert-file (PEM)")
 	fs.StringVar(&cfg.metricsListen, "metrics-listen", ":9090", "address to serve Prometheus metrics on, apart from the origin; empty serves none")
-	fs.StringVar(&cfg.notices.listen, "notice-listen", "", "address to hear from krm-foyer's other pods on that a session was signed out, apart from the origin; "+
-		"needs -notice-peers. Empty, with one replica, listens for none")
-	fs.StringVar(&noticePeers, "notice-peers", "", "where krm-foyer's other pods hear the same from this one: the host:port of a headless Service that lists them all, "+
-		"such as krm-foyer-pods.krm-foyer.svc:9091; needs -notice-listen")
 	fs.StringVar(&publicURL, "public-url", "", "krm-foyer's origin as browsers reach it, such as https://app.example.com")
 	fs.StringVar(&issuer, "oidc-issuer", "", "the OIDC issuer URL the API server trusts")
 	fs.StringVar(&clientID, "oidc-client-id", "", "krm-foyer's client ID at the issuer; the API server must accept ID tokens for it")
@@ -206,9 +190,6 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	if (cfg.tlsCert == "") != (cfg.tlsKey == "") {
 		return config{}, errors.New("-tls-cert-file and -tls-key-file go together")
 	}
-	if (cfg.notices.listen == "") != (noticePeers == "") {
-		return config{}, errors.New("-notice-listen and -notice-peers go together")
-	}
 
 	required := map[string]string{
 		"-public-url": publicURL, "-oidc-issuer": issuer, "-oidc-client-id": clientID,
@@ -225,9 +206,6 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	case len(missing) == len(required):
 		if issuerCAFile != "" || apiServerCA != "" || apiPath != "" || clusterNames != "" || loginFile != "" || sharedResources != "" || sharedNamespaced != "" || sharedToken != "" {
 			return config{}, errors.New("-oidc-ca-file, -kubernetes-ca-file, -api-path, -cluster-name-pattern, -login-config-file and the -shared-watch flags need the sign-in flags too")
-		}
-		if noticePeers != "" {
-			return config{}, errors.New("-notice-listen and -notice-peers need the sign-in flags too")
 		}
 		if valkey != (valkeyFlags{keyPrefix: valkey.keyPrefix, tls: valkey.tls}) {
 			return config{}, errors.New("the -valkey flags need the sign-in flags too")
@@ -298,13 +276,6 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	// Where open sessions are recorded.
 	if login.store, err = valkey.config(readFile); err != nil {
 		return config{}, err
-	}
-
-	// What the pods tell each other, sealed with keys derived from the session keys.
-	if noticePeers != "" {
-		if cfg.notices.pods, err = peers.ParseService(noticePeers); err != nil {
-			return config{}, fmt.Errorf("-notice-peers: %w", err)
-		}
 	}
 
 	// The bounds every request through the API half is held to.
@@ -456,20 +427,12 @@ func appendCAs(pool *x509.CertPool, file string, readFile func(string) ([]byte, 
 	return nil
 }
 
-// notices are both halves of telling other pods of logouts. Nil with one replica.
-type notices struct {
-	out *peers.Sender
-	in  *peers.Receiver
-}
-
 // service is krm-foyer, built from its configuration.
 type service struct {
-	// handler serves every route of the origin. It does not serve the other pods' notices.
+	// handler serves every route of the origin.
 	handler http.Handler
 	// discover finds the issuer, in the background.
 	discover func(context.Context)
-	// others is nil with one replica.
-	others *notices
 	// sessions has work in the background (Run), and some to finish at the end (Finish).
 	// Nil without login.
 	sessions *session.Manager
@@ -481,15 +444,6 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 		return &service{handler: server.New(server.Config{Version: version}), discover: func(context.Context) {}}, nil
 	}
 	l := *cfg.login
-	// A session that ends here ends at the other pods, and the other way round. What
-	// comes in goes to EndResponses, which tells nobody: a notice is never passed on.
-	var others *notices
-	if cfg.notices.listen != "" {
-		others = &notices{out: peers.NewSender(peers.SenderConfig{
-			Sealer: l.sessions.Keys.For(session.PodNotice), Service: cfg.notices.pods, Logger: logger, Metrics: m,
-		})}
-		l.sessions.Ended = others.out.Tell
-	}
 	if l.store != nil {
 		cfg := *l.store
 		cfg.Sealer = l.sessions.Keys.For(session.SessionRecord)
@@ -503,11 +457,6 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 	sessions, err := session.New(l.sessions)
 	if err != nil {
 		return nil, err
-	}
-	if others != nil {
-		others.in = peers.NewReceiver(peers.ReceiverConfig{
-			Sealer: l.sessions.Keys.For(session.PodNotice), End: sessions.EndResponses, Logger: logger, Metrics: m,
-		})
 	}
 	l.auth.Sessions, l.auth.Logger = sessions, logger
 	l.auth.Keys, l.auth.Metrics = l.sessions.Keys, m
@@ -558,7 +507,7 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 			return ""
 		},
 	})
-	return &service{handler: routes, discover: login.Run, others: others, sessions: sessions}, nil
+	return &service{handler: routes, discover: login.Run, sessions: sessions}, nil
 }
 
 func run(cfg config, logger *slog.Logger) error {
@@ -570,7 +519,6 @@ func run(cfg config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	others := foyer.others
 	srv, endRequests := newServer(cfg.listen, foyer.handler, logger)
 	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.tlsCert != "" {
@@ -591,10 +539,9 @@ func run(cfg config, logger *slog.Logger) error {
 		go foyer.sessions.Run(background)
 	}
 
-	// Any listener failing stops krm-foyer: running without the metrics it was configured
-	// to serve would hide that they are missing, and without the other pods' notices,
-	// streams would outlive a logout there.
-	errs := make(chan error, 3)
+	// Either listener failing stops krm-foyer: running without the metrics it was
+	// configured to serve would hide that they are missing.
+	errs := make(chan error, 2)
 
 	// Metrics have a listener of their own, never the origin, where any page could
 	// read them. Plain HTTP: what they say is counts, and the deployment keeps the
@@ -610,17 +557,6 @@ func run(cfg config, logger *slog.Logger) error {
 		go func() {
 			if err := metricsSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 				errs <- fmt.Errorf("metrics listener: %w", err)
-			}
-		}()
-	}
-
-	// So do the other pods' notices. Plain HTTP: each is sealed, and holds no secret.
-	var noticeSrv *http.Server
-	if others != nil {
-		noticeSrv = others.in.Server(cfg.notices.listen)
-		go func() {
-			if err := noticeSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				errs <- fmt.Errorf("notice listener: %w", err)
 			}
 		}()
 	}
@@ -646,20 +582,10 @@ func run(cfg config, logger *slog.Logger) error {
 	// default) before killing the pod, so stop well inside that.
 	stopBy, cancel := context.WithTimeout(context.Background(), shutdownDrain+shutdownTimeout)
 	defer cancel()
-	if others != nil {
-		// The second notices that wait go out now, while requests in flight finish.
-		others.out.Hurry()
-	}
 	shutdown(srv, endRequests, shutdownDrain, shutdownTimeout, logger)
-	if others != nil {
-		// Only now: until its last request was answered, this pod could still handle a
-		// logout, and until its last stream ended, it had to hear of them. What is left to
-		// send goes first: a caller that lingers at the listener must not use up its time.
-		others.out.Close(stopBy)
-		_ = noticeSrv.Shutdown(stopBy)
-	}
 	if foyer.sessions != nil {
-		// The same: what the session store does not know of by then, it never hears.
+		// Only now: until its last request was answered, this pod could still handle a
+		// logout. What the session store does not know of by then, it never hears.
 		foyer.sessions.Finish(stopBy)
 	}
 	if metricsSrv != nil {
