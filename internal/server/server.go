@@ -74,7 +74,13 @@ func New(cfg Config) http.Handler {
 	}
 	// /_foyer/ is the one path prefix krm-foyer reserves for its own files, so it
 	// never collides with an application served on the same origin.
-	mux.Handle("GET /_foyer/", http.StripPrefix("/_foyer/", noListing(http.FileServerFS(pages.Assets()))))
+	files := http.StripPrefix("/_foyer/", noListing(http.FileServerFS(pages.Assets())))
+	mux.Handle("GET /_foyer/", files)
+	mux.HandleFunc("GET /_foyer/foyer.d.ts", func(w http.ResponseWriter, r *http.Request) {
+		// Left to the file server it is what the system takes .ts for, which can be a video.
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		files.ServeHTTP(w, r)
+	})
 	if cfg.Kubernetes != nil {
 		mux.HandleFunc("GET /_foyer/config.js", configJS(cfg.API))
 	}

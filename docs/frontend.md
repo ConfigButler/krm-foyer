@@ -36,6 +36,7 @@ browser is on a krm-foyer URL and no application page exists yet:
 | `/k8s/...`, `/stream` when krm-foyer interrupts | For a browser navigation only: sign in, redirect notice, held-back content, store unavailable. Same status code as the JSON form | The proxy is explorable in a tab. These say what krm-foyer decided, as opposed to what Kubernetes answered. See [interruptions](design.md#interruptions). |
 | `/healthz`, `/readyz` | Plain text | For probes, not people. |
 | `/_foyer/foyer.js`, `/_foyer/config.js` | No page: the browser helper, and the module it imports, which holds the path the API is at | A page never repeats the [configured path](clusters.md#in-the-page). The path is the same for everyone and no secret. |
+| `/_foyer/foyer.d.ts` | No page: the helper's [types](#the-helper-in-typescript) | A page in TypeScript gets the types of the very helper it runs with. |
 | `/_foyer/...` | The pages' stylesheet and images | The one prefix krm-foyer reserves for its own pages and files that are not part of login, so they never collide with an application on the same origin. |
 
 Rules for these pages:
@@ -76,14 +77,17 @@ separate:
 2. **A tiny browser helper** at `/_foyer/foyer.js`, served by krm-foyer as a plain ES
    module ([source](../internal/pages/assets/foyer.js)). Its calls are `session()`,
    `sessions()`, `login(returnTo, params)`, `loginURL(returnTo, params)`,
-   `logout(next)`, `logoutEverywhere(next)`, `requireSession()`, `apiURL(path, options)` and `k8s(path, options)`. `params` are
+   `logout(next)`, `logoutEverywhere(next)`, `requireSession()`, `apiURL(path, options)`, `k8s(path, options)`,
+   `change(url, init)` and `fetchAsMe(url, init)`. `params` are
    [login parameters](design.md#login-parameters) for the issuer, sent as `oidc.<name>`;
    `loginURL` is the same link for an `<a>` or a QR code, which works without the
-   helper. The
-   last puts the CSRF header on every change and reports each answer as an outcome
+   helper. `k8s`
+   puts the CSRF header on every change and reports each answer as an outcome
    (`ok`, `signed-out`, `not-known-here`, `refused`, `missing`, `conflict`, `invalid`, `error`) with the
    `Status` message, without retrying anything Kubernetes answered. Its `auditID` option
-   sends an [`Audit-ID`](design.md#audit-id). Its one resend is of
+   sends an [`Audit-ID`](design.md#audit-id). Its `accept` option asks for another form of the
+   answer: `application/json;as=Table;g=meta.k8s.io;v=v1` gives a Table, with the columns that
+   `kubectl get` prints. An answer that is not JSON has `object: null`. Its one resend is of
    a change krm-foyer refused for a stale CSRF token, which never reached Kubernetes. It
    knows that refusal by the `Krm-Foyer-Interruption` header, never by the body, which an
    aggregated API could copy (see [interruptions](design.md#interruptions)).
@@ -93,10 +97,21 @@ separate:
    has, nothing is sent again: what one person asked for is not done as another. The page then
    gets krm-foyer's refusal, a 403 with the reason `CSRFProofRequired`, for every change until it is
    loaded again, also if it stays after a sign-out. Say so to the user. This is about changes. A read needs no proof, and is answered as
-   whoever is signed in. So is a live view that opens itself again, as it does when a session ends. Ask
-   `session()` before and after each answer to it, and use the answer only if both name the page's
-   person, with the same `csrfToken`: `asMe` in both examples does this. Only `logout()` is sent again for whoever is signed in now, as it
+   whoever is signed in. So is a live view that opens itself again, as it does when a session ends: give
+   it `fetchAsMe`. Only `logout()` is sent again for whoever is signed in now, as it
    is about this browser.
+
+   **`change(url, init)`** is `fetch` for a change to [your own backend](integration.md#your-own-backend),
+   behind krm-foyer's [check](auth-check.md). It adds the same proof, and sends once more by the same rule. The
+   proof never leaves the origin: a URL elsewhere is an error before anything is sent, and a redirect to
+   elsewhere fails. It takes a string or a `URL`, and no `Request`. Nor does it take a stream as the body: that can be read only
+   once, and the change may have to be sent again.
+
+   **`fetchAsMe(url, init)`** is `fetch` for a [live view](integration.md#following-along), or for any read that must
+   be of the page's person. It asks who is signed in, before and after, and hands the answer over only if
+   the same session of that person was there both times. With nobody or somebody else signed in, the
+   answer is a 401 without a body. When it cannot know, it throws, and a live view tries again. It closes
+   every answer that it does not hand over.
 
    `sessions()` gives the [list of sessions](design.md#your-own-sessions) as `{sessions, more}`, and
    `logoutEverywhere(next)` ends them all. Both work where `session()` says
@@ -123,6 +138,50 @@ separate:
 
 The start page and the auth pages came first, because the OIDC work needed them anyway.
 The routing recipes come with the ingress work.
+
+## The helper in TypeScript
+
+krm-foyer serves the helper's types beside it, at `/_foyer/foyer.d.ts`
+([source](../internal/pages/assets/foyer.d.ts)). They are of the same version as the helper, and a
+[test](../internal/pages/foyer.types.test.js) fails when the two differ. Put a copy in your
+repository, and take a new one when you upgrade krm-foyer:
+
+```bash
+curl -fsS https://app.example.com/_foyer/foyer.d.ts -o src/foyer.d.ts
+```
+
+Without a krm-foyer at hand, the same file is in this repository, at the tag of the release. Then tell
+TypeScript, in `tsconfig.json`, that it describes what the page imports:
+
+```json
+{
+  "compilerOptions": {
+    "paths": { "/_foyer/foyer.js": ["./src/foyer.d.ts"] }
+  },
+  "include": ["src"]
+}
+```
+
+The page imports the helper from krm-foyer, and never has a copy of its own: `import { k8s } from
+'/_foyer/foyer.js'`. A bundler must leave that import alone. In Vite it takes a few lines in
+`vite.config.ts`, which hold for the dev server and for the build:
+
+```ts
+plugins: [{
+  name: 'krm-foyer',
+  enforce: 'pre',
+  resolveId: (id) => (id.startsWith('/_foyer/') ? { id, external: true } : null),
+}],
+```
+
+The dev server also has to [pass `/_foyer/` on](integration.md#during-development-a-dev-server-proxy) to
+a krm-foyer.
+
+- **`outcome` is a union of its exact values.** A `switch` in a function with a return type does not
+  compile when it misses one. So a new copy of the types shows where your page does not handle a new outcome.
+- **`k8s<NoteList>(path)` says what you expect.** Nothing checks that it is what came. `object` has that
+  type only with the outcome `ok`, and can be `null` even then, for an answer that is not JSON.
+- **What the helper throws** after an answer is a `FoyerError`, with the `status` and krm-foyer's `reason`.
 
 ## Revisit when
 

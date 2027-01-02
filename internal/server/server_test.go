@@ -62,6 +62,18 @@ func TestBrowserHelper(t *testing.T) {
 	}
 }
 
+// The helper's types, for a page in TypeScript to take a copy of (docs/frontend.md).
+func TestBrowserHelperTypes(t *testing.T) {
+	rec := get(t, "/_foyer/foyer.d.ts")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "export function k8s<") {
+		t.Fatalf("GET /_foyer/foyer.d.ts = %d, without the types", rec.Code)
+	}
+	// Go takes .ts for what the system says it is, which can be a video.
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+}
+
 // The start page answers "/" only. Anything else must not fall through to it,
 // or a mistyped API path would get HTML instead of an error.
 func TestUnknownPathIsNotFound(t *testing.T) {

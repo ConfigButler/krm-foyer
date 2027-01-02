@@ -31,8 +31,9 @@ Kubernetes' answers reach you as they are, and nothing Kubernetes answered is re
 is about the object, and the same user can succeed as soon as they have seen what changed.
 Never show one as the other, and never answer either by sending the same thing again.
 
-**A 403 can come from krm-foyer too**, when a change has no CSRF proof. The helper sends the
-proof, so you will meet this only with a `fetch` of your own. Such answers carry a
+**A 403 can come from krm-foyer too**, when a change has no CSRF proof, or an old one. The helper sends the
+proof, and a new one when the same person has signed in again. So you will meet this with a `fetch` of your
+own, or when [somebody else has signed in](frontend.md#getting-started-quickly) in this browser. Such answers carry a
 `Krm-Foyer-Interruption` header ([interruptions](design.md#interruptions)).
 
 **Whose 401 it was is in the same header.** krm-foyer's own 401 has it and the cluster's never
@@ -51,6 +52,48 @@ answer with `/_foyer/access?namespace=shop` ([what may I do](design.md#what-may-
 `/auth/whoami` shows the name Kubernetes has for them, which is often not their email. To
 hide a button that would only produce a 403, ask Kubernetes with a SelfSubjectAccessReview
 through `k8s()`. That is a courtesy to the user; the refusal itself is still Kubernetes'.
+
+**To list a resource as `kubectl get` does**, with its printer columns, ask for a Table:
+
+```js
+const { object } = await k8s(path, { accept: 'application/json;as=Table;g=meta.k8s.io;v=v1' });
+// object.columnDefinitions has the names, and object.rows[i].cells the values.
+```
+
+## Your own backend
+
+A backend of your own can stand behind krm-foyer's [check](auth-check.md): the ingress asks krm-foyer who
+the user is, and passes that on. A change to it then needs the same CSRF proof as a change to `/k8s`.
+`change()` of the helper is `fetch` with that proof:
+
+```js
+import { change } from '/_foyer/foyer.js';
+const res = await change('/public/vote', { method: 'POST', body: JSON.stringify({ choice }) });
+```
+
+It gives you the `Response`, and you decide what it means. But first look whether your backend was asked at all:
+
+| `res.headers.get('Krm-Foyer-Interruption')` | It means | Do |
+| --- | --- | --- |
+| `null` | Your backend answered, or something on the way | What your backend's answers mean |
+| `Unauthorized` | The session ended. Nothing was done | Keep [what was typed](#signing-out-with-something-typed), offer to sign in |
+| `CSRFProofRequired` | Somebody else has signed in in this browser since. Nothing was done, and every further change gets the same | Say so, and offer to load the page again |
+| Any other | krm-foyer refused or failed. The [table](design.md#interruptions) has them all. Nothing was done | See the status |
+
+- **Your ingress has to pass that header on.** Traefik and Envoy Gateway do. nginx does not by itself: take
+  the lines for it from the [recipe](auth-check.md#nginx). Without them a change after signing in again in another tab is a plain 403.
+- **A backend that a script changes needs a location without the login redirect.** In the nginx recipe, `/admin/`
+  has `error_page 401 = @login`, which sends a script to the login too. That is at another origin, so once the session has ended
+  `change` throws a `TypeError`, as if no answer came, and the page cannot tell that nothing was done. Put the backend in a
+  location like the recipe's `/public/`. Traefik's and Envoy Gateway's gates redirect only page loads.
+- **After a redirect the header is about the last address only.** If `res.redirected` is true, your backend at the first
+  address may have done the change, whatever the header says, and `change` does not send it again. Behind the check a
+  refusal comes before any redirect. So this is about an address without the check that redirects to one with it: answer there, and do not redirect.
+- **When no answer comes**, your backend may have done it or not, as [below](#when-no-answer-comes). `change` does not send it again.
+- **A read is another matter.** It needs no proof, so it is answered as whoever is signed in by then. Use
+  `fetchAsMe` for one that must be of the person this page is for.
+- **A krm-foyer from before these calls does not export them,** and a page that imports them does not start
+  there. So upgrade krm-foyer first.
 
 ## Saving an edit
 
@@ -123,6 +166,19 @@ saves, `generation` to judge a status, and never compare one with the other.
 watch (`connectNativeWatch`). To a page they look the same: the events go into the same store,
 and the connection has the same states.
 
+Give both the helper's `fetchAsMe`, and let them try for longer:
+
+```js
+connectResourceStream(url, onEvent, { fetch: fetchAsMe, maxRetries: 1000, onError });
+```
+
+- **`fetch: fetchAsMe`**, because a live view opens itself again when its connection ends, and krm-foyer then answers as
+  whoever is signed in by that time. Without it, alice's open page goes on as bob once he signs in in another
+  tab. With it, the live view ends with `UNAUTHENTICATED`.
+- **`maxRetries: 1000`**, because the client gives up after 8 tries by default, and with `fetchAsMe` each
+  try needs three answers in place of one. An outage in which only some requests fail would end the
+  live view for good. The client still waits longer after each try, up to 30 seconds.
+
 | `state.status` | Say |
 | --- | --- |
 | `connecting`, `syncing` | Loading. Before the first snapshot is complete, an empty list does not mean anything yet |
@@ -137,7 +193,7 @@ connection recovers on its own and there is nothing to do. When it is true:
 
 | `code` | It means |
 | --- | --- |
-| `UNAUTHENTICATED` | The session ended, or the cluster does not accept its token. The code is the same for both, so ask the helper's `session()`: `signed-out` when it says so, and otherwise `not-known-here` |
+| `UNAUTHENTICATED` | The session ended, somebody else has signed in, or the cluster does not accept the token. The code is the same for all, so ask the helper's `session()`: nobody is `signed-out`, another `subject` or `issuer` than the page began with is somebody else, and otherwise it is `not-known-here` |
 | `FORBIDDEN` | The user may not follow this, or no longer. Access is [checked again](bounds.md#the-recheck) while the view is open, so this can come at any moment |
 | `SCOPE_INVALID` | A stream only: the page asked for something that is not there, by a mistake in the page or because the resource is not installed |
 | `INTERNAL` | From a stream: something is wrong on the server; its log says what. From a native watch: any other refusal by Kubernetes, a resource that is not there (404) included, so show the `message` first |
@@ -259,6 +315,9 @@ longer needed for the loop. What remains to mock is the application's domain bac
 it has one, and it sees the same `Krm-Foyer-Identity` only when something asks
 `/auth/check` for it, which a dev server does not. Proxy it with a fixed identity
 header in development, or run it behind a [gateway that asks the check](auth-check.md#recipes).
+
+A page in TypeScript also needs the [types, and a few lines](frontend.md#the-helper-in-typescript) that keep
+Vite from looking for the helper among the application's files.
 
 This recipe is written from the fixture's facts (its public URL, certificate and
 NodePort), but the e2e suite does not run Vite.

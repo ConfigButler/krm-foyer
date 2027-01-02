@@ -352,6 +352,12 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 // person's browser does, through the port-forwards, and Room Pass's two hosts, which share the
 // front door's port but are Traefik's, at Traefik's NodePort.
 func startBrowser(ctx context.Context, more ...string) context.Context {
+	return startBrowserBehind(ctx, "", more...)
+}
+
+// startBrowserBehind is startBrowser with krm-foyer's name at door, the address of another ingress
+// of the fixture, in place of the front door.
+func startBrowserBehind(ctx context.Context, door string, more ...string) context.Context {
 	// Trust exactly the certificates of the front door and Dex, by their public keys:
 	// the fixture's CA is not in the browser's store.
 	trusted := []string{
@@ -360,6 +366,10 @@ func startBrowser(ctx context.Context, more ...string) context.Context {
 	}
 	for _, file := range more {
 		trusted = append(trusted, spki(file))
+	}
+	rules := "MAP room.localhost:8443 " + fx.traefikAddr + ", MAP room-pass.localhost:8443 " + fx.traefikAddr
+	if door != "" {
+		rules += ", MAP foyer.localhost:8443 " + door
 	}
 	// This container: the devcontainer, or the CI job's container. Docker names it by
 	// its hostname unless told otherwise.
@@ -373,7 +383,7 @@ func startBrowser(ctx context.Context, more ...string) context.Context {
 		"--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--remote-debugging-port=9222",
 		"--user-data-dir=/tmp/profile",
 		"--ignore-certificate-errors-spki-list="+strings.Join(trusted, ","),
-		"--host-resolver-rules=MAP room.localhost:8443 "+fx.traefikAddr+", MAP room-pass.localhost:8443 "+fx.traefikAddr,
+		"--host-resolver-rules="+rules,
 	).CombinedOutput()
 	Expect(err).NotTo(HaveOccurred(), "%s", out)
 	DeferCleanup(func(ctx SpecContext) { _ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run() })

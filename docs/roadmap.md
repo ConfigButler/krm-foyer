@@ -54,7 +54,8 @@ The aim is a service that someone outside this repository can deploy, use and op
 - [ ] An example that shows who krm-foyer suits without a scope: users granted a Role that matches
       the application, and why it is the wrong tool for users with broad grants
       ([application scope](application-scope.md))
-- [ ] The [Vite dev-server recipe](integration.md#during-development-a-dev-server-proxy), run by a test
+- [ ] The [Vite dev-server recipe](integration.md#during-development-a-dev-server-proxy), run by a test, with the
+      [lines that leave the helper to krm-foyer](frontend.md#the-helper-in-typescript)
 
 ### Access
 

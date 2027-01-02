@@ -116,6 +116,7 @@ come from krm-stream, not from a reimplementation here.
 | `/k8s/api`, `/k8s/apis`, `/k8s/version`, `/k8s/openapi/...` | Proxy discovery and schema endpoints |
 | `/stream/v1` | A [krm-stream](https://github.com/ConfigButler/krm-stream/blob/main/spec/v1.md) resource stream (`GET`, the scope in the query): a watch opened as the user, or an opt-in shared watch guarded by API-server reviews. See [streams and editing](#streams-and-editing) |
 | `/auth/whoami` | Who Kubernetes takes the user to be: a fresh SelfSubjectReview with the user's own token, answered as `200` with the API server's `userInfo` (username, UID, groups, extra), the session's `issuer` and `expiresAt`, `no-store`. With several clusters, `?cluster=<name>` says which, and the answer repeats it. Never tokens. See [whoami](#whoami) |
+| `/_foyer/foyer.js`, `/_foyer/foyer.d.ts` | The [browser helper](frontend.md#getting-started-quickly), and its types |
 | `/_foyer/config.js` | The API path, as the module the browser helper imports: `export const apiPath = "/k8s";`. The same for everyone, with no session |
 | `/_foyer/access` | A page (`GET`) with what the user may do, from Kubernetes' own reviews: `namespace` lists the rules there, and `verb` and `resource`, with an optional `name`, ask "can I?". With several clusters, `cluster` names one. See [what may I do](#what-may-i-do) |
 
@@ -247,7 +248,9 @@ Rules:
   The helper resends a change only on `CSRFProofRequired` with this header, because
   then the change did not reach Kubernetes, and only if the same issuer and subject are still
   signed in. What one person asked for is never sent as another; only signing out of this
-  browser is. It calls a 401 `signed-out` only with this
+  browser is. For an application's own backend behind [`/auth/check`](auth-check.md), the ingress
+  passes this header on, and removes a backend's own. The helper does not rely on the second alone: it
+  sends a change again only when the session's CSRF token is another one than it sent. It calls a 401 `signed-out` only with this
   header: the cluster's own 401 leaves the session as good as it was.
 - **A page is chosen only for a browser navigation:** a `GET` with exactly one
   `Sec-Fetch-Dest: document` field. Browsers set that header, page scripts cannot, and

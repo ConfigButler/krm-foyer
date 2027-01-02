@@ -7,7 +7,7 @@
 // stored the request, and no more, so the page never calls that success. And when no answer
 // comes, it says that it does not know, and looks, instead of guessing.
 
-import { session, sessions, login, logout, logoutEverywhere, k8s, apiURL } from '/_foyer/foyer.js';
+import { session, sessions, login, logout, logoutEverywhere, k8s, apiURL, fetchAsMe } from '/_foyer/foyer.js';
 // krm-stream's browser library, the same file as the hello example's.
 import { LiveResourceStore, applyStreamEvent, connectNativeWatch } from './krm-stream.js';
 
@@ -165,27 +165,6 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
-// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
-// answers as whoever is signed in by then. So this asks who that is, before and after. Signing in
-// always makes a new session: if it is the same one of this page's person both times, the answer is
-// for them. Nobody, or somebody else, is the end of the live view. Anything else is tried again.
-async function asMe(url, init) {
-  const before = await session();
-  if (!isMe(before)) {
-    return new Response(null, { status: 401 });
-  }
-  const res = await fetch(url, init);
-  const after = await session().catch((err) => err);
-  if (after.csrfToken === before.csrfToken) {
-    return res;
-  }
-  await res.body?.cancel(); // left open, it would count as one more live view
-  if (after instanceof Error || isMe(after)) {
-    throw new Error('it is not known who this answer is for');
-  }
-  return new Response(null, { status: 401 });
-}
-
 // connect follows this user's requests with Kubernetes' own list and watch, through /k8s. The
 // API server does the filtering, so other people's requests are not sent here. That is for
 // convenience and says nothing about access: RBAC lets every requester read them all.
@@ -193,9 +172,9 @@ function connect() {
   const mine = `spec.requester=${me.replace(/[\\,=]/g, '\\$&')}`;
   const url = `${apiURL(requests)}?${new URLSearchParams({ fieldSelector: mine })}`;
   connection = connectNativeWatch(url, (event) => applyStreamEvent(store, event), {
-    fetch: asMe,
-    // asMe asks more than one thing, and all must be answered. So this does not give up after the usual 8 tries:
-    // an outage that a live view would have outlasted must not end it for good.
+    fetch: fetchAsMe,
+    // fetchAsMe asks more than one thing, and all must be answered. So this does not give up after the
+    // usual 8 tries: an outage that a live view would have outlasted must not end it for good.
     maxRetries: 1000,
     onError: (code, message, terminal) => {
       if (!terminal) {
@@ -325,7 +304,7 @@ async function start() {
     $('signed-out').hidden = false;
     return;
   }
-  const whoami = await fetch('/auth/whoami', { cache: 'no-store' });
+  const whoami = await fetchAsMe('/auth/whoami', { cache: 'no-store' });
   if (!whoami.ok) {
     throw new Error(`/auth/whoami answered ${whoami.status}`);
   }
