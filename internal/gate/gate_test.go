@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 )
@@ -155,5 +156,73 @@ func TestCredentialIsNotPrinted(t *testing.T) {
 	}
 	if s := out.String(); strings.Contains(s, "token-7c1e") || strings.Contains(s, "session-9d2f") || !strings.Contains(s, "alice@example.test") {
 		t.Errorf("a credential printed as:\n%s", s)
+	}
+}
+
+// Whoever is told of an open response can have it asked about at once, and as soon as the question
+// that is under way is answered: that one may have been asked too early to count.
+func TestAnOpenResponseCanBeAskedAboutNow(t *testing.T) {
+	g, err := New(Config{Credentials: bySession{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var askNow func()
+	ended := 0
+	asked, answers := make(chan struct{}), make(chan Cause)
+	a := g.AdmitRechecked(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil), &Recheck{
+		Every: time.Hour,
+		Ask: func(context.Context, Credential) Cause {
+			asked <- struct{}{}
+			return <-answers
+		},
+		Opened: func(_ Credential, ask func()) func() {
+			askNow = ask
+			return func() { ended++ }
+		},
+	})
+	if a == nil || askNow == nil {
+		t.Fatal("nobody was told of the response before it was let through")
+	}
+	isAsked := func(what string, want bool) {
+		t.Helper()
+		wait := 50 * time.Millisecond
+		if want {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-asked:
+			if !want {
+				t.Fatal(what + ": it is asked about")
+			}
+		case <-time.After(wait):
+			if want {
+				t.Fatal(what + ": nothing is asked")
+			}
+		}
+	}
+	isAsked("before any call", false)
+	askNow()
+	isAsked("a call", true)
+	askNow()
+	askNow()
+	isAsked("two more, while the first is asked", false)
+	answers <- ""
+	isAsked("once it is answered", true)
+	answers <- ""
+	isAsked("after one question for the two", false)
+	askNow()
+	isAsked("a last call", true)
+	answers <- CauseAccessEnded
+	select {
+	case <-a.Request.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response goes on after a no")
+	}
+	if ended != 0 {
+		t.Error("it ended before it was closed")
+	}
+	a.Close()
+	if ended != 1 {
+		t.Errorf("who was told of it was told %d times that it ended", ended)
 	}
 }

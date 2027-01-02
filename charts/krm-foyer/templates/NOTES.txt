@@ -21,6 +21,11 @@ it everywhere, set valkey.address (docs/session-store.md).
 API servers ask at the Service {{ include "krm-foyer.fullname" . }}-webhook whether a token was ended by signing out. They
 only do so once they are configured to: docs/token-webhook.md says how, and what to wait for first.
 {{- end }}
+{{- if ((.Values.recheck | default dict).calls | default dict).enabled }}
+
+A program that changes access can have open answers checked now, at the Service {{ include "krm-foyer.fullname" . }}-recheck
+(docs/live-access.md).{{ if $valkey.address }} krm-foyer's user in Valkey needs one channel more for it: docs/session-store.md.{{ end }}
+{{- end }}
 {{- if not .Values.tls.secretName }}
 
 It serves plain HTTP. That hop carries session cookies: terminate TLS on the same host.

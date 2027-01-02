@@ -144,6 +144,14 @@ func (f *fixture) doorTo(ctx context.Context, pod string) door {
 // pod, whether it is ready or not. Both are gone after the spec.
 func (f *fixture) doorAt(pod string) door {
 	GinkgoHelper()
+	d := door{pod: pod, addr: f.portOf(pod, "https")}
+	d.transport = f.transportTo(d.addr)
+	return d
+}
+
+// portOf is where the port that the pod named pod calls port is reached, as doorAt does it.
+func (f *fixture) portOf(pod, port string) (addr string) {
+	GinkgoHelper()
 	id := randomID()
 	label := "krm-foyer.test/door-" + id
 	DeferCleanup(func() {
@@ -160,14 +168,11 @@ spec:
   type: NodePort
   publishNotReadyAddresses: true
   selector: {%s: open}
-  ports: [{port: 443, targetPort: https}]
-`, id, f.foyerNamespace, label))
+  ports: [{port: 443, targetPort: %s}]
+`, id, f.foyerNamespace, label, port))
 	node, _, err := net.SplitHostPort(f.foyerAddr)
 	Expect(err).NotTo(HaveOccurred())
-	port := f.kubectl("-n", f.foyerNamespace, "get", "service", "door-"+id, "-o", "jsonpath={.spec.ports[0].nodePort}")
-	d := door{pod: pod, addr: net.JoinHostPort(node, port)}
-	d.transport = f.transportTo(d.addr)
-	return d
+	return net.JoinHostPort(node, f.kubectl("-n", f.foyerNamespace, "get", "service", "door-"+id, "-o", "jsonpath={.spec.ports[0].nodePort}"))
 }
 
 // ready asks krm-foyer there whether it is, and returns what it says if it is not.

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
@@ -280,6 +281,28 @@ type Admission struct {
 	gate  *Gate
 	cut   context.CancelCauseFunc
 	close func()
+
+	mu      sync.Mutex
+	begun   bool // Begin said yes
+	refused bool // the user's access ended before that
+}
+
+// Begin says that the answer to the browser is about to be written, and reports whether it may be.
+// It may not if the user's access ended while it was being fetched: then nothing was written, and
+// the browser can be told why, where a response that has begun can only be aborted.
+func (a *Admission) Begin() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.begun = !a.refused
+	return a.begun
+}
+
+// refuse has Begin say no, and reports whether it was in time for that.
+func (a *Admission) refuse() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refused = !a.begun
+	return a.refused
 }
 
 // Admit lets r through, or answers it with an interruption and returns nil: no
@@ -299,6 +322,10 @@ type Recheck struct {
 	// Ask returns why the response must be cut short, or "" when it may go on. It must
 	// return once ctx has ended. It never holds up the session check.
 	Ask func(ctx context.Context, cred Credential) Cause
+	// Opened, if there is one, is told of the response before anything is sent to the API server
+	// for it, and gets a function that has Ask asked now, and once more if it is being asked. It
+	// returns what to call when the response has ended.
+	Opened func(cred Credential, askNow func()) (ended func())
 }
 
 // AdmitRechecked lets r through as Admit does, and asks again about its response while
@@ -395,6 +422,15 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 	ctx := a.Request.Context()
 	start := time.Now()
 	exited := make(chan struct{})
+	now, ended := make(chan struct{}, 1), func() {} // one that waits stands for all of them
+	if again != nil && again.Opened != nil {
+		ended = again.Opened(a.Credential, func() {
+			select {
+			case now <- struct{}{}:
+			default:
+			}
+		})
+	}
 	go func() {
 		defer close(exited)
 		tick := time.NewTicker(g.checkEvery)
@@ -408,20 +444,36 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 			ask = every.C
 		}
 		asking, answered := false, make(chan Cause, 1)
+		askAgain := func() {
+			asking = true
+			go func() { answered <- again.Ask(ctx, a.Credential) }()
+		}
 		for {
+			// Beside the session check, which must not wait for the API server, and one at a time.
+			// A question that is under way can be older than what askNow is about. So that stays in
+			// now until the question is answered.
+			idle := now
+			if asking {
+				idle = nil
+			}
 			select {
 			case <-ask:
-				// Beside the session check, which must not wait for the API server, and one at
-				// a time.
 				if !asking {
-					asking = true
-					go func() { answered <- again.Ask(ctx, a.Credential) }()
+					askAgain()
 				}
+				continue
+			case <-idle:
+				askAgain()
 				continue
 			case why := <-answered:
 				asking = false
 				if why == "" || ctx.Err() != nil {
 					continue
+				}
+				if why == CauseAccessEnded && a.refuse() {
+					// The handler answers, so its write must not fail.
+					a.cut(why)
+					return
 				}
 				a.Cut(why)
 			case <-ctx.Done():
@@ -444,6 +496,7 @@ func (g *Gate) guard(w http.ResponseWriter, a *Admission, again *Recheck) (stop 
 		}
 	}()
 	return func() {
+		ended()
 		a.cut(nil)
 		<-exited
 		g.metrics.BoundUsage(metrics.BoundResponseDuration, float64(time.Since(start))/float64(g.maxDuration))

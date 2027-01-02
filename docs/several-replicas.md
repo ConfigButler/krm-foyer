@@ -22,7 +22,7 @@ without it. No sticky sessions are needed. What is left is to measure.
 | Rotating the session keys | In [three steps](design.md#rotating-the-session-keys), every pod opens every cookie throughout |
 | A stream that reconnects | krm-stream has no resume: each connection starts with a fresh snapshot |
 | A native watch that reconnects | It resumes from a `resourceVersion`, which is the API server's |
-| Lost access | Each pod [asks the API server again](bounds.md#the-recheck) about the answers it has open |
+| Lost access | Each pod [asks the API server again](bounds.md#the-recheck) about the answers it has open. [A call to do so now](live-access.md#a-call-to-check-now) reaches every pod through Valkey |
 | `/auth/check` and `/auth/whoami` | Each pod asks the API server, and reuses an answer for its own callers |
 | A renewed certificate | Each pod reads the mounted files again |
 | Logout, or a new login in the same browser | It removes the session's [record in Valkey](design.md#sessions-in-valkey). Every pod asks for that record at every request, and for what is open at every [session check](bounds.md#the-session-check) |

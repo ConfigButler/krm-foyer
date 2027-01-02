@@ -296,6 +296,34 @@ func TestIdentifyReusesAnAnswer(t *testing.T) {
 	}
 }
 
+// Who a call names is found with the same reused answers. One that names nobody is not kept
+// either: /auth/check would take it for somebody.
+func TestUsernameKeepsNobody(t *testing.T) {
+	now := sessionEnd.Add(-time.Hour)
+	api := newSharedAPI(t)
+	api.ssr = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview","status":{"userInfo":{}}}`)
+	}
+	s, front := identifyFoyer(t, api.apiServer, credentials{token: userToken}, &now)
+	one, _ := s.api.Named("")
+	cred := gate.Credential{Token: userToken, Expires: sessionEnd}
+	if user, err := s.Username(t.Context(), one, cred); user != "" || err != nil {
+		t.Fatalf("%q, %v", user, err)
+	}
+	if code, header, _ := getWhoami(t, front, nil); code != http.StatusServiceUnavailable {
+		t.Errorf("/auth/check = %d, for %q", code, header.Get("X-User"))
+	}
+	api.ssr = nil
+	if user, err := s.Username(t.Context(), one, cred); user != "oidc:alice@example.com" || err != nil {
+		t.Errorf("%q, %v", user, err)
+	}
+	asked := len(api.received())
+	if code, _, _ := getWhoami(t, front, nil); code != http.StatusNoContent || len(api.received()) != asked {
+		t.Errorf("/auth/check = %d, and asks the API server again: %v", code, len(api.received()) != asked)
+	}
+}
+
 // The answers kept are bounded: past the bound, a check asks the API server rather
 // than keep one more, and expired answers make room.
 func TestIdentitiesAreBounded(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,10 +18,11 @@ import (
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
+	"github.com/ConfigButler/krm-stream/gateway/kube"
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
@@ -322,8 +324,8 @@ func TestSharedReviewsAndWatchesUseOneRateBudget(t *testing.T) {
 // reach no API server, as any failed RoundTrip must.
 func TestSharedRateWaitHonorsCancellation(t *testing.T) {
 	api := newSharedAPI(t)
-	limiter := flowcontrol.NewTokenBucketRateLimiter(1, 1)
-	limiter.TryAccept() // Spend the burst, so the next request must wait.
+	limiter := rate.NewLimiter(1, 1)
+	limiter.Allow() // Spend the burst, so the next request must wait.
 	transport := sharedTransport{next: api.Client().Transport, rate: limiter}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -734,6 +736,55 @@ func TestADecisionIsNeverAnotherIdentitys(t *testing.T) {
 				t.Errorf("%d more reviews for the identity just asked about", after-before)
 			}
 		})
+	}
+}
+
+// An answer is reused for the same question alone: everything that a review says makes another one.
+// It goes through the fields as they are, so that one that krm-stream adds fails here until somebody
+// says whether a review has it.
+func TestAQuestionIsAllThatAReviewSays(t *testing.T) {
+	subject := kube.Subject{User: "u", UID: "i", Groups: []string{"a", "b"}, Extra: map[string]authorizationv1.ExtraValue{"k": {"v", "w"}}}
+	scope := gateway.Scope{Group: "g", Version: "v1", Resource: "r", Namespace: "n", Name: "o"}
+	asked := map[string]string{questionAbout(subject, scope): "as it is"}
+	another := func(what string, s kube.Subject, sc gateway.Scope) {
+		t.Helper()
+		q := questionAbout(s, sc)
+		if same, ok := asked[q]; ok {
+			t.Errorf("%s: the same question as %s", what, same)
+		}
+		asked[q] = what
+	}
+	for field, groups := range map[string][]string{"no groups": nil, "one group": {"a"}, "the same letters": {"a\" \"b"}, "turned round": {"b", "a"}} {
+		s := subject
+		s.Groups = groups
+		another(field, s, scope)
+	}
+	for field, extra := range map[string]map[string]authorizationv1.ExtraValue{
+		"no extras": nil, "another key": {"l": {"v", "w"}}, "another value": {"k": {"v", "x"}}, "one value": {"k": {"v w"}},
+	} {
+		s := subject
+		s.Extra = extra
+		another(field, s, scope)
+	}
+	for _, of := range []any{&subject, &scope} {
+		v := reflect.ValueOf(of).Elem()
+		for i := range v.NumField() {
+			name, was := v.Type().Field(i).Name, v.Field(i)
+			if was.Kind() != reflect.String || name == "LabelSelector" || name == "Target" { // no review has those two
+				if name != "Groups" && name != "Extra" && was.Kind() != reflect.String {
+					t.Errorf("%s: is it in a review?", name)
+				}
+				continue
+			}
+			before := was.String()
+			was.SetString(before + "x")
+			another(name, subject, scope)
+			was.SetString(before)
+		}
+	}
+	scope.LabelSelector, scope.Target = "a=b", "t"
+	if _, same := asked[questionAbout(subject, scope)]; !same {
+		t.Error("a label selector, or the name of the cluster, makes it another question")
 	}
 }
 

@@ -67,11 +67,12 @@ response, in any other response, or in a log line still fails the run.
 | Sessions | `task test-e2e-sessions` (label `sessions`) | krm-foyer on two pods with its [sessions in Valkey](session-store.md): a logout at one pod ends the session at every pod, for a copied cookie too, and a Valkey that is stopped, restarted, emptied, damaged or takes no writes |
 | kcp | `task test-e2e-kcp` (label `kcp`) | krm-foyer in front of a real kcp: many customers' workspaces at one address, and nothing from the ones a person may not enter. [Its scenarios](kcp.md#the-scenarios) |
 | Webhook | `task test-e2e-webhook` (label `webhook`) | Signing out ends the token [at the API server too](token-webhook.md), on Kubernetes and on kcp, with either asking krm-foyer. krm-foyer and Valkey stopped, hanging and emptied |
+| Recheck | `task test-e2e-recheck` (label `recheck`) | [A call to check what is open now](live-access.md#a-call-to-check-now), on two pods, with Kubernetes and with kcp: lost access ends what is open at the other pod within two seconds |
 | Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people on one krm-foyer, and what they [measured](bounds.md#measured-the-rehearsal) |
 | Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
 
 All of them run in `task verify` and in CI. The sessions, kcp and webhook specs and the rehearsal are each a CI job
-of their own, on a cluster of its own.
+of their own, on a cluster of its own. The recheck specs follow the kcp ones, in the same job and cluster.
 
 ### Unit tests
 
@@ -226,6 +227,18 @@ bugs are here, where they are cheap to find:
   among them, each failed. Reading a path as the API server does was also compared with
   Kubernetes' own `RequestInfoFactory`, once and by hand (2026-12-24): 2.5 million fuzzed
   requests, no difference.
+- **The call to check now** ([internal/checknow](../internal/checknow), and the tests of it beside those of
+  the recheck). What is no call is refused: a field that is empty, `null`, unknown, there twice, or not what Go reads in it. So is half a
+  call that never comes to its end.
+  A name matches exactly one person, and an answer whose user nobody knows yet is checked at every call. An
+  answer that is being opened, or that is being asked about already, is asked about once more, and nothing
+  from before the call is reused. Calls every 20 milliseconds, about nobody or about everybody, end no shared stream and keep to their share
+  of its identity's requests, while others are opened. Somebody who loses access with nothing open, and then
+  opens a shared stream on an answer from before the call, loses that in time. If the API server's answer was not passed on yet, the browser gets a 403, or a 401 if it is the token that is refused, and not a
+  connection that breaks, over HTTP/1.1 and HTTP/2. Crowds of calls and of open answers stay within their rates, and who is named does not wait for
+  the others. Between pods: messages that are made up, changed, sent again, old, or taken from another deployment
+  are refused, a Valkey that is down or hangs gives the 503 in time, and a pod that
+  listens again checks everything. krm-foyer itself is started with real certificates, and lets in nobody without one of the callers' CA.
 - **Shared watches** ([internal/stream](../internal/stream/shared_test.go)), against an
   `httptest` API server that also answers SelfSubjectReviews and SubjectAccessReviews.
   Six streams of two users on one scope are one watch, opened with the shared token, two
@@ -246,8 +259,7 @@ bugs are here, where they are cheap to find:
   timeout ends its stream within the bound. A shared watch stuck opening, before even
   its headers, holds up no other scope, and is cancelled at the API server once the
   stream that asked for it leaves, freeing its slot. Both failed before their fixes,
-  as a review found them. krm-stream's `CachedAuthorizer` keeps the decisions, and has
-  tests of its own. Here, someone with the username of a user just allowed, but another
+  as a review found them. Someone with the username of a user just allowed, but another
   UID, other groups or other extras, is asked about anew and refused, while the first one's
   next stream asks nothing. The reviews ask about no label selector, and a test fails if
   they start to. A rate-budget regression spends the shared identity's burst
@@ -498,6 +510,17 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   letters; and made-up fields by impersonation, which help nobody once their own token has ended.
   The unit tests have the rest: a fuzz test that no question gets a yes, the two clocks in both directions, and
   each answer of a Valkey that is slow, hangs or was emptied.
+- **The call to check now** (label `recheck`, with a [task of its own](#the-layers);
+  [foyer_checknow_test.go](../test/e2e/foyer_checknow_test.go)), on two pods in front of the API server and two
+  in front of kcp, with a timer of ten minutes, so that it does nothing within a spec. Bob's grants are removed, and nothing ends, also after calls about
+  people with almost his name. Then one pod is called, and his stream, native watch, followed log and shared
+  stream at the **other** pod end within two seconds; alice's go on. On kcp the call is about a workspace, and what bob has open in another goes on.
+  Watches are opened in the moment that the grant goes and the call comes, and each is refused with a 403, by Kubernetes or
+  by krm-foyer, or ends in time.
+  The attacks: calls with no certificate, with one of another CA, with one of the CA that krm-foyer's own is from, and
+  through the browsers' address; and messages in Valkey that are copied, changed, made up, or another krm-foyer's. With the
+  channel taken away, and with Valkey stopped, the pod that was called does its part and says that the other was not told, and
+  the other makes up for it when it listens again, without another call.
 - **Another site** (labels `foyer` and `browser`) sends krm-foyer's routes for signing out a form from
   Chromium: from a page, from one that gives no referrer, from a sandboxed frame and from a `data:`
   URL. Alice is still signed in after each. Only a real browser shows this, because it keeps the
@@ -622,6 +645,10 @@ ask krm-foyer about tokens, which they do for no other spec: it changes the API 
 [authorization configuration](../test/e2e/cluster/webhook-authorization-config.yaml), and the next
 start-cluster.sh puts it back.
 
+For those labelled `recheck`, [recheck.sh](../test/e2e/cluster/recheck.sh) has this release, and the one in
+front of every kcp workspace, take calls, with two pods and a timer of ten minutes. It also gives krm-foyer's
+user in Valkey the channels for it. deploy-foyer.sh and kcp.sh take all of that away again.
+
 This release runs two pods, and the NodePort sends each connection to either, with no sticky
 sessions: every claim the suite makes holds wherever a request lands. A spec that is about one pod
 makes a Service for that pod (`fixture.doorTo`). The other releases run one pod, which is the chart's
@@ -741,6 +768,7 @@ task test-e2e   # run the suite; brings the fixture up and deploys krm-foyer fir
 task test-e2e-sessions  # sessions in Valkey, on the same fixture
 task test-e2e-rehearsal # the load rehearsal, on the same fixture
 task test-e2e-kcp       # krm-foyer in front of kcp, which it adds to the fixture
+task test-e2e-recheck   # the call to check what is open now, on Kubernetes and on kcp
 task test-e2e-webhook   # ended tokens at the API server, and at kcp
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```

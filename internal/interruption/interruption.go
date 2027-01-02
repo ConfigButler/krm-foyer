@@ -125,6 +125,7 @@ var titles = map[string]string{
 	"BadGateway":                "Held back by krm-foyer",
 	"CSRFProofRequired":         "Refused by krm-foyer",
 	"CrossOriginRequest":        "Refused by krm-foyer",
+	"AccessEnded":               "No longer yours to read",
 	"TooManyConcurrentRequests": "Too many requests at once",
 	"RequestRateExceeded":       "Too many requests",
 	"ResponseTooLarge":          "Response too large",

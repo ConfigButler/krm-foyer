@@ -67,3 +67,23 @@ spec:
       {{- end }}
 {{- end }}
 {{- end }}
+{{- with (.Values.recheck | default dict).calls }}
+{{- if .enabled }}
+---
+# Where a program that changes access has open answers checked now: apart from the origin, like the
+# two above, and from the webhook, since who may ask about tokens has no business here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "krm-foyer.fullname" $ }}-recheck
+  labels:
+    {{- include "krm-foyer.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "krm-foyer.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: recheck
+      port: 443
+      targetPort: recheck
+{{- end }}
+{{- end }}

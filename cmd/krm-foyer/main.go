@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/access"
 	"github.com/ConfigButler/krm-foyer/internal/auth"
+	"github.com/ConfigButler/krm-foyer/internal/checknow"
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
@@ -65,6 +67,8 @@ type config struct {
 	metricsListen string
 	// webhook is nil when no API server asks about tokens.
 	webhook *webhookConfig
+	// calls is nil when nobody can call to have open answers checked now.
+	calls *callsConfig
 	// login is nil when no sign-in is configured: krm-foyer then serves its start
 	// page and probes only.
 	login *loginConfig
@@ -72,6 +76,12 @@ type config struct {
 
 // webhookConfig is the listener for API servers that ask whether a token was ended.
 type webhookConfig struct {
+	listen, tlsCert, tlsKey, clientCA string
+}
+
+// callsConfig is the listener for programs that change access, and call to have open answers
+// checked now.
+type callsConfig struct {
 	listen, tlsCert, tlsKey, clientCA string
 }
 
@@ -118,6 +128,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		sharedQPS                      float64
 		valkey                         valkeyFlags
 		webhook                        webhookConfig
+		calls                          callsConfig
 		tokenLifetime                  time.Duration
 	)
 	fs.StringVar(&cfg.listen, "listen", ":8080", "address to listen on")
@@ -196,6 +207,13 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 			"0 never asks, and is refused with shared watches")
 	fs.DurationVar(&decisionTTL, "recheck-decision-ttl", recheck.DefaultDecisionTTL,
 		"how long such an answer is reused for the same user and the same question")
+	fs.StringVar(&calls.listen, "recheck-listen", "",
+		"address on which a program that changes access calls to have open answers checked now, never the one browsers use; "+
+			"empty takes no calls. It needs the three -recheck flags below. See docs/live-access.md")
+	fs.StringVar(&calls.tlsCert, "recheck-tls-cert-file", "", "the certificate (PEM) to serve -recheck-listen with. A renewed pair is served without a restart")
+	fs.StringVar(&calls.tlsKey, "recheck-tls-key-file", "", "the private key for -recheck-tls-cert-file (PEM)")
+	fs.StringVar(&calls.clientCA, "recheck-client-ca-file", "",
+		"the CA certificates (PEM) of those programs' client certificates: whoever has one of theirs may call, and nobody else")
 	fs.Float64Var(&sharedQPS, "shared-watch-qps", stream.DefaultSharedQPS,
 		"how many requests a second the shared-watch identity may send, reviews and watches for every user; bursts are twice as many")
 	fs.DurationVar(&streamWrites, "stream-write-timeout", stream.DefaultWriteTimeout,
@@ -231,6 +249,9 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		}
 		if webhook != (webhookConfig{}) {
 			return config{}, errors.New("the -webhook flags need the sign-in flags too")
+		}
+		if calls != (callsConfig{}) {
+			return config{}, errors.New("the -recheck-listen flags need the sign-in flags too")
 		}
 		return cfg, nil // no sign-in and no API proxy: the start page and probes only
 	case len(missing) > 0:
@@ -353,6 +374,30 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 	}
 	login.recheck = recheck.Config{Interval: recheckEvery, DecisionTTL: decisionTTL}
 
+	// Who changes access can have them asked about now.
+	if calls != (callsConfig{}) {
+		if calls.listen == "" || calls.tlsCert == "" || calls.tlsKey == "" || calls.clientCA == "" {
+			return config{}, errors.New("-recheck-listen, -recheck-tls-cert-file, -recheck-tls-key-file and -recheck-client-ca-file go together")
+		}
+		if calls.listen == cfg.listen || calls.listen == cfg.metricsListen || calls.listen == webhook.listen {
+			return config{}, errors.New("-recheck-listen needs an address of its own")
+		}
+		if recheckEvery == 0 {
+			return config{}, errors.New("-recheck-interval must be positive with -recheck-listen: a call can get lost, and the interval is what holds")
+		}
+		if webhook.clientCA != "" {
+			shared, err := shareCA(calls.clientCA, webhook.clientCA, readFile)
+			if err != nil {
+				return config{}, err
+			}
+			if shared {
+				return config{}, errors.New("-recheck-client-ca-file and -webhook-client-ca-file have a CA in common: " +
+					"then a certificate for the one also opens the other")
+			}
+		}
+		cfg.calls = &calls
+	}
+
 	// The API proxy.
 	if maxBytes <= 0 {
 		return config{}, fmt.Errorf("-max-response-bytes must be positive, got %d", maxBytes)
@@ -460,12 +505,35 @@ func (v valkeyFlags) config(readFile func(string) ([]byte, error)) (*sessionstor
 	return cfg, nil
 }
 
+// shareCA reports whether two files have a CA certificate in common, by its key.
+func shareCA(one, other string, readFile func(string) ([]byte, error)) (bool, error) {
+	keys := map[string]bool{}
+	for i, file := range []string{one, other} {
+		text, err := readFile(file)
+		if err != nil {
+			return false, fmt.Errorf("reading CA certificates: %w", err)
+		}
+		for block, rest := pem.Decode(text); block != nil; block, rest = pem.Decode(rest) {
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				continue // it signs nothing for anybody: a pool skips it too
+			}
+			if key := string(cert.RawSubjectPublicKeyInfo); i == 0 {
+				keys[key] = true
+			} else if keys[key] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func appendCAs(pool *x509.CertPool, file string, readFile func(string) ([]byte, error)) error {
-	pem, err := readFile(file)
+	text, err := readFile(file)
 	if err != nil {
 		return fmt.Errorf("reading CA certificates: %w", err)
 	}
-	if !pool.AppendCertsFromPEM(pem) {
+	if !pool.AppendCertsFromPEM(text) {
 		return fmt.Errorf("no PEM certificates in %s", file)
 	}
 	return nil
@@ -480,6 +548,9 @@ type service struct {
 	// sessions has work in the background (Run), and some to finish at the end (Finish).
 	// Nil without login.
 	sessions *session.Manager
+	// calls takes calls to check what is open now, and has work in the background. Nil if
+	// nobody can call.
+	calls *checknow.Service
 }
 
 // build builds the service that cfg describes, recording into m.
@@ -488,11 +559,12 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 		return &service{handler: server.New(server.Config{Version: version}), discover: func(context.Context) {}}, nil
 	}
 	l := *cfg.login
+	var store *sessionstore.Store
 	if l.store != nil {
 		cfg := *l.store
 		cfg.Sealer = l.sessions.Keys.For(session.SessionRecord)
-		store, err := sessionstore.New(cfg)
-		if err != nil {
+		var err error
+		if store, err = sessionstore.New(cfg); err != nil {
 			return nil, fmt.Errorf("the session store: %w", err)
 		}
 		l.sessions.Store = store
@@ -518,6 +590,13 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 		return nil, err
 	}
 	l.recheck.RootCAs, l.recheck.Logger, l.recheck.Metrics = l.kubernetes.RootCAs, logger, m
+	var streams *stream.Streams
+	if cfg.calls != nil {
+		// Once there is something open, so are they.
+		l.recheck.WhoIs = func(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential) (string, error) {
+			return streams.Username(ctx, cluster, cred)
+		}
+	}
 	again, err := recheck.New(l.recheck)
 	if err != nil {
 		return nil, err
@@ -527,7 +606,7 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 	if err != nil {
 		return nil, err
 	}
-	streams, err := stream.New(stream.Config{
+	streams, err = stream.New(stream.Config{
 		API: l.kubernetes.API, RootCAs: l.kubernetes.RootCAs, Gate: g, Recheck: again, Shared: l.shared,
 		WriteTimeout: l.streamWrites,
 	})
@@ -551,7 +630,17 @@ func build(cfg config, logger *slog.Logger, m *metrics.Metrics) (*service, error
 			return ""
 		},
 	})
-	return &service{handler: routes, discover: login.Run, sessions: sessions}, nil
+	foyer := &service{handler: routes, discover: login.Run, sessions: sessions}
+	if cfg.calls != nil {
+		calls := checknow.Config{API: l.kubernetes.API, Checks: again, Logger: logger, Metrics: m}
+		if store != nil {
+			calls.Channel, calls.Sealer = store.Channel("recheck"), l.sessions.Keys.For(session.RecheckMessage)
+		}
+		if foyer.calls, err = checknow.New(calls); err != nil {
+			return nil, err
+		}
+	}
+	return foyer, nil
 }
 
 func run(cfg config, logger *slog.Logger) error {
@@ -591,17 +680,38 @@ func run(cfg config, logger *slog.Logger) error {
 		}
 		go cert.Run(ctx)
 	}
+	var callsSrv *http.Server
+	if cfg.calls != nil {
+		cert, err := servingcert.New(servingcert.Config{CertFile: cfg.calls.tlsCert, KeyFile: cfg.calls.tlsKey,
+			Logger: logger, Expires: m.RecheckCertificateExpiry})
+		if err != nil {
+			return fmt.Errorf("the calls to check now: %w", err)
+		}
+		// A listener of its own, with its own client CA: an API server that may ask about tokens
+		// has no business here, and the other way round.
+		callsSrv, err = tokenwebhook.NewServer(tokenwebhook.ServerConfig{
+			Address: cfg.calls.listen, Certificate: cert.GetCertificate, ClientCAFile: cfg.calls.clientCA, Logger: logger,
+			Handler: foyer.calls,
+		})
+		if err != nil {
+			return fmt.Errorf("the calls to check now: %w", err)
+		}
+		go cert.Run(ctx)
+	}
 	go foyer.discover(ctx)
 	if foyer.sessions != nil {
 		// Not until ctx ends: requests are still served for a while after that.
 		background, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go foyer.sessions.Run(background)
+		if foyer.calls != nil {
+			go foyer.calls.Run(background)
+		}
 	}
 
 	// Either listener failing stops krm-foyer: running without the metrics it was
 	// configured to serve would hide that they are missing.
-	errs := make(chan error, 3)
+	errs := make(chan error, 4)
 
 	// Metrics have a listener of their own, never the origin, where any page could
 	// read them. Plain HTTP: what they say is counts, and the deployment keeps the
@@ -629,9 +739,17 @@ func run(cfg config, logger *slog.Logger) error {
 		}()
 	}
 
+	if callsSrv != nil {
+		go func() {
+			if err := callsSrv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+				errs <- fmt.Errorf("the calls to check now: %w", err)
+			}
+		}()
+	}
+
 	go func() {
 		logger.Info("krm-foyer listening", "addr", cfg.listen, "version", version,
-			"tls", cfg.tlsCert != "", "login", cfg.login != nil, "token_webhook", cfg.webhook != nil)
+			"tls", cfg.tlsCert != "", "login", cfg.login != nil, "token_webhook", cfg.webhook != nil, "recheck_calls", cfg.calls != nil)
 		if cfg.tlsCert != "" {
 			// No files: GetCertificate has them.
 			errs <- srv.ListenAndServeTLS("", "")
@@ -654,6 +772,10 @@ func run(cfg config, logger *slog.Logger) error {
 		// At once: an API server holds one connection, and goes to another pod when this one says
 		// that it ends. What it has asked is still answered.
 		go func() { _ = webhookSrv.Shutdown(stopBy) }()
+	}
+	if callsSrv != nil {
+		// At once too: a caller goes to another pod, which tells the others.
+		go func() { _ = callsSrv.Shutdown(stopBy) }()
 	}
 	shutdown(srv, endRequests, shutdownDrain, shutdownTimeout, logger)
 	if foyer.sessions != nil {

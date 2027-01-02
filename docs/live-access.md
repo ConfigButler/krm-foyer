@@ -5,7 +5,8 @@ a team at the issuer, or simply outlive their token. This document designs what 
 does about each while the page is open.
 
 **Status (2026-12-24): part 1 is built.** How it behaves, and what it costs, is in
-[bounds](bounds.md#the-recheck); this document keeps why. **Part 2, refresh, waits and is not
+[bounds](bounds.md#the-recheck); this document keeps why. A program that changes access can have it
+checked [at once](#a-call-to-check-now). **Part 2, refresh, waits and is not
 built:** it is designed here so that it can be picked up later, and part 1 does not need it.
 
 ## What changes
@@ -98,6 +99,147 @@ counts them per user.
 The estimate was about 7 reviews a second for 200 users with one scope each, and about 60 with
 nine. The rehearsal [measured](bounds.md#measured-what-rechecking-costs) 6.5 and 58, at 1 to 3
 ms each and about 0.05 of an API server core at most, so the defaults stayed.
+
+## A call to check now
+
+Everything open is checked every 30 seconds, so lost access ends it within a minute. A program that
+**changes** access knows of it at once: an operator that removes somebody from a workspace, for example.
+It can call krm-foyer, and then what is open is checked at that moment, at every pod. What somebody may no
+longer read ends **within two seconds**.
+
+It is off until you [turn it on](#turning-it-on).
+
+```mermaid
+sequenceDiagram
+    participant O as Your operator
+    participant A as krm-foyer, one pod
+    participant V as Valkey
+    participant B as krm-foyer, every other pod
+    participant K as API server
+    O->>K: removes alice's RoleBinding
+    O->>A: POST /check {"user": "oidc:alice@example.com"}
+    A->>V: a sealed message
+    A-->>O: 200: this pod is checking, the others are told
+    V->>B: the message
+    par each pod, for each answer alice has open there
+        A->>K: may I still read this? (with alice's token)
+        B->>K: may I still read this? (with alice's token)
+    end
+    K-->>B: no
+    Note over B: her stream ends with FORBIDDEN
+```
+
+**A call decides nothing.** It has the same question asked sooner, with the token of the person whose answer
+is open, and the API server decides. So a wrong call, or one too many, ends nothing that may stay open, as long as the
+API server answers. And the caller does not hear who has what open, or whether anybody has.
+
+**Do not call about everybody while the API server is in trouble.** Nobody's access is taken for granted: if the
+API server cannot say (an error, a 429, or nothing within 10 seconds), the open answer ends, as at a turn of the timer. But
+the timer spreads that over its interval, and a call has it happen within seconds to everybody that it is about. A
+stream ends with `UPSTREAM_UNAVAILABLE` then, so a page can open it again.
+
+**Call after the change, not before it.** And keep the timer: it finds what nobody calls about, such as a
+change by hand.
+
+### The call
+
+```bash
+curl --cert operator.crt --key operator.key --cacert ca.crt \
+  https://krm-foyer-recheck.krm-foyer.svc/check -d '{"user": "oidc:alice@example.com"}'
+```
+
+| Field | Is | Left out |
+| --- | --- | --- |
+| `user` | The username **in Kubernetes**, exactly: with the prefix your API server puts before it, and with every capital. [`/auth/whoami`](design.md#whoami) shows a person their own | Everybody |
+| `cluster` | The name of the cluster in krm-foyer's path, as the pages use it, where krm-foyer serves [several](clusters.md). With kcp, a workspace can have two names: call with the one your pages use, or once with each | Not allowed there. With one cluster it has to be left out |
+
+**Leave out `user` when you do not know who it is about.** That is right for a change to a group, a Role or
+a whole workspace: krm-foyer knows nobody's groups. Then everything open at that cluster is checked. It costs
+the API server more, and nobody loses anything by it.
+
+A `user` that nobody has is no error: krm-foyer would otherwise tell who is there. So try your names once,
+with somebody's page open.
+
+| Answer | Means | Do |
+| --- | --- | --- |
+| `200` `{"thisPod": "checking", "otherPods": "told"}` | Valkey has passed it on to every pod that listens. A pod that does not listen at that moment checks everything as soon as it does again | Nothing, as long as the [clocks of the pods](#several-pods) are right |
+| `200` `{"thisPod": "checking", "otherPods": "none"}` | There is no Valkey, and so there should be one pod | Nothing |
+| `503` `{"thisPod": "checking", "otherPods": "not told"}` | This pod does its part. Nobody knows whether the others have heard | Call again, a few times. The timer finds it in the end |
+| `400`, `404`, `405` `{"error": "…"}` | Nothing is checked | Repair the call |
+
+"Checking" is not "checked": the answer does not wait for the API server. It comes within 3 seconds, also when
+Valkey is down.
+
+### Turning it on
+
+With the [chart](../charts/krm-foyer/README.md#calls-to-check-what-is-open):
+
+1. Make **a CA for the callers alone**. Whoever has a certificate of it may call. The chart and krm-foyer refuse the CA
+   of the [token webhook](token-webhook.md): an API server has no business here, and your operator none there.
+2. Give krm-foyer a serving certificate for `<release>-recheck.<namespace>.svc`.
+3. With Valkey, give krm-foyer's user there [one channel more](session-store.md#calls-to-check-what-is-open).
+   Until it has that, the log says so, and a call gets the 503.
+4. Set `recheck.calls`.
+
+| Flag | |
+| --- | --- |
+| `-recheck-listen` | The address, apart from the one browsers use. Empty: off |
+| `-recheck-tls-cert-file`, `-recheck-tls-key-file` | The certificate it serves with |
+| `-recheck-client-ca-file` | The CA of the callers' certificates |
+
+It needs [the recheck](bounds.md#the-recheck) itself, so krm-foyer refuses it together with `-recheck-interval=0`.
+
+It costs one small question at the API server for each answer that is open for longer than a second: whose is it?
+(A SelfSubjectReview with the user's own token, reused for 30 seconds.) While that is not known, every call at its
+cluster is taken to be about it.
+
+### What holds the two seconds
+
+- **Each answer is checked at once, and again a second later.** An API server decides from a copy of the
+  grants that runs a moment behind, and there can be several API servers. The second check is for one that had not
+  heard of the change when the first one came.
+- **Nothing old counts.** These checks reuse no answer from before the call. If a question is already under way, the
+  call has it asked once more. An answer that is being opened when the call comes is checked too, and is
+  a 403 if none of it was sent yet. A [shared stream](watches.md) that is opened after the call can still be let in by a reused
+  answer from before it. Then it is checked because of the call as well, and ends within the same time.
+- **A pod checks at most 500 open answers a second because of calls,** so that one call about everybody does not become a flood. Who
+  is named goes first, then whoever has not been checked. So:
+
+| A call about | Is done within two seconds, at each pod, for |
+| --- | --- |
+| One person | All they can have open. For [shared streams](watches.md), as long as `-shared-watch-qps` has room, see below |
+| Everybody at a cluster | About 950. With 1800, half had ended after 1.9 seconds and the last after 3.8 |
+| The same, with [shared streams](watches.md) | About 100 different questions: a person's streams of the same objects are one. Each is two reviews by the shared identity, and calls take at most half of its `-shared-watch-qps`, and less when the timer needs more than the other half. With 200 questions, the last stream ended after 6 seconds |
+
+  [Measured](bounds.md#measured-a-call-about-everybody) on one machine, next to the API server.
+- **A call takes no turn from anybody else.** All shared streams are asked about by one identity, and a stream
+  whose question waits too long ends. So calls only have what the timer and the openings leave of
+  `-shared-watch-qps`. Who is named goes first there too. If nothing is left, the checks of a call wait, and the
+  timer is what ends lost access: within 60 seconds, as without a call. By default that is so from about 1500 different questions
+  open at a pod, or for a moment when more than 50 people open their streams at once.
+  [The load](watches.md#load-on-the-api-server) says how much you need.
+- **Calls come together.** However many calls come about the same answer, it is checked once a second at most.
+- **Your API server's own memory counts.** An [authorization webhook's](bounds.md#the-recheck) answers are
+  kept by the API server, 5 minutes unless you set it, and a call does not change that.
+
+### Several pods
+
+The pods tell each other through a channel in [Valkey](session-store.md), which carries nothing else.
+
+- **A message is sealed**, with a key that only the pods of this krm-foyer have. Somebody who can write to Valkey
+  cannot make one, and cannot use one of another krm-foyer there. One that was sent before is not taken again. And
+  whoever reads along sees no name.
+- **A message can be lost, and that is made up for.** Valkey forgets what it has passed on. So a pod that
+  did not listen for a while checks everything it has open when it listens again. A connection
+  that has gone silent is noticed within 4 seconds.
+- **The clocks of two pods may be up to a minute apart.** If it is more, each refuses what the other passes on,
+  because it cannot tell it from an old message. The caller still reads `told`: Valkey does not know that. Then
+  `krm_foyer_recheck_messages_total{result="refused"}` rises, and the log of the pod that refuses has
+  `a message about what to check was refused`, with the clocks as the reason. Pods with other
+  [session keys](design.md#rotating-the-session-keys) refuse each other in the same way.
+- **Without Valkey it works too,** for the one pod that krm-foyer should then be.
+
+[What is measured](bounds.md#what-is-measured): the calls, the checks they led to, and whether each pod listens, never a name.
 
 ## Part 2: refresh
 
@@ -233,8 +375,6 @@ Each with tests that try to get past it, and a build that skips the check must f
 
 ## Left out
 
-- **A signal to check now**, from a program that knows access changed. It needs a second
-  listener with callers to authenticate. **Build it when** someone finds a minute too slow.
 - **More than one replica.** This design adds nothing that stands in its way: the only new
   state in the process is that minute. What is still needed is in the
   [roadmap](roadmap.md#order-of-work).

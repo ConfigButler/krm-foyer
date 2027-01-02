@@ -69,6 +69,9 @@ type Config struct {
 	Metrics *metrics.Metrics
 	// Now is the clock the lifetime of an answer is measured by. Nil means time.Now.
 	Now func() time.Time
+	// WhoIs has the Checker take calls to check what is open now (CheckNow), and is how it finds
+	// out whom a call is about. Nil takes none.
+	WhoIs WhoIs
 }
 
 // Checker asks the API server about open answers. Create it with New.
@@ -76,7 +79,12 @@ type Checker struct {
 	interval, ttl, timeout time.Duration
 	transport              http.RoundTripper
 	logger                 *slog.Logger
-	answers                *answers
+	answers                *answers // that the users' own tokens ask for
+	shared                 *answers // that the shared watches' identity asks for (Open.AskShared)
+	metrics                *metrics.Metrics
+	now                    func() time.Time
+	whoIs                  WhoIs
+	calls                  calls
 }
 
 // New returns a checker.
@@ -92,10 +100,17 @@ func New(cfg Config) (*Checker, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Checker{
 		interval: cfg.Interval, ttl: cfg.DecisionTTL, timeout: Timeout,
 		transport: upstream.Transport(cfg.RootCAs), logger: logger,
-		answers: newAnswers(cfg.DecisionTTL, cfg.Now, cfg.Metrics),
+		answers: newAnswers(cfg.DecisionTTL, now, cfg.Metrics, metrics.IdentityUser),
+		shared:  newAnswers(cfg.DecisionTTL, now, cfg.Metrics, metrics.IdentityShared),
+		metrics: cfg.Metrics, now: now, whoIs: cfg.WhoIs,
+		calls: calls{open: map[*Open]struct{}{}, queue: map[*Open]struct{}{}, recent: map[about]time.Time{}},
 	}, nil
 }
 
@@ -116,10 +131,15 @@ func (c *Checker) DecisionTTL() time.Duration { return c.ttl }
 // recent answer to the same question about the same token, at the same API server, stands in
 // for asking. It returns when ctx ends.
 func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential, q Question) error {
+	return c.ask(ctx, cluster, cred, q, time.Time{})
+}
+
+// ask is Ask, where only an answer stands in that was asked for after since.
+func (c *Checker) ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential, q Question, since time.Time) error {
 	if cred.Token == "" {
 		return errors.New("no token to ask with") // never as the anonymous user
 	}
-	return c.answers.get(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
+	return c.answers.get(ctx, key(cluster.Server, cred.Token, q), since, c.timeout, func(ctx context.Context) error {
 		err := c.review(ctx, cluster.Server, cred.Token, q)
 		if (errors.Is(err, ErrDenied) || apierrors.IsForbidden(err)) && cred.HasSignedOut(ctx) {
 			// krm-foyer itself told the API server to refuse this token. What the user may read has

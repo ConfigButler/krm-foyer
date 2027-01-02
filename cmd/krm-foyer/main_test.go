@@ -601,13 +601,21 @@ func TestReadinessNamesTheSessionStore(t *testing.T) {
 // freeAddress is one that nothing listened on a moment ago.
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := ln.Addr().String()
+		_ = ln.Close()
+		// It is free again, so the system may give it a second time, to a test that wants two.
+		if _, given := addressesGiven.LoadOrStore(address, true); !given {
+			return address
+		}
 	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
 }
+
+var addressesGiven sync.Map
 
 // Metrics are served on their own listener and nowhere on the origin, where any page
 // could read them, and an interruption in the wired binary is counted there.

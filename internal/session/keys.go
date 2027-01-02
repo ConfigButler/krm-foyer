@@ -40,6 +40,8 @@ const (
 	LoginCookie Purpose = "login cookie"
 	// SessionRecord seals what the session store holds about a session.
 	SessionRecord Purpose = "session record"
+	// RecheckMessage seals what one pod tells the others about a call to check what is open.
+	RecheckMessage Purpose = "recheck message"
 )
 
 // Keys are the session keys of a deployment, as keys derived from them for each Purpose.
@@ -137,7 +139,7 @@ func (s *Sealer) byID(id []byte) (key, bool) {
 // given.
 func ParseKeys(text []byte) (*Keys, error) {
 	ks := Keys{sealers: map[Purpose]*Sealer{}}
-	for _, p := range []Purpose{SessionCookie, LoginCookie, SessionRecord} {
+	for _, p := range []Purpose{SessionCookie, LoginCookie, SessionRecord, RecheckMessage} {
 		ks.sealers[p] = &Sealer{purpose: p}
 	}
 	seen := map[[KeySize]byte]bool{}

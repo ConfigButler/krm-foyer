@@ -207,7 +207,7 @@ A response can end in six ways:
 | The response duration is reached | An aborted response |
 | The response-byte bound is reached | An aborted response |
 | Its session ends: logout or a new login in the same browser, or absolute or token expiry. Or Valkey gives no answer about it [for too long](design.md#sessions-in-valkey) | An aborted response, within the [session check](#the-session-check) |
-| Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why |
+| Its user may no longer read it, or the API server could not say | An aborted response, within [the recheck](#the-recheck). A stream ends with an event that says why. If the API server says no before any of the answer was passed on, it is [a 403](design.md#interruptions) |
 
 When krm-foyer cuts a response short, it does two things:
 
@@ -300,6 +300,10 @@ in progress, at most `-stream-write-timeout`: 60 seconds in all. An authorizatio
 adds whatever time the API server caches that webhook's answers
 (`--authorization-webhook-cache-authorized-ttl`, 5 minutes unless set): krm-foyer asks the
 API server, and cannot see past its cache.
+
+A program that changes access can have what is open [asked about at once](live-access.md#a-call-to-check-now). Such a
+call brings nothing but this same question sooner, and reuses no answer from before it. A pod asks about
+at most 500 open answers a second because of calls.
 
 `-recheck-interval=0` turns the recheck off, and an open answer then outlives lost access for
 up to the response duration. krm-foyer refuses to start with that setting and
@@ -518,6 +522,44 @@ were opened at scattered times. A longer interval lowers it in proportion.
 What this does not cover is native watches in such numbers: they are asked about in the same
 way, from the gate rather than from krm-stream.
 
+### Measured: a call about everybody
+
+One run each on 2027-01-02, with the streams of 200 identities at one pod, and two pods in all. Everybody's
+access is taken away, and [a call](live-access.md#a-call-to-check-now) about the whole cluster goes to the other
+pod. Per-user streams are of ConfigMaps, each asked about with its user's own token. Shared ones are of
+RoleBindings, at the default `-shared-watch-qps`.
+
+| Streams | Half had ended after | All had ended after | Within 2 seconds |
+| --- | --- | --- | --- |
+| 400 per-user | 0.4 seconds | 0.8 seconds | 400 |
+| 800 per-user | 0.8 seconds | 1.7 seconds | 800 |
+| 1000 per-user | 1.0 seconds | 2.1 seconds | 969 |
+| 1800 per-user | 1.9 seconds | 3.8 seconds | 959 |
+| 200 shared, one for each person | 2.1 seconds | 6.0 seconds | 99 |
+| 400 shared, two of the same for each | 2.1 seconds | 6.0 seconds | 197 |
+| 1000 shared, five of the same for each | 2.1 seconds | 6.0 seconds | 495 |
+
+So with shared streams it is the number of different questions that counts, and not the number of streams.
+
+One person who was named in a second call, 0.2 seconds after the first, did not have to wait for the per-user
+ones: 3 to 10 ms. The pod used 0.3 to 0.8 seconds of CPU for each row.
+
+**Too many calls end nothing.** Calls about shared streams have only what the timer and the openings leave of
+`-shared-watch-qps`, and at most half of it. Measured with a stand-in for the API server and the default settings (one run each,
+2027-01-02), where the limit is 100 reviews a second and 1500 different questions:
+
+| Shared streams, and calls about everybody | Reviews a second while held | Ended | Somebody who lost access and was named |
+| --- | --- | --- | --- |
+| 1200 people with one each, no calls | 80 | none | under 10 ms |
+| The same, a call every second | 81 | none | 40 ms |
+| The same, a call every 0.1 seconds | 85 | none | 10 ms |
+| 1450 people with one each, a call every second | 98 | none | 30 ms |
+| 200 people with nine each, a call every second | 50 | none | 50 ms |
+| 500 people who all open one at the same moment, a call every 0.1 seconds | 66 | none | 1.5 seconds |
+
+The last ones of those 500 had their stream after 8.1 seconds, with and without calls. With more people than the limit allows,
+streams end without any call too: see [the load](watches.md#load-on-the-api-server).
+
 ## The token webhook
 
 An API server that [asks about tokens](token-webhook.md) has bounds of its own, and none is a setting:
@@ -629,6 +671,11 @@ Names as scraped:
 | `krm_foyer_shared_overflows_total` | counter | | Streams that fell behind their shared watch and got a fresh snapshot from its cache |
 | `krm_foyer_access_checks_total` | counter | `identity`, `source`, `result` | Decisions whether a user may still read what they have open: asked as the `user`, or by the `shared` watch identity; from the `api_server` or the `cache`; and `allowed`, `denied` or `error` |
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
+| `krm_foyer_recheck_calls_total` | counter | `result` | [Calls to check what is open now](live-access.md#a-call-to-check-now): `told` to the other pods, `not_told`, `alone` without Valkey, or `invalid`. Also 0 without that listener, as are the next two |
+| `krm_foyer_recheck_messages_total` | counter | `result` | Messages about such calls from other pods: `taken`, or `refused` because no pod of this krm-foyer sent it, or it came again. Refused ones rise when pods do not have the same session keys |
+| `krm_foyer_recheck_called_checks_total` | counter | `result` | Checks of an open answer because of a call: `allowed`, `denied` or `error` |
+| `krm_foyer_recheck_listening` | gauge | | 1 while this pod hears of calls to other pods, 0 while it does not. Absent without Valkey |
+| `krm_foyer_recheck_certificate_expiry_timestamp_seconds` | gauge | | When the certificate for calls expires, in seconds since 1970. Absent without that listener |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
 | `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` for a request or an open answer that did not get one in time, because too many others were asked first |

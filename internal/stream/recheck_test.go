@@ -263,12 +263,14 @@ func TestAStalledPerUserStreamEndsWithItsAccess(t *testing.T) {
 func TestAHangingReviewDoesNotHoldAStreamThatEnds(t *testing.T) {
 	asking := make(chan struct{}, 10)
 	f, api, reviews := recheckedFoyer(t, credentials{token: userToken}, recheckEvery, snapshot)
+	ctx, leave := context.WithCancel(t.Context())
+	f.open(ctx, t, notes, nil).until(t, "synced")
+	// Not before: on a busy machine the first question would run out of time, and end the
+	// stream, before its snapshot is read.
 	reviews.Instead(func(_ http.ResponseWriter, r *http.Request) {
 		asking <- struct{}{}
 		<-r.Context().Done()
 	})
-	ctx, leave := context.WithCancel(t.Context())
-	f.open(ctx, t, notes, nil).until(t, "synced")
 	select {
 	case <-asking:
 	case <-time.After(within):

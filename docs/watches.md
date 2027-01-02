@@ -217,6 +217,9 @@ A grant taken away ends a stream, shared or per-user, within:
 | plus one write to the browser in progress | at most 10 seconds | `-stream-write-timeout` |
 | **In all** | **60 seconds** | |
 
+A program that changes access can [have it checked at once](live-access.md#a-call-to-check-now), and then it is within
+two seconds.
+
 The same two settings hold every open answer, native watches and followed logs included; how
 the others are asked about is in [the recheck](bounds.md#the-recheck).
 
@@ -278,6 +281,14 @@ API server's priority and fairness applies on top. Reviews that
 cannot be sent in time show as `error` results and `UPSTREAM_UNAVAILABLE` streams,
 never as streams served without a check.
 
+So that limit is also how many pairs a pod can hold: `-shared-watch-qps × recheck interval / 2`, which is 1500 by default. With
+more, streams end because their turn does not come. Stay well below it, or raise the limit.
+
+[Calls to check now](live-access.md#a-call-to-check-now) add two checks for each pair they are about, so four reviews, and
+never more than one check a second for a pair, however many calls come. They take at most half of `-shared-watch-qps`,
+and only what the rest leaves. So calls can bring the load up to the limit, and not past it, and with too many pairs they
+are late.
+
 How the two flags trade revocation time against load, as planning estimates for 200
 users each on one scope (nine scopes each: multiply the load by nine):
 
@@ -309,14 +320,11 @@ wait for. One could watch RBAC's Roles and Bindings and recheck when they change
   for one namespace can share RoleBindings there alone (see
   [Shared in some namespaces only](#shared-in-some-namespaces-only)); krm-foyer itself
   does not watch them.
-- **krm-foyer rechecks on a timer,** per stream. krm-stream can recheck at once since
-  0.11, when its host asks; krm-foyer has nothing that would tell it to.
 
-The useful version is both: an RBAC watch that rechecks at once, making the common
-revocation immediate, with a long periodic recheck (minutes) behind it, cutting the
-load by as much. krm-stream has its half of that
-([the request](investigations/krm-stream-shared-watches.md#ask-11-let-a-host-trigger-a-recheck));
-the RBAC watch is not built. Until then, the interval is the lever.
+So krm-foyer rechecks on a timer, per stream, and takes [a call](live-access.md#a-call-to-check-now) from
+whoever does know that something changed. Such a program may well be one that watches RBAC: it then has the
+grant to read it, and krm-foyer does not. With it in place the timer can be longer, minutes for example, which
+cuts the load by as much. The timer is then what holds for a change that nobody calls about.
 
 Each replica holds its own shared watches. With several replicas, a scope has at most
 one watch per replica.

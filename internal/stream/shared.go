@@ -12,6 +12,7 @@ import (
 
 	"github.com/ConfigButler/krm-stream/gateway"
 	"github.com/ConfigButler/krm-stream/gateway/kube"
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,10 +21,10 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
@@ -144,8 +145,13 @@ type shared struct {
 	resources []gateway.GroupResource
 	// confined holds the namespaces a namespaced resource is shared in; a resource
 	// without an entry is shared in every namespace.
-	confined  map[gateway.GroupResource][]string
-	authorize gateway.Authorizer
+	confined map[gateway.GroupResource][]string
+	// review asks the API server whether a subscriber may list and watch a scope.
+	review gateway.Authorizer
+	// rate is what the identity may send, and called is how many questions there may be because of
+	// calls, as long as the reserve is left of rate (mayAsk).
+	rate, called *rate.Limiter
+	reserve      float64
 }
 
 func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
@@ -214,10 +220,9 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient.Transport = sharedTransport{
-		next: httpClient.Transport,
-		rate: flowcontrol.NewTokenBucketRateLimiter(qps, max(1, int(2*qps))),
-	}
+	burst := max(1, int(2*qps))
+	limiter := rate.NewLimiter(rate.Limit(qps), burst)
+	httpClient.Transport = sharedTransport{next: httpClient.Transport, rate: limiter}
 	data, err := dynamic.NewForConfigAndClient(rc, httpClient)
 	if err != nil {
 		return nil, err
@@ -226,8 +231,7 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := s.gate.Metrics()
-	observe := observer{m, metrics.IdentityShared}
+	observe := observer{s.gate.Metrics(), metrics.IdentityShared}
 	return &shared{
 		// The backend inside is observed, not the shared one: what is counted is the watches
 		// at the API server. krm-stream sends the browser a terminal INTERNAL when this
@@ -236,14 +240,50 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 			gateway.SharedOptions{Observer: observe}),
 		resources: resources,
 		confined:  confined,
-		// A user's streams of one scope (a page opened in several tabs) and their rechecks
-		// would each send two SubjectAccessReviews. A decision is reused for the question it
-		// answered: the whole subject, and the scope but for its label selector.
-		authorize: kube.NewCachedAuthorizer(clientset, subjectOf, kube.CachedAuthorizerOptions{
-			TTL:        s.recheck.DecisionTTL(),
-			OnDecision: func(d kube.Decision) { countDecision(m, d) },
-		}),
+		review:    kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
+		rate:      limiter,
+		// Each is two reviews, so they take half of the turns at most.
+		called: rate.NewLimiter(rate.Limit(qps/4), max(1, int(qps/2))),
+		// Half of a burst. It is as much as the questions that are let through at once still have to
+		// send, so these do not use it up. And at the default rate, 50 people can come at one moment
+		// before somebody who is named in a call has to wait.
+		reserve: float64(burst) / 2,
 	}, nil
+}
+
+// mayAsk reports whether there is room for one more question because of a call. The one identity asks
+// about everybody, and a question that waits too long for its turn ends the stream it is about. So calls
+// have only what the timer and the openings leave. If that is nothing, the timer has to find it.
+func (sh *shared) mayAsk() bool { return sh.rate.Tokens() >= sh.reserve && sh.called.Allow() }
+
+// authorize asks the API server whether the user of the stream that is open may list and watch
+// scope. A user's streams of one scope (a page opened in several tabs) and their rechecks would each
+// send two SubjectAccessReviews, so an answer is reused for the same question.
+func (sh *shared) authorize(ctx context.Context, open *recheck.Open, p gateway.Principal, scope gateway.Scope) error {
+	sub, ok := p.(subscriber)
+	if !ok {
+		return gateway.Unauthenticated("not authenticated")
+	}
+	return open.AskShared(ctx, questionAbout(sub.subject, scope), func(ctx context.Context) error {
+		err := sh.review.Authorize(ctx, p, scope)
+		var se *gateway.StreamError
+		if errors.As(err, &se) && se.Code == gateway.CodeForbidden {
+			err = errors.Join(err, recheck.ErrDenied)
+		}
+		return err
+	})
+}
+
+// questionAbout spells out everything that a review says (kube.SubjectAccessReviewAuthorizer has the
+// list): all there is of the subject, and the scope but for its label selector. Each string is
+// quoted, so that no two questions are written alike.
+func questionAbout(s kube.Subject, scope gateway.Scope) string {
+	extra := make(map[string][]string, len(s.Extra)) // ExtraValue prints itself, unquoted
+	for k, v := range s.Extra {
+		extra[k] = v
+	}
+	return fmt.Sprintf("%q %q %q %q %q", s.User, s.UID, s.Groups, extra,
+		[]string{scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
 }
 
 // sharedTransport charges every request by the shared identity to one budget:
@@ -251,7 +291,7 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 // the request, so a queued watch can still be abandoned and a review times out.
 type sharedTransport struct {
 	next http.RoundTripper
-	rate flowcontrol.RateLimiter
+	rate *rate.Limiter
 }
 
 func (t sharedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -336,6 +376,7 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 		return nil, unknownSubject(err)
 	}
 	m.SubjectReview(metrics.SubjectResolved)
+	u.open.IsOf(info.Username)
 	sub := subscriber{subject: kube.Subject{User: info.Username, UID: info.UID, Groups: slices.Clone(info.Groups)}}
 	if len(info.Extra) > 0 {
 		sub.subject.Extra = make(map[string]authorizationv1.ExtraValue, len(info.Extra))
@@ -348,7 +389,7 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 
 // selfSubjectReview asks the API server, with the user's own token and nothing else,
 // who that token belongs to. It is the one place krm-foyer asks: for a shared
-// stream's reviews, and for /auth/whoami. The call is bounded by subjectTimeout, and
+// stream's reviews, for /auth/whoami, and for whom a call is about. The call is bounded by subjectTimeout, and
 // a redirect is refused, not followed.
 func (u *upstream) selfSubjectReview(ctx context.Context, cred gate.Credential) (authenticationv1.UserInfo, error) {
 	cfg := u.userConfig(cred)
@@ -381,24 +422,4 @@ func retryable(err error) bool {
 		return api.Status().Code >= http.StatusInternalServerError
 	}
 	return !errors.Is(err, kube.ErrRedirectRefused) // no answer at all: the connection failed
-}
-
-// countDecision counts a decision about a shared stream's user. A review that failed is
-// counted once, not again for every check that waited for it.
-func countDecision(m *metrics.Metrics, d kube.Decision) {
-	source, result := metrics.SourceAPIServer, metrics.ResultError
-	switch d.Outcome {
-	case kube.DecisionAllowed:
-		result = metrics.ResultAllowed
-	case kube.DecisionDenied:
-		result = metrics.ResultDenied
-	case kube.DecisionFailed:
-		if d.Reused {
-			return
-		}
-	}
-	if d.Reused {
-		source = metrics.SourceCache
-	}
-	m.AccessCheck(metrics.IdentityShared, source, result, d.Took.Seconds())
 }
