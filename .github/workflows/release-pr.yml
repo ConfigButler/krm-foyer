@@ -1,0 +1,56 @@
+# Keeps the release pull request up to date: on every push to main, at once, and not only after
+# release.yml's CI, which takes a quarter of an hour. Taken over from gitops-reverser.
+#
+# It can run before the tests because all it does is rewrite that pull request. Nothing is tagged
+# or published here (skip-github-release): release.yml does that, after CI has passed on the
+# commit that merged the pull request.
+#
+# In two states there is no right answer yet, and it leaves the pull request alone:
+# - The release pull request is merged, and release.yml has not cut the release. release-please
+#   sees that, and stops by itself ("untagged, merged release PRs outstanding").
+# - The release is cut and still a draft. release-please does not see drafts, and would propose
+#   the whole history once more. The first step looks for that. release.yml opens the next
+#   pull request once the release is published.
+name: release pull request
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Shared with the last job of release.yml, so that the two never write the pull request at the
+# same time. A newer push takes the place of one that waits: it has everything that one had.
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  release-please-pr:
+    name: release-please (pull request)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # also to see drafts: a token that only reads does not get them
+      pull-requests: write
+    steps:
+      - id: draft
+        name: look for a release that is still a draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The one that misleads release-please was cut a moment ago, so it is among the newest.
+          drafts="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft) | .tagName] | join(" ")')"
+          if [ -n "$drafts" ]; then
+            echo "::notice::Not published yet: $drafts. release.yml opens the next pull request after that."
+          fi
+          echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
+      - if: steps.draft.outputs.drafts == ''
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
