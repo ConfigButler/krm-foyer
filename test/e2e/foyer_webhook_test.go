@@ -426,9 +426,13 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 				j.expect(ctx, ns, letIn, map[string]string{"the new session's": again.token})
 
 				j.refuses(ctx, ns, out, all)
-				_, err := open.end(refusedWithin)
-				Expect(err).To(HaveOccurred(), "ended cleanly; a response cut short is aborted")
+				_, cut := open.end(refusedWithin)
 				Expect(open.read.String()).NotTo(ContainSubstring("FORBIDDEN"), "a page is told that it may not, and not that it has signed out")
+				if cut == nil {
+					// Not krm-foyer's own look at the session ended it, but a refusal of the API server
+					// that came before. Then the page is told.
+					Expect(open.read.String()).To(ContainSubstring("UNAUTHENTICATED"), "ended cleanly, and without a reason")
+				}
 				token, _ := j.kubectlSignsIn(ctx, alice, ns, out)
 				others["the new session's"], others["kubectl's new one"] = again.token, token
 				// Longer than any answer is kept.
@@ -790,6 +794,7 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 		Eventually(func() int { return j.says(ctx, staying["bob's kubectl's"], ns).Code }).WithContext(ctx).
 			WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Equal(letIn))
 		Expect(time.Since(out)).To(BeNumerically("<", 3*time.Minute))
+		j.refuses(ctx, ns, out, ended) // the API server kept what it heard before
 		for range 4 {
 			j.expect(ctx, ns, refused, ended)
 			time.Sleep(2 * time.Second)
