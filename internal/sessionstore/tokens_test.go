@@ -1,7 +1,11 @@
 package sessionstore_test
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +163,111 @@ func TestEverywhereEndsByNameToo(t *testing.T) {
 	wantToken(t, "the one in use after another time", s, jane, seen.ByID, seen.Issued, ended)
 }
 
+// With an issuer whose clock is far ahead, T does not reach a token, and only its name ends it. So
+// the name is there for as long as the token can be, and that is longer than T is.
+func TestEverywhereLastsAsLongAsTokensFromAhead(t *testing.T) {
+	for _, ahead := range []time.Duration{30 * time.Second, time.Hour, lifetime} {
+		t.Run(ahead.String(), func(t *testing.T) {
+			f := newFixture(t)
+			s := f.tokens()
+			at := f.now.Add(ahead)
+			expires := at.Add(lifetime)
+			hers, kubectl := token("hers", "krm-foyer", at), token("kube", "kubectl", at)
+			hers.Expires, kubectl.Expires = expires.Unix(), expires.Unix()
+			f.mustRecord(s, sessionstore.ID{Person: jane, Handle: "one", Token: hers}, f.record(time.Hour))
+			saw(t, s, jane, kubectl.ByID, "kubectl", at, f.now)
+			if _, err := s.EndAll(t.Context(), jane); err != nil {
+				t.Fatal(err)
+			}
+			for f.now.Before(expires) {
+				wantToken(t, f.now.String()+", the session's", s, jane, hers.ByID, hers.Issued, ended)
+				wantToken(t, f.now.String()+", kubectl's", s, jane, kubectl.ByID, kubectl.Issued, ended)
+				f.wait(30 * time.Minute)
+			}
+		})
+	}
+	// No clock is that far ahead. A name that lasted for such a time would stay for good.
+	f := newFixture(t)
+	s := f.tokens()
+	wantToken(t, "one from further ahead than a token lasts", s, jane, "x", f.now.Add(lifetime+time.Second).Unix(), unaccounted)
+}
+
+// Nobody makes the store keep more than so much of a person, or for longer than a token can matter:
+// whoever may ask the API server what somebody may do can make tokens up. What no longer fits is
+// the longest ago, and T ends that.
+func TestSoManyTokensOfAPerson(t *testing.T) {
+	f := newFixture(t)
+	s := f.tokens()
+	name := func(i int) string { return sessionstore.NameToken(fmt.Sprint(i), "", f.now) }
+	start := f.now
+	for i := range 1005 {
+		// In no order of when they were issued.
+		saw(t, s, jane, name(i*7%1005), "kubectl", start.Add(time.Duration(i*7%1005)*time.Second-time.Hour), start)
+	}
+	seen, err := f.server.ZMembers(prefix + ":{" + string(jane) + "}:tokens-seen")
+	if err != nil || len(seen) != 1000 {
+		t.Fatalf("%d names, %v, want 1000", len(seen), err)
+	}
+	for i := range 5 {
+		if slices.Contains(seen, name(i)) {
+			t.Errorf("the one that was issued as number %d is there, and a later one is not", i)
+		}
+	}
+	if _, err := s.EndAll(t.Context(), jane); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1005 {
+		wantToken(t, fmt.Sprintf("number %d", i), s, jane, name(i), start.Add(time.Duration(i)*time.Second-time.Hour).Unix(), ended)
+	}
+}
+
+// The clocks of krm-foyer and the API server are not the same, so a name stays for a minute after
+// its token expired. After that the next sign-out drops it.
+func TestEndedNamesStayForAMinuteMore(t *testing.T) {
+	end := func(t *testing.T, s *sessionstore.Store, tok sessionstore.Token) {
+		t.Helper()
+		if err := s.End(t.Context(), sessionstore.ID{Person: jane, Handle: "x", Token: tok}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, signOut := range map[string]func(*testing.T, *fixture, *sessionstore.Store){
+		"one session": func(t *testing.T, f *fixture, s *sessionstore.Store) {
+			end(t, s, token(f.now.String(), "krm-foyer", f.now))
+		},
+		"everywhere": func(t *testing.T, _ *fixture, s *sessionstore.Store) {
+			if _, err := s.EndAll(t.Context(), jane); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			s := f.tokens()
+			early, late := token("early", "krm-foyer", f.now), token("late", "krm-foyer", f.now.Add(margin))
+			end(t, s, early)
+			end(t, s, late) // so that the key is there for long enough
+			names := func() []string {
+				names, err := f.server.ZMembers(prefix + ":{" + string(jane) + "}:tokens-ended")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return names
+			}
+			f.wait(time.Hour + 59*time.Second)
+			signOut(t, f, s)
+			both(t, "59 seconds after it expired", s, jane, early, ended)
+			f.wait(2 * time.Second)
+			signOut(t, f, s)
+			if slices.Contains(names(), early.ByID) || slices.Contains(names(), early.ByTime) {
+				t.Error("a name is still there 61 seconds after its token expired")
+			}
+			if !slices.Contains(names(), late.ByID) {
+				t.Error("a name is gone 56 seconds after its token expired")
+			}
+		})
+	}
+}
+
 // What ended everything is there for as long as a token can be that it ended.
 func TestEverywhereLastsAsLongAsTokens(t *testing.T) {
 	f := newFixture(t)
@@ -225,6 +334,20 @@ func TestTokensOfAStoreThatWasEmptied(t *testing.T) {
 		f.wait(2*margin + time.Second)
 	}
 	both(t, "one from after it", s, joe, token("new", "kubectl", f.now), open)
+}
+
+// The account begins a margin after the store was empty: the issuer's clock may be that much ahead,
+// and a token may have ended just before.
+func TestSinceHasAMargin(t *testing.T) {
+	f := newFixture(t)
+	s := f.store(func(c *sessionstore.Config) { c.TokenLifetime = lifetime })
+	if err := s.BeginTokens(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	began := f.now.Add(margin)
+	f.wait(time.Minute)
+	both(t, "issued as the margin ends", s, jane, token("last", "kubectl", began), unaccounted)
+	both(t, "issued a second later", s, jane, token("first", "kubectl", began.Add(time.Second)), open)
 }
 
 // An issuer may give out one token twice. Then the last thing that happened to it counts.
@@ -363,6 +486,9 @@ func TestTokensUnderAValueOfAnotherKind(t *testing.T) {
 			both(t, "after the end of its session", s, jane, tok, ended)
 
 			spoil()
+			if kind == "tokens-ended" {
+				both(t, "while nobody can see what ended", s, jane, tok, unaccounted)
+			}
 			saw(t, s, jane, kubectl.ByID, "kubectl", f.now, f.now)
 			spoil()
 			if _, err := s.EndAll(t.Context(), jane); err != nil {
@@ -412,11 +538,12 @@ func TestSinceIsNoTime(t *testing.T) {
 	}
 }
 
-// Without a lifetime the store keeps nothing about tokens, and uses no command for them.
+// Without a lifetime the store keeps nothing about tokens. All it does is remove what another
+// krm-foyer says it knows of them.
 func TestNoAccountOfTokens(t *testing.T) {
 	f := newFixture(t)
 	f.server.Server().SetPreHook(func(c *server.Peer, command string, args ...string) bool {
-		if command == "ZUNIONSTORE" || strings.Contains(strings.Join(args, " "), "tokens-") {
+		if command == "ZUNIONSTORE" || command != "DEL" && strings.Contains(strings.Join(args, " "), "tokens-") {
 			c.WriteError("NOPERM")
 			return true
 		}
@@ -439,6 +566,59 @@ func TestNoAccountOfTokens(t *testing.T) {
 	}
 	if left := f.server.Keys(); len(left) != 0 {
 		t.Errorf("the store holds %q", left)
+	}
+}
+
+// A sign-out at a pod without the webhook ends no token. So from then on nobody can say that a
+// token of before was not ended: not while the webhook is turned on pod by pod, and not when it is
+// turned off and on again.
+func TestASignOutWithoutTheWebhook(t *testing.T) {
+	for name, signOut := range map[string]func(*sessionstore.Store, sessionstore.ID) error{
+		"one session": func(s *sessionstore.Store, id sessionstore.ID) error { return s.End(t.Context(), id) },
+		"everywhere": func(s *sessionstore.Store, id sessionstore.ID) error {
+			_, err := s.EndAll(t.Context(), id.Person)
+			return err
+		},
+	} {
+		for who, recordedWith := range map[string]bool{"a session from a pod with it": true, "a session from a pod without it": false} {
+			t.Run(name+", "+who, func(t *testing.T) {
+				f := newFixture(t)
+				with, without := f.tokens(), f.store()
+				hers, kubectl := token("hers", "krm-foyer", f.now), token("kube", "kubectl", f.now)
+				id := sessionstore.ID{Person: jane, Handle: "one", Token: hers}
+				if recordedWith {
+					f.mustRecord(with, id, f.record(time.Hour))
+				} else {
+					f.mustRecord(without, id, f.record(time.Hour))
+				}
+
+				// Not confirmed while the store does not take that, too.
+				f.server.Server().SetPreHook(func(c *server.Peer, command string, args ...string) bool {
+					if command == "DEL" && slices.Contains(args, prefix+":tokens-since") {
+						c.WriteError("NOPERM")
+						return true
+					}
+					return false
+				})
+				if err := signOut(without, id); err == nil {
+					t.Error("it is confirmed, and the store still says that it knows of every sign-out")
+				}
+				f.server.Server().SetPreHook(nil)
+				if err := signOut(without, id); err != nil {
+					t.Fatal(err)
+				}
+
+				for range 2 {
+					both(t, "her session's token", with, jane, hers, unaccounted)
+					both(t, "her kubectl's", with, jane, kubectl, unaccounted)
+					if err := with.BeginTokens(t.Context()); err != nil { // as a pod with it does every few seconds
+						t.Fatal(err)
+					}
+					f.wait(2*margin + time.Second)
+				}
+				both(t, "a token from after that", with, jane, token("new", "kubectl", f.now), open)
+			})
+		}
 	}
 }
 
@@ -488,5 +668,65 @@ func TestCheckOfTokens(t *testing.T) {
 	})
 	if err := s.Check(t.Context()); err == nil {
 		t.Error("Check finds nothing wrong with a user without zunionstore")
+	}
+}
+
+// slow passes on to addr, and each part of an answer comes d later.
+func slow(t *testing.T, addr string, d time.Duration) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			from, err := l.Accept()
+			if err != nil {
+				return
+			}
+			to, err := net.Dial("tcp", addr)
+			if err != nil {
+				_ = from.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(to, from); _ = to.Close() }()
+			go func() {
+				defer func() { _ = from.Close() }()
+				answer := make([]byte, 1<<16)
+				for {
+					n, err := to.Read(answer)
+					if err != nil {
+						return
+					}
+					time.Sleep(d)
+					if _, err := from.Write(answer[:n]); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+// docs/session-store.md says how slow a Valkey may be. krm-foyer gives Check five seconds, and does
+// not serve before it has succeeded.
+func TestCheckWithASlowStore(t *testing.T) {
+	for name, kept := range map[string]time.Duration{"without the webhook": 0, "with it": lifetime} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			s := f.store(func(c *sessionstore.Config) {
+				c.Address, c.TokenLifetime = slow(t, f.server.Addr(), 200*time.Millisecond), kept
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			start := time.Now()
+			if err := s.Check(ctx); err != nil {
+				t.Errorf("after %v: %v", time.Since(start), err)
+			}
+			t.Logf("it took %v", time.Since(start))
+		})
 	}
 }

@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 )
 
 // newTokens is newRecorded with pods that answer API servers, and have for longer than any
@@ -142,35 +141,114 @@ func TestATokenWithoutItsID(t *testing.T) {
 	wantStanding(t, "after, elsewhere", f.running(), tok, TokenEnded)
 }
 
-// Which client a token was issued to is found out here as an API server is configured to.
-func TestClientOf(t *testing.T) {
-	for _, c := range []struct{ claims, want string }{
-		{`{"aud":"a"}`, "a"}, {`{"aud":["a"]}`, "a"}, {`{"aud":["a","b"]}`, ""}, {`{}`, ""}, {`{"aud":[]}`, ""},
-		{`{"aud":["a","b"],"azp":"b"}`, "b"}, {`{"aud":"a","azp":"a"}`, "a"}, {`{"aud":"a","azp":"b"}`, ""},
-		{`{"aud":"a","azp":7}`, ""}, {`{"aud":[{"x":1}],"azp":"a"}`, ""}, {`{"aud":7}`, ""},
-	} {
-		var claims map[string]any
-		if err := json.Unmarshal([]byte(c.claims), &claims); err != nil {
-			t.Fatal(err)
-		}
-		if got := clientOf(claims["azp"], claims["aud"]); got != c.want {
-			t.Errorf("clientOf(%s) = %q, want %q", c.claims, got, c.want)
-		}
+// testdata/tokens.json holds tokens that an issuer may make, and what a real API server says of
+// each: Kubernetes 1.37, configured as docs/token-webhook.md says. An e2e spec asks one again. What
+// krm-foyer makes of them has to be the same, or signing out ends nothing. Those without a client
+// are ones for which the document's expression answers with an empty text.
+type claimed struct {
+	What       string
+	Claims     json.RawMessage
+	Client, ID string
+	Refused    bool
+}
+
+func claimedTokens(t *testing.T) []claimed {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/tokens.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []claimed
+	if err := json.Unmarshal(raw, &all); err != nil || len(all) < 30 {
+		t.Fatalf("%d tokens, %v", len(all), err)
+	}
+	return all
+}
+
+// with is the claims c has in a token of s that is issued now and lasts an hour. They stay text: a
+// claim can be there twice.
+func (c claimed) with(s Session, now time.Time) string {
+	times := strings.NewReplacer("1798800000", fmt.Sprint(now.Unix()), "1798803600", fmt.Sprint(now.Add(time.Hour).Unix()))
+	return fmt.Sprintf(`{"iss":%q,"sub":%q,%s`, s.Issuer, s.Subject, times.Replace(string(c.Claims))[1:])
+}
+
+func TestATokenHasTheNameThatAnAPIServerGivesIt(t *testing.T) {
+	for _, c := range claimedTokens(t) {
+		t.Run(c.What, func(t *testing.T) {
+			f := newTokens(t)
+			p := f.running()
+			s, now := p.user(), f.clock.Now()
+			s.IDToken = "e30." + base64.RawURLEncoding.EncodeToString([]byte(c.with(s, now))) + ".sig"
+			s.TokenExpiry = now.Add(time.Hour)
+			if c.Refused {
+				if err := p.m.Start(httptest.NewRecorder(), request(http.MethodGet), s); err == nil {
+					t.Error("somebody signs in with a token that no API server accepts, and that nobody can end")
+				}
+				return
+			}
+			cookie := p.start(t, s)
+			says := Token{Issuer: s.Issuer, Subject: s.Subject, Client: c.Client, ID: c.ID, Issued: now.Truncate(time.Second)}
+			wantStanding(t, "while it is open", p, says, TokenOpen)
+			if confirmed, _ := p.end(cookie); !confirmed {
+				t.Error("the logout is not confirmed")
+			}
+			for _, p := range []pod{p, f.running()} {
+				wantStanding(t, "after the logout", p, says, TokenEnded)
+				says.ID = "" // and if the API server does not pass it on
+			}
+		})
 	}
 }
 
-// What an API server says of iat is without a fraction.
-func TestATokenIssuedWithinASecond(t *testing.T) {
-	at := time.Unix(1798800000, 0)
-	got := tokenOf(jwt(t, map[string]any{"jti": "x", "iat": 1798800000.9, "exp": 1798803600.5, "aud": "krm-foyer"}))
-	want := sessionstore.Token{ByID: sessionstore.NameToken("x", "", at), ByTime: sessionstore.NameToken("", "krm-foyer", at), Issued: 1798800000, Expires: 1798803600}
-	if got != want {
-		t.Errorf("tokenOf = %+v, want %+v", got, want)
+// Nobody signs in with a token that krm-foyer could not end. Without the webhook that is no reason.
+func TestATokenThatCannotBeEnded(t *testing.T) {
+	now := func(f *recorded) (issued, expires int64) {
+		return f.clock.Now().Unix(), f.clock.Now().Add(time.Hour).Unix()
 	}
-	for _, bad := range []string{"", "a.b", "a.%.c", "a.e30.c", jwt(t, map[string]any{"iat": "1798800000", "exp": 1798803600})} {
-		if got := tokenOf(bad); got != (sessionstore.Token{}) {
-			t.Errorf("tokenOf(%q) = %+v", bad, got)
-		}
+	for what, token := range map[string]func(f *recorded, s Session) string{
+		"no JWT":     func(*recorded, Session) string { return "secret" },
+		"no base64":  func(*recorded, Session) string { return "e30.secret%.sig" },
+		"no claims":  func(*recorded, Session) string { return "e30.bnVsbA.sig" },
+		"no JSON":    func(*recorded, Session) string { return "e30.c2VjcmV0.sig" },
+		"four parts": func(_ *recorded, s Session) string { return s.IDToken + ".secret" },
+		// go-oidc, which checked it at login, takes the last of these whatever its letters. An API
+		// server tells krm-foyer the other one.
+		"another issuer in other letters": func(f *recorded, s Session) string {
+			iat, exp := now(f)
+			return jwt(f.t, map[string]any{"ISS": s.Issuer, "iss": "https://secret.test", "sub": s.Subject, "iat": iat, "exp": exp})
+		},
+		"another subject in other letters": func(f *recorded, s Session) string {
+			iat, exp := now(f)
+			return jwt(f.t, map[string]any{"iss": s.Issuer, "SUB": s.Subject, "sub": "secret", "iat": iat, "exp": exp})
+		},
+		"another expiry in other letters": func(f *recorded, s Session) string {
+			iat, exp := now(f)
+			return jwt(f.t, map[string]any{"iss": s.Issuer, "sub": s.Subject, "iat": iat, "EXP": exp, "exp": exp - 1800})
+		},
+		"no time": func(f *recorded, s Session) string {
+			_, exp := now(f)
+			return jwt(f.t, map[string]any{"iss": s.Issuer, "sub": s.Subject, "iat": "secret", "exp": exp})
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newTokens(t)
+			p := f.running()
+			s, _ := f.signsIn(p.user(), "jti")
+			s.IDToken = token(f, s)
+			w := httptest.NewRecorder()
+			err := p.m.Start(w, request(http.MethodGet), s)
+			if !errors.Is(err, ErrCannotEnd) {
+				t.Fatalf("signing in with it: %v", err)
+			}
+			if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), s.Subject) {
+				t.Errorf("the error shows what is in the token: %v", err)
+			}
+			if got := w.Result().Cookies(); len(got) != 0 {
+				t.Errorf("it sets %d cookies", len(got))
+			}
+			f.lifetime = 0
+			f.running().start(t, s)
+		})
 	}
 }
 
@@ -182,7 +260,7 @@ func TestALogoutAfterTheSession(t *testing.T) {
 	s, tok := f.signsIn(p.user(), "long")
 	now := f.clock.Now()
 	s.TokenExpiry = now.Add(20 * time.Hour)
-	s.IDToken = jwt(t, map[string]any{"jti": "long", "iat": now.Unix(), "exp": s.TokenExpiry.Unix()})
+	s.IDToken = jwt(t, map[string]any{"iss": s.Issuer, "sub": s.Subject, "jti": "long", "iat": now.Unix(), "exp": s.TokenExpiry.Unix()})
 	cookie := p.start(t, s)
 	f.advance(maxAge + time.Minute)
 	wantStanding(t, "after its session", p, tok, TokenOpen)

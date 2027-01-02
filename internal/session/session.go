@@ -53,6 +53,11 @@ var ErrNoSession = errors.New("no session")
 // ErrTooLarge means a login's session does not fit in its cookie.
 var ErrTooLarge = errors.New("the session does not fit in a cookie")
 
+// ErrCannotEnd means that a login's token does not say what an API server would call it by. Whoever
+// signed out could go on with it, so nobody signs in with it. The error says what is missing, and
+// nothing that is in the token.
+var ErrCannotEnd = errors.New("signing out could not end its token")
+
 // Session is what krm-foyer knows about a signed-in user, all of it in their cookie.
 type Session struct {
 	// Issuer, Subject and Email identify the user as the issuer named them. They are
@@ -189,9 +194,9 @@ func serializeOrigin(raw string) (string, error) {
 // Start begins a session for s after a login, and sets its cookie on w. It always
 // issues a new ID and CSRF token, so a cookie the browser held before login, its own
 // or one planted in it, never becomes the signed-in one; that cookie's session is ended, as
-// End does. It answers ErrTooLarge when the session does not fit in a cookie, and
-// ErrUnavailable when the store could not record it. On any error it sets no cookie and
-// ends nothing.
+// End does. It answers ErrTooLarge when the session does not fit in a cookie, ErrUnavailable
+// when the store could not record it, and ErrCannotEnd when API servers ask about tokens and
+// could not be told that this one has ended. On any error it sets no cookie and ends nothing.
 func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error {
 	now := m.now().Truncate(time.Second)
 	if s.IDToken == "" || !now.Before(s.TokenExpiry) {
@@ -205,6 +210,11 @@ func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error
 	}
 	if !now.Before(s.Expires) {
 		return errors.New("login produced a token that expires within the second")
+	}
+	if m.EndsTokens() {
+		if err := canEnd(s); err != nil {
+			return fmt.Errorf("%w: %w", ErrCannotEnd, err)
+		}
 	}
 	value, err := m.seal(s)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -265,11 +266,13 @@ func (rs *records) openToken(id sessionstore.ID) {
 	}
 }
 
-// withToken is recordID with the names of the token, if API servers ask about tokens.
+// withToken is recordID with the names of the token, if API servers ask about tokens. One that
+// cannot be named has none: then s began without the webhook (Start), so no API server lets
+// anybody in with it, as the store knows nothing of that time.
 func (rs *records) withToken(s Session) sessionstore.ID {
 	id := recordID(s)
 	if rs.lifetime > 0 {
-		id.Token = tokenOf(s.IDToken)
+		id.Token, _ = tokenOf(s)
 	}
 	return id
 }
@@ -282,37 +285,64 @@ func (rs *records) lasts(s Session, id sessionstore.ID) time.Time {
 	return s.Expires
 }
 
-// tokenOf names an ID token. krm-foyer checked it at login, and got it back from a cookie it
-// sealed. One that cannot be read, or says nothing of when it was issued, has no names: an API
-// server lets nobody in with such a token, or the webhook denies it.
-func tokenOf(idToken string) sessionstore.Token {
-	parts := strings.Split(idToken, ".")
+// tokenOf names the ID token of s, as an API server does that is configured as
+// docs/token-webhook.md says: testdata/tokens.json has what one answers. So it takes a claim by its
+// exact name, where encoding/json into a struct takes a JTI for the jti, and a time also as a
+// string, as CEL's int() does. The error says why it cannot be named, and nothing that is in it.
+func tokenOf(s Session) (sessionstore.Token, error) {
+	parts := strings.Split(s.IDToken, ".")
 	if len(parts) != 3 {
-		return sessionstore.Token{}
+		return sessionstore.Token{}, errors.New("it is no JWT")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	var claims struct {
-		ID       any     `json:"jti"`
-		Issued   float64 `json:"iat"`
-		Expires  float64 `json:"exp"`
-		Azp      any     `json:"azp"`
-		Audience any     `json:"aud"`
+	var claims map[string]any
+	if err != nil || json.Unmarshal(raw, &claims) != nil {
+		return sessionstore.Token{}, errors.New("its claims cannot be read")
 	}
-	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Issued < 1 || claims.Expires < 1 {
-		return sessionstore.Token{}
+	if claims["iss"] != any(s.Issuer) || claims["sub"] != any(s.Subject) {
+		return sessionstore.Token{}, errors.New("its iss and sub are not those that it was checked by, which may be there in other letters")
 	}
-	t := sessionstore.Token{Issued: int64(claims.Issued), Expires: int64(claims.Expires)}
-	t.ByTime = sessionstore.NameToken("", clientOf(claims.Azp, claims.Audience), time.Unix(t.Issued, 0))
-	if id, _ := claims.ID.(string); id != "" {
+	issued, expires := seconds(claims["iat"]), seconds(claims["exp"])
+	if issued == 0 || expires == 0 {
+		return sessionstore.Token{}, errors.New("its iat or its exp is no time in seconds, or missing")
+	}
+	azp, has := claims["azp"]
+	t := sessionstore.Token{Issued: issued, Expires: expires}
+	t.ByTime = sessionstore.NameToken("", clientOf(azp, has, claims["aud"]), time.Unix(issued, 0))
+	if id, _ := claims["jti"].(string); id != "" {
 		t.ByID = sessionstore.NameToken(id, "", time.Time{})
 	}
-	return t
+	return t, nil
 }
 
-// clientOf is who a token was issued to: its azp if that is one of its audiences, and without
-// azp its only audience. The API server is configured to find it in the same way
-// (docs/token-webhook.md).
-func clientOf(azp, aud any) string {
+// canEnd returns why signing out could not end the token of s, which begins now, or nil.
+func canEnd(s Session) error {
+	t, err := tokenOf(s)
+	if err == nil && t.Expires != s.TokenExpiry.Unix() {
+		err = errors.New("its exp is not the one that it was checked by, which may be there in other letters")
+	}
+	return err
+}
+
+// seconds is a time in a token: a number, of which a fraction does not count, or a whole number in
+// a string. It is 0 for anything else.
+func seconds(claim any) int64 {
+	switch claim := claim.(type) {
+	case float64:
+		if claim >= 1 && claim < 1<<53 {
+			return int64(claim)
+		}
+	case string:
+		if n, err := strconv.ParseInt(claim, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// clientOf is who a token was issued to: its azp, if it has one, and that is one of its audiences,
+// and without azp its only audience.
+func clientOf(azp any, has bool, aud any) string {
 	var audiences []any
 	switch aud := aud.(type) {
 	case []any:
@@ -320,7 +350,7 @@ func clientOf(azp, aud any) string {
 	case string:
 		audiences = []any{aud}
 	}
-	if azp == nil && len(audiences) == 1 {
+	if !has && len(audiences) == 1 {
 		azp = audiences[0]
 	}
 	if client, ok := azp.(string); ok && slices.Contains(audiences, azp) {

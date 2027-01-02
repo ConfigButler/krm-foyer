@@ -31,8 +31,16 @@ import (
 // So a token in tokens-open goes before T: krm-foyer got it from the issuer itself, after every
 // sign-out that took it away from there. One in tokens-ended has ended whatever else is there.
 
-// clockMargin is how far the issuer's clock and krm-foyer's may be apart.
-const clockMargin = 5 * time.Second
+const (
+	// clockMargin is how far the issuer's clock and krm-foyer's may be apart.
+	clockMargin = 5 * time.Second
+	// nameSlack is how long the name of a token stays after it expired by krm-foyer's clock. By
+	// the API server's it may not have yet.
+	nameSlack = time.Minute
+	// maxSeen is how many names there are in tokens-seen at most: those issued last. T ends the
+	// others.
+	maxSeen = 1000
+)
 
 // Token is the names of a token of a session, and its times in Unix seconds. The zero Token
 // is none.
@@ -121,8 +129,14 @@ func (s *Store) addTokens(ctx context.Context, tx redis.Pipeliner, key string, e
 		members[i] = redis.Z{Score: float64(expires), Member: name}
 	}
 	tx.ZAdd(ctx, key, members...)
-	tx.ZRemRangeByScore(ctx, key, "-inf", "("+strconv.FormatInt(now.Unix(), 10))
-	last(ctx, tx, key, max(time.Unix(expires, 0).Sub(now), 0)+time.Minute)
+	dropExpired(ctx, tx, key, now)
+	last(ctx, tx, key, max(time.Unix(expires, 0).Sub(now), 0)+nameSlack)
+}
+
+// dropExpired has tx remove the names of tokens that expired so long ago that no clock says
+// otherwise.
+func dropExpired(ctx context.Context, tx redis.Pipeliner, key string, now time.Time) {
+	tx.ZRemRangeByScore(ctx, key, "-inf", "("+strconv.FormatInt(now.Add(-nameSlack).Unix(), 10))
 }
 
 // last has tx keep key for at least that long.
@@ -160,6 +174,9 @@ func (s *Store) standing(ctx context.Context, pipe redis.Pipeliner, p Person, na
 			return TokenStanding{Ended: true}, nil
 		case wrongType(ended.Err()):
 			// Somebody else wrote something there, over what had ended.
+			return TokenStanding{Unaccounted: true}, nil
+		case issued.After(now.Add(s.lifetime)):
+			// No clock is that far ahead, and endTokens does not keep a name for that long.
 			return TokenStanding{Unaccounted: true}, nil
 		case open.Err() == nil && open.Val() > float64(now.Unix()):
 			return TokenStanding{Session: true}, nil
@@ -202,6 +219,16 @@ func (s *Store) BeginTokens(ctx context.Context) error {
 	return err
 }
 
+// disownTokens has tx say that nobody knows any more which tokens were ended, if this Store does
+// not: it is for a sign-out that ends a session of p and not its token. Without the two keys every
+// token of before is unaccounted for, also where another krm-foyer keeps account of them, now or
+// after this one.
+func (s *Store) disownTokens(ctx context.Context, tx redis.Pipeliner, p Person) {
+	if !s.keepsTokens() {
+		tx.Del(ctx, s.sinceKey(), s.openTokensKey(p))
+	}
+}
+
 // sawClient is a Client as it is sealed.
 type sawClient struct {
 	Name   string `json:"n"`
@@ -233,6 +260,7 @@ func (s *Store) SawToken(ctx context.Context, p Person, saw Client) error {
 				}
 				tx.Set(ctx, key, s.sealer.Seal(plain, key), s.keepFor())
 				s.addTokens(ctx, tx, s.seenTokensKey(p), s.until(saw.Issued).Unix(), saw.Name)
+				tx.ZRemRangeByRank(ctx, s.seenTokensKey(p), 0, -maxSeen-1)
 			})
 		})
 	}
@@ -314,8 +342,9 @@ func (s *Store) endTokens(ctx context.Context, tx redis.Pipeliner, p Person, rub
 		tx.Del(ctx, ended, open, seen, upTo)
 	}
 	tx.ZUnionStore(ctx, ended, &redis.ZStore{Keys: []string{ended, open, seen}, Aggregate: "MAX"})
-	tx.ZRemRangeByScore(ctx, ended, "-inf", "("+strconv.FormatInt(now.Unix(), 10))
-	last(ctx, tx, ended, s.keepFor())
+	dropExpired(ctx, tx, ended, now)
+	// Longer than T: what the issuer dated later than T ends by its name alone.
+	last(ctx, tx, ended, s.keepFor()+s.lifetime)
 	tx.Del(ctx, open, seen, s.clientsKey(p))
 	tx.ZAddGT(ctx, upTo, redis.Z{Score: float64(now.Add(clockMargin).Unix()), Member: upToMember})
 	last(ctx, tx, upTo, s.keepFor())

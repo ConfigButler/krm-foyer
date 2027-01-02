@@ -19,6 +19,7 @@
 package sessionstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -338,6 +339,7 @@ func (s *Store) End(ctx context.Context, id ID) error {
 			s.addTokens(ctx, tx, ended, id.Token.Expires, names...)
 			tx.ZRem(ctx, s.openTokensKey(id.Person), names)
 		}
+		s.disownTokens(ctx, tx, id.Person)
 		return record
 	}
 	record, err := step(ctx, s, fill)
@@ -505,7 +507,8 @@ const batch = 500
 // handles are missing if the step ran twice, or if what was there is no index.
 //
 // With a TokenLifetime it also ends every token of the person: those it knows by name, and
-// whatever was issued until now.
+// whatever was issued until now. Without one it ends no token, and makes sure that no other
+// krm-foyer says it knows of every sign-out (disownTokens). So does End.
 //
 // An error means that it is not known whether it happened: only the answer may be lost.
 // Ending them again is always right, and then succeeds.
@@ -520,6 +523,7 @@ func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 		if s.keepsTokens() {
 			s.endTokens(ctx, tx, p, false)
 		}
+		s.disownTokens(ctx, tx, p)
 		return e
 	})
 	handles := did.members.Val()
@@ -606,6 +610,9 @@ func (s *Store) List(ctx context.Context, p Person, limit int) (open []Open, tot
 // Check does everything a Store does, on a person who does not exist, and returns what
 // went wrong first. So a user who may not do one of them, a full server or a read-only
 // replica is found out before krm-foyer serves, and not at the first logout.
+//
+// What it does with tokens goes on beside the rest, and so it takes hardly longer with them: ctx
+// has to last for about twenty answers of Valkey, one after the other.
 func (s *Store) Check(ctx context.Context) error {
 	p := PersonOf("", rand.Text()) // an issuer is never empty
 	now := s.now()
@@ -615,30 +622,45 @@ func (s *Store) Check(ctx context.Context) error {
 		name string
 		do   func() error
 	}
-	checks := []check{
-		{"record a session", func() error { return s.Record(ctx, one, rec) }},
-		{"record another", func() error { return s.Record(ctx, other, rec) }},
-		{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
-		{"change it", func() error { return s.Used(ctx, one, rec) }},
-		{"remove it", func() error { return s.End(ctx, one) }},
-		{"list sessions", func() error { _, _, err := s.List(ctx, p, 1); return err }},
-		{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }},
-	}
 	if s.keepsTokens() {
 		one.Token = Token{ByTime: NameToken("", "check", now), Issued: now.Unix(), Expires: rec.Ends.Unix()}
-		checks = append([]check{
-			{"say since when it knows of ended tokens", func() error { return s.BeginTokens(ctx) }},
-			{"record who uses a token", func() error {
+	}
+	run := func(checks ...check) error {
+		for _, step := range checks {
+			if err := step.do(); err != nil {
+				return fmt.Errorf("could not %s: %w", step.name, err)
+			}
+		}
+		return nil
+	}
+	tokens := make(chan error, 1)
+	go func() {
+		if !s.keepsTokens() {
+			tokens <- nil
+			return
+		}
+		tokens <- run(
+			check{"say since when it knows of ended tokens", func() error { return s.BeginTokens(ctx) }},
+			check{"record who uses a token", func() error {
 				return s.SawToken(ctx, p, Client{Name: NameToken("seen", "", now), Client: "check", Issued: now, Used: now})
 			}},
-			{"list who uses tokens", func() error { _, err := s.Clients(ctx, p); return err }},
-			{"ask about a token", func() error { _, err := s.AskToken(ctx, p, one.Token.ByTime, now); return err }},
-		}, checks...)
+			check{"list who uses tokens", func() error { _, err := s.Clients(ctx, p); return err }},
+			check{"ask about a token", func() error { _, err := s.AskToken(ctx, p, one.Token.ByTime, now); return err }},
+		)
+	}()
+	err := run(
+		check{"record a session", func() error { return s.Record(ctx, one, rec) }},
+		check{"record another", func() error { return s.Record(ctx, other, rec) }},
+		check{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
+		check{"change it", func() error { return s.Used(ctx, one, rec) }},
+		check{"remove it", func() error { return s.End(ctx, one) }},
+		check{"list sessions", func() error { _, _, err := s.List(ctx, p, 1); return err }},
+	)
+	if err := cmp.Or(err, <-tokens); err != nil {
+		return err
 	}
-	for _, step := range checks {
-		if err := step.do(); err != nil {
-			return fmt.Errorf("could not %s: %w", step.name, err)
-		}
+	if err := run(check{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }}); err != nil {
+		return err
 	}
 	if s.keepsTokens() {
 		// Nobody has these tokens. Their keys would go by themselves, after a day or so.

@@ -491,6 +491,10 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, errStore, t.ReturnTo, t.Params, "")
 		return
 	}
+	if errors.Is(err, session.ErrCannotEnd) {
+		// For whoever runs krm-foyer: nobody signs in with such tokens. It shows none of it.
+		a.logger.Warn("nobody signs in with this ID token while the token webhook is on", "err", err)
+	}
 	if err != nil {
 		a.fail(w, errIDToken, t.ReturnTo, t.Params, "")
 		return

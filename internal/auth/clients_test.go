@@ -96,3 +96,38 @@ func TestWithoutAWebhookOtherProgramsGoOn(t *testing.T) {
 		t.Errorf("signing out everywhere:\n%s", resp.body)
 	}
 }
+
+// With the webhook on, nobody signs in with a token that signing out could not end: they would
+// believe that it had ended. The log says what is wrong with it, and shows nothing of it.
+func TestALoginWhoseTokenCannotBeEnded(t *testing.T) {
+	const warning = "nobody signs in with this ID token"
+	// go-oidc is content with such a token, and no API server is.
+	notInTime := func(claims map[string]any) { claims["iat"] = "1.7988e9" }
+
+	h, _ := newTokensHarness(t, time.Hour)
+	h.issuer.tamper = notInTime
+	assertLoginError(t, h.browser().login(alice, "/"), http.StatusBadGateway, "id-token-invalid")
+	logs := h.logs.String()
+	if !strings.Contains(logs, warning) || !strings.Contains(logs, "iat") {
+		t.Errorf("the log does not say why:\n%s", logs)
+	}
+	for _, secret := range append(h.issuer.idTokens, alice, "sub-", "1.7988e9") {
+		if strings.Contains(logs, secret) {
+			t.Errorf("%q is in the log:\n%s", secret, logs)
+		}
+	}
+	h.issuer.tamper = nil
+	b := h.browser()
+	b.login(alice, "/")
+	if code, _ := b.session(); code != http.StatusOK {
+		t.Errorf("a login with a good token: %d", code)
+	}
+
+	without, _ := newRecordedHarness(t)
+	without.issuer.tamper = notInTime
+	b = without.browser()
+	b.login(alice, "/")
+	if code, _ := b.session(); code != http.StatusOK || strings.Contains(without.logs.String(), warning) {
+		t.Errorf("without the webhook: %d, and the log is\n%s", code, without.logs.String())
+	}
+}
