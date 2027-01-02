@@ -58,8 +58,13 @@ export async function vote(vote: FormData): Promise<boolean> {
   const res = await change(new URL('/public/vote', location.href), { method: 'POST', body: vote, headers: [['X-Of', 'page']] });
   // @ts-expect-error: a stream cannot be sent again
   await change('/public/vote', { method: 'POST', body: new Blob(['x']).stream() });
+  // @ts-expect-error: nor is the mode the page's
+  await change('/public/vote', { method: 'POST', mode: 'cors' });
   // @ts-expect-error: nor is a Request one URL
   await change(new Request('/public/vote'));
+  const request = new Request('/public/vote');
+  // @ts-expect-error: nor what to send, as its members are not its own
+  await change('/public/vote', request);
   return res.ok;
 }
 

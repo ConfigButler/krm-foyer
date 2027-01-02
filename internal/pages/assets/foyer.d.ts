@@ -40,6 +40,13 @@ export interface OpenSession {
   endsAt: string;
 }
 
+/** Where somebody is signed in, this browser first. */
+export interface OpenSessions {
+  sessions: OpenSession[];
+  /** There may be others. */
+  more: boolean;
+}
+
 /** What an answer means. docs/integration.md says what to do about each. */
 export type Outcome =
   | 'ok'
@@ -108,8 +115,8 @@ export function login(returnTo?: string, params?: Record<string, string>): void;
 /** The URL login() goes to, for a link or a QR code. */
 export function loginURL(returnTo?: string, params?: Record<string, string>): string;
 
-/** Where this person is signed in, this browser first. It can throw a FoyerError. */
-export function sessions(): Promise<{ sessions: OpenSession[]; more: boolean }>;
+/** Where this person is signed in. It can throw a FoyerError. */
+export function sessions(): Promise<OpenSessions>;
 
 /** Ends the session of this browser, then goes to next. It can throw a FoyerError. */
 export function logout(next?: string): Promise<{ confirmed: boolean }>;
@@ -117,14 +124,23 @@ export function logout(next?: string): Promise<{ confirmed: boolean }>;
 /** Ends all sessions of the page's person, then goes to next. It can throw a FoyerError. */
 export function logoutEverywhere(next?: string): Promise<{ confirmed: boolean }>;
 
-/** fetch for a change to the application's own backend on this origin, with the CSRF proof. */
+/**
+ * fetch for a change to the application's own backend on this origin, with the CSRF proof. It can
+ * throw a FoyerError, when krm-foyer cannot say who is signed in, and a TypeError, as fetch does.
+ */
 export function change(url: string | URL, init?: ChangeInit): Promise<Response>;
 
-/** fetch for a live view or another read: a 401 without a body unless it is for the page's person. */
+/**
+ * fetch for a live view or another read: a 401 without a body unless it is for the page's person. It
+ * can throw a FoyerError, when krm-foyer cannot say who is signed in, and what fetch throws.
+ */
 export function fetchAsMe(url: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 
 /** The URL of path in the Kubernetes API. */
 export function apiURL(path: string, options?: { cluster?: string }): string;
 
-/** One request to the Kubernetes API, and what came back. */
+/**
+ * One request to the Kubernetes API, and what came back. A change can throw a FoyerError, when
+ * krm-foyer cannot say who is signed in. A request without an answer throws what fetch throws.
+ */
 export function k8s<T = unknown>(path: string, options?: K8sOptions): Promise<Answer<T>>;
