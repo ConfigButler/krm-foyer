@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,15 +18,15 @@ import (
 // Parked: a rollout that swallows no connection. docs/investigations/rollout-connections.md
 // records what was measured and why this is not pursued yet; the roadmap keeps the item.
 //
-// A rollout replaces krm-foyer's one pod (the chart's Recreate), so between the two pods
-// a new connection is refused, at once. What it should not do is leave a connection
-// unanswered, during the rollout or after it. Today it does, now and then, at the
-// moment the old pod's address goes away; the spec below shows it, and stays pending
-// until a rollout without that is designed. The suite's own replacements forget the
+// With one replica, a rollout stops krm-foyer's pod before it starts the next (the chart's
+// Recreate), so in between a new connection is refused, at once. What it should not do is
+// leave a connection unanswered, during the rollout or after it. Today it does, now and
+// then, at the moment the old pod's address goes away; the spec below shows it, and stays
+// pending until a rollout without that is designed. The suite's own replacements forget the
 // gone pod's connection tracking (fixture.forgetGonePods), which is what kept the
 // rehearsal's 1,800 connections at once from timing out.
 var _ = Describe("krm-foyer's rollout", Label("foyer"), func() {
-	PIt("refuses rather than swallows a connection while its pod is replaced, and leaves none to be swallowed afterwards", func(ctx SpecContext) {
+	PIt("refuses rather than swallows a connection while its pods are replaced, and leaves none to be swallowed afterwards", func(ctx SpecContext) {
 		// From a clean slate: nothing left over from pods replaced before.
 		fx.forgetGonePods()
 		// Two at a time, each a new connection that the client closes as soon as it is
@@ -66,20 +65,7 @@ var _ = Describe("krm-foyer's rollout", Label("foyer"), func() {
 			})
 		}
 
-		pods := func() string {
-			return fx.kubectl("-n", fx.foyerNamespace, "get", "pods", "-l", "app.kubernetes.io/instance=krm-foyer",
-				"-o", `jsonpath={range .items[*]}{.metadata.name}={.status.phase}{" "}{end}`)
-		}
-		old := pods()
-		fx.kubectl("-n", fx.foyerNamespace, "rollout", "restart", "deployment/krm-foyer")
-		fx.kubectl("-n", fx.foyerNamespace, "rollout", "status", "deployment/krm-foyer", "--timeout=120s")
-		eventually(ctx, func() error {
-			now := strings.Fields(pods())
-			if len(now) != 1 || strings.Contains(old, now[0]) {
-				return fmt.Errorf("pods %q, before %q", now, old)
-			}
-			return nil
-		}).WithTimeout(2 * time.Minute).Should(Succeed())
+		fx.replacePods(ctx, "krm-foyer", "rollout", "restart", "deployment/krm-foyer")
 		// And a little past the old pod's end, when an address that is gone would show.
 		time.Sleep(3 * time.Second)
 		stop()

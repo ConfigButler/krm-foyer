@@ -3,41 +3,13 @@
 package e2e
 
 import (
-	"bufio"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-// metric reads one sample from the main krm-foyer's metrics: series is the name with
-// its labels as scraped, such as krm_foyer_interruptions_total{reason="BadRequest"}.
-// A series not yet recorded is 0.
-func (f *fixture) metric(series string) float64 { return f.metricOf("krm-foyer-metrics", series) }
-
-// briefMetric reads one sample from the brief krm-foyer's metrics.
-func (f *fixture) briefMetric(series string) float64 {
-	return f.metricOf("krm-foyer-brief-metrics", series)
-}
-
-// metricOf reads the metrics of the Service named service through the API server's
-// service proxy, as admin: the way a monitoring system in the cluster reaches them.
-func (f *fixture) metricOf(service, series string) float64 {
-	GinkgoHelper()
-	out := f.kubectl("get", "--raw", "/api/v1/namespaces/krm-foyer/services/http:"+service+":metrics/proxy/metrics")
-	scanner := bufio.NewScanner(strings.NewReader(out))
-	for scanner.Scan() {
-		if value, ok := strings.CutPrefix(scanner.Text(), series+" "); ok {
-			v, err := strconv.ParseFloat(value, 64)
-			Expect(err).NotTo(HaveOccurred(), series)
-			return v
-		}
-	}
-	return 0
-}
 
 // assertCancelledUpstream checks that the API server completed the request marked
 // marker within a minute of receiving it. The watches here ask for timeoutSeconds=600,
@@ -115,7 +87,7 @@ var _ = Describe("krm-foyer's bounds", Label("foyer"), func() {
 			reached := `krm_foyer_bound_reached_total{bound="response_duration"}`
 			cut := `krm_foyer_responses_cut_short_total{cause="response_duration"}`
 			beforeReached, beforeCut := fx.briefMetric(reached), fx.briefMetric(cut)
-			Expect(fx.briefMetric(`krm_foyer_bound_limit{bound="response_duration"}`)).To(Equal(20.0))
+			Expect(fx.metricAlike("krm-foyer-brief", `krm_foyer_bound_limit{bound="response_duration"}`)).To(Equal(20.0))
 			opened := time.Now()
 			long := alice.watch(ctx, path+"600")
 			Expect(long.resp.StatusCode).To(Equal(http.StatusOK))
@@ -170,7 +142,7 @@ var _ = Describe("krm-foyer's bounds", Label("foyer"), func() {
 		alice := signInBrief(ctx, alice)
 		reached := `krm_foyer_bound_reached_total{bound="session_concurrent_requests"}`
 		before := fx.briefMetric(reached)
-		Expect(fx.briefMetric(`krm_foyer_bound_limit{bound="session_concurrent_requests"}`)).To(Equal(2.0))
+		Expect(fx.metricAlike("krm-foyer-brief", `krm_foyer_bound_limit{bound="session_concurrent_requests"}`)).To(Equal(2.0))
 
 		// The brief instance lets a session have two requests in flight.
 		path := "/api/v1/namespaces/" + ns + "/configmaps"
@@ -201,8 +173,8 @@ var _ = Describe("krm-foyer's bounds", Label("foyer"), func() {
 		alice := signInBrief(ctx, alice)
 		reached := `krm_foyer_bound_reached_total{bound="session_request_burst"}`
 		before := fx.briefMetric(reached)
-		Expect(fx.briefMetric(`krm_foyer_bound_limit{bound="session_request_burst"}`)).To(Equal(10.0))
-		Expect(fx.briefMetric(`krm_foyer_bound_limit{bound="session_request_rate"}`)).To(Equal(1.0))
+		Expect(fx.metricAlike("krm-foyer-brief", `krm_foyer_bound_limit{bound="session_request_burst"}`)).To(Equal(10.0))
+		Expect(fx.metricAlike("krm-foyer-brief", `krm_foyer_bound_limit{bound="session_request_rate"}`)).To(Equal(1.0))
 
 		// The brief instance lets a session send ten requests at once, then one a
 		// second. Twenty in a row take well under ten seconds.
@@ -239,7 +211,7 @@ var _ = Describe("krm-foyer's bounds", Label("foyer"), func() {
 		fx.kubectl("-n", ns, "create", "configmap", "big", "--from-literal=a="+letters, "--from-literal=b="+letters)
 		alice := signInBrief(ctx, alice)
 		path := "/api/v1/namespaces/" + ns + "/configmaps"
-		Expect(fx.briefMetric(`krm_foyer_bound_limit{bound="response_bytes"}`)).To(Equal(float64(limit)))
+		Expect(fx.metricAlike("krm-foyer-brief", `krm_foyer_bound_limit{bound="response_bytes"}`)).To(Equal(float64(limit)))
 
 		By("the API server sends it compressed, far below the bound")
 		compressed := fx.directWith(ctx, alice.token, http.MethodGet, path, nil, http.Header{"Accept-Encoding": {"gzip"}})

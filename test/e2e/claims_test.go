@@ -202,8 +202,8 @@ func configMap(name string) []byte {
 	return fmt.Appendf(nil, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q},"data":{"k":"v"}}`, name)
 }
 
-// credentialLeaks scans every response krm-foyer sent the suite, and everything
-// krm-foyer logged, for credentials: anything shaped like a JWT (which covers the ID
+// credentialLeaks scans every response krm-foyer sent the suite, everything krm-foyer
+// logged, and the metrics of every pod, for credentials: anything shaped like a JWT (which covers the ID
 // tokens krm-foyer holds and never showed the suite, and its own service-account
 // token), every token the suite obtained, the client secrets, and every session cookie
 // krm-foyer issued. A session cookie may appear only as the value of its own
@@ -275,7 +275,10 @@ func (f *fixture) credentialLeaks() (leaks []string, responses int) {
 		releases = append(releases, "krm-foyer-kcp-site", "krm-foyer-kcp")
 	}
 	for _, release := range releases {
-		check(release+"'s log", fx.kubectl("-n", f.foyerNamespace, "logs", "deployment/"+release, "--tail=-1"))
+		check(release+"'s log", f.logsOf(f.foyerNamespace, release))
+		for _, p := range f.settled(context.Background(), release) {
+			check("the metrics of "+p.name, f.metricsOn(p.name))
+		}
 	}
 	return leaks, len(seen)
 }

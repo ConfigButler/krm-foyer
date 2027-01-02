@@ -2,19 +2,18 @@
 
 How krm-foyer runs as more than one pod, so that losing one, or upgrading, is not an outage.
 
-**Status (2027-01-01): the first two of [four steps](#the-order-of-work) are built:** any pod can finish
-a login, and a logout [reaches every pod](design.md#telling-the-other-pods). The chart still installs one
-replica. This page is the plan; what it describes moves to [the design](design.md) as each part is built.
+**Status (2027-01-01): three of [four steps](#the-order-of-work) are built.** Any pod finishes a login, a
+logout [reaches every pod](design.md#telling-the-other-pods), and the chart runs several replicas when
+`replicaCount` says so. The default is one until a rollout and a lost pod have been measured under load.
 
 ## In short
 
 krm-foyer needs no database for this. A session is [in its cookie](design.md#sessions), so any pod with
-the same keys can already serve it, and finish a login that another pod started. A logout, or a new login
-in the same browser, has to end the streams that are open on every pod. For that the pods tell each
-other, which is built; the chart does not turn it on yet. The rest is the chart, a rollout that drops
-nobody, and measurements.
+the same keys serves it, and finishes a login that another pod started. A logout, or a new login in the
+same browser, has to end the streams that are open on every pod, so the pods tell each other. No sticky
+sessions are needed. What is left is to measure.
 
-## What works on any pod already
+## What works on any pod
 
 | What | Why |
 | --- | --- |
@@ -28,14 +27,10 @@ nobody, and measurements.
 | A renewed certificate | Each pod reads the mounted files again |
 | Logout, or a new login in the same browser | With `-notice-listen` and `-notice-peers`, the pods [tell each other](design.md#telling-the-other-pods), and the streams end on all of them |
 
-## What does not
+## What each pod does for itself
 
-With two pods and requests spread evenly:
-
-| What | What happens | After this plan |
-| --- | --- | --- |
-| Limits per session | A session gets up to twice as much | The same, on purpose |
-| Upgrades | The chart stops the old pod before it starts the new one | The new one is ready first |
+With two pods and requests spread evenly, a session gets up to twice its limits. That is
+[on purpose](#limits-stay-per-pod).
 
 ## Decisions
 
@@ -46,16 +41,17 @@ Built: see [the login cookie's key](design.md#login) in the design.
 ### Logout: the pods tell each other
 
 Built: [the design](design.md#telling-the-other-pods) says what is sent, when, and what happens when it
-does not arrive. Three things about it matter for the plan:
+does not arrive. Three things about it matter here:
 
 - **The promise is for pods that are reached at once:** their streams end within the
   [session check](bounds.md#the-session-check). A pod that only the second notice reaches ends them
   about 30 seconds later.
 - **A repeated or replayed notice** can also end streams that a copy of the cookie opened since the
   logout. It only ever ends streams of that one session.
-- **What the chart adds:** the headless Service, which lists the pods that are not ready too, since they
-  may still have streams open, and a NetworkPolicy rule that admits krm-foyer's own pods alone to the
-  listener.
+- **The chart adds** a headless Service, which lists the pods that are not ready too, since they may
+  still have streams open, and a NetworkPolicy rule that admits no pods to the listener but
+  krm-foyer's own. Nodes, and pods on a node's own network, get past any NetworkPolicy; for them
+  there is the seal.
 
 Logout still revokes nothing: a copied cookie works until the session ends, on every pod, as it does
 now.
@@ -78,14 +74,27 @@ Pods with different keys are noticed by [a counter](bounds.md#what-is-measured).
 The same goes for upgrades, where two versions run side by side: **a release must open the cookies of
 the release before it.** A change of format takes two releases, or says that it signs everyone out.
 
-### A rollout that drops nobody
+### Rollouts
 
-- **The new pod is ready before an old one stops:** `RollingUpdate`, with `maxUnavailable: 0` and
+With two or more replicas, the chart has:
+
+- **The new pod ready before an old one stops:** `RollingUpdate`, with `maxUnavailable: 0` and
   `maxSurge: 1`.
-- **An old pod keeps serving for 10 seconds** while the cluster stops sending it connections. Kubernetes
-  can do that itself (`preStop.sleep`), so krm-foyer needs no flag. The grace period goes from 30 to 45
-  seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
-- **Its streams then end, and reconnect** to the other pods.
+- **An old pod that keeps serving for 10 seconds** while the cluster stops sending it connections.
+  Kubernetes does that itself (`preStop.sleep`, on by default from 1.30), so krm-foyer needs no flag.
+  The grace period is 45 seconds, to fit the sleep and the 25 seconds krm-foyer takes to stop at most.
+- **Streams that then end, and reconnect** to the other pods.
+
+**With one replica, the pod is stopped before the next one starts** (`Recreate`), and for some seconds
+nothing answers. A rolling update would have two pods side by side, and a single replica has no
+listener to be told of a logout on: signing out at the old pod would leave a stream at the new one
+open for up to `-max-response-duration`. Giving a single replica the listener too would open a port that
+nobody needs.
+
+**Going from one replica to several is the one rollout where that can happen.** Kubernetes first brings
+the old version up to the new number, and then replaces it, so for a while there are several pods that
+have no listener and tell nobody. To rule it out, scale to zero first; that is the outage an upgrade of
+one replica is anyway.
 
 An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
 connections unanswered in about half of the rollouts, and the cause was not found. So this is to be
@@ -95,12 +104,18 @@ measured, through a gateway as well as the NodePort, not assumed.
 
 | Value | Default | What for |
 | --- | --- | --- |
-| `replicaCount` | `1`, then `2` once step 4 below has passed | How many pods |
-| `podDisruptionBudget.enabled` | on with two or more | A node drain takes one pod at a time |
-| `topologySpreadConstraints` | prefer different nodes | One lost node is not an outage |
+| `replicaCount` | `1`, until step 4 below has passed; at most 8 | How many pods |
+| `podDisruptionBudget.enabled` | on with two or more, never with one, where it would stop every drain | A node drain takes one pod at a time |
+| `topologySpreadConstraints` | prefer different nodes, counting pods of the same version | One lost node is not an outage |
 
-The headless Service, the listener and its NetworkPolicy rule come with two or more replicas and have
-no settings.
+The rolling update, the headless Service (`<fullname>-pods`), the listener on port 9091 and its
+NetworkPolicy rule come with two or more replicas and have no settings. The rule admits the release's
+own pods, in its own namespace.
+
+**At most 8 replicas,** because a pod [tells 15 others](design.md#telling-the-other-pods) of a logout. New
+pods can be ready before the old ones have stopped, so a rollout of 8 can have 16 at once.
+
+More than one replica needs Kubernetes 1.30, and the chart says so on an older one.
 
 ## What it costs
 
@@ -129,23 +144,19 @@ Each test is seen to fail first. Those marked *attack* try to get past a boundar
 
 **Logins:** built, and [tested](testing.md#unit-tests) that way.
 
-**Logout.** What unit tests can show [is shown](testing.md#unit-tests), forged notices included. End to
-end, with two pods, is left:
-- Streams and native watches of one session are open on both pods. A logout on either ends them all
-  within 10 seconds, and the API server's audit log shows its watches end. Another user's go on.
-- *Attack:* the listener is not reachable through the origin, nor from a pod that is not krm-foyer's.
-- With the other pod unreachable, logout still answers, and the failure is counted.
+**Logout, and rotating the keys:** built, and [tested](testing.md#e2e-tests) end to end on two pods:
+streams and native watches that end on both, the port between the pods tried from elsewhere, a pod that
+cannot be told, and the three steps of a rotation.
 
-**Rollout and loss**
-- Key rotation in the three steps, with users signed in: no 401.
+**Rollout and loss,** which is left:
 - A rolling upgrade under load, through Envoy Gateway and the NodePort: no failed login, and no
   request refused or left unanswered. This replaces the
   [pending spec](../test/e2e/foyer_rollout_test.go).
 - A pod killed without warning, with 1800 streams over two pods: all are back on the other, within its
   memory limit.
 
-**Everything else:** the e2e fixture itself runs two replicas without sticky sessions, so every existing
-claim is tested on them. Specs that need a certain pod reach it through a Service of its own.
+**Everything else:** the e2e fixture's main krm-foyer runs two replicas without sticky sessions, so the
+other claims are tested on them too. Specs that need a certain pod reach it through a Service of its own.
 
 ## The order of work
 
@@ -154,8 +165,8 @@ Each step is a pull request, and useful without the next:
 1. **Logins finish on any pod.** Built: the derived key, the counter for unknown keys, and the three-step
    rotation. With one replica, a login in progress survives a restart.
 2. **Logout reaches every pod.** Built: the notice, its listener, and the tests against forged ones.
-3. **The chart runs several replicas.** `replicaCount`, the rolling update, the disruption budget and the
-   headless Service, with the e2e suite on two. Its metrics helper has to add up the pods first.
+3. **The chart runs several replicas.** Built: `replicaCount`, the rolling update, the disruption budget
+   and the headless Service, with the e2e suite on two.
 4. **Measure, then promise.** The rehearsal over two pods, the lost pod and the rollout. Put the numbers
    in [bounds](bounds.md), make two replicas the default, and take "one replica" out of the README, the
    design and the chart.

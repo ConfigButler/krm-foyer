@@ -46,13 +46,16 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}).WithContext(ctx).WithTimeout(90 * time.Second).WithPolling(2 * time.Second).
 		Should(Equal(http.StatusCreated))
 
-	By("checking the bait: krm-foyer's service account is cluster-admin, and its token is in the pod")
+	By("checking the bait: krm-foyer's service account is cluster-admin, and its token is in every pod")
 	// The no-fallback specs rely on a fallback being loud. If the bait were missing, a
 	// fallback would be a quiet 403, and those specs would pass for the wrong reason.
 	Expect(fx.kubectl("auth", "can-i", "*", "*", "--as="+fx.foyerAccount)).To(Equal("yes"))
-	Expect(fx.kubectl("-n", fx.foyerNamespace, "get", "pods", "-l", "app.kubernetes.io/instance=krm-foyer", "-o",
-		"jsonpath={.items[*].spec.containers[0].volumeMounts[*].mountPath}")).
-		To(ContainSubstring("/var/run/secrets/kubernetes.io/serviceaccount"))
+	// The deployment may have replaced pods just before, which take a while to stop.
+	for _, release := range []string{"krm-foyer", "krm-foyer-brief", "krm-foyer-path", "krm-foyer-clusters"} {
+		for _, p := range fx.settled(ctx, release) {
+			Expect(p.mounts).To(ContainElement("/var/run/secrets/kubernetes.io/serviceaccount"), "%s", p)
+		}
+	}
 
 	By("waiting until krm-foyer answers")
 	Eventually(func() int {

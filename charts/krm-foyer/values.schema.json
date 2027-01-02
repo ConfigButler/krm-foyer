@@ -281,6 +281,21 @@
       }
     },
 
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "description": "A pod tells at most 15 others of a logout, and during a rollout there can be twice as many pods as this."
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "topologySpreadConstraints": { "type": "array", "items": { "type": "object" } },
+
     "podAnnotations": { "$ref": "#/$defs/stringMap" },
     "resources": { "type": "object" },
     "nodeSelector": { "$ref": "#/$defs/stringMap" },

@@ -16,7 +16,8 @@ for applications whose domain is modelled that way.
 > **Status: a working prototype, not yet for a cluster that matters.** Sign-in, sessions, the
 > API proxy, live streams and opt-in shared watches work, and a Helm chart installs them. Specs
 > against a real API server and Dex try to get past each security boundary. What to know before
-> you use it: run one replica; there is no token refresh, so a session lasts no longer than its
+> you use it: one replica is the default, and [several](docs/several-replicas.md) are not yet
+> measured under load; there is no token refresh, so a session lasts no longer than its
 > ID token; and logout does not revoke a copied cookie. The [roadmap](docs/roadmap.md) says what
 > comes next.
 
@@ -106,7 +107,7 @@ becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pas
 | [Testing](docs/testing.md) | How the tests prove krm-foyer invents neither authentication nor authorization, and how to run them |
 | [Roadmap](docs/roadmap.md) | What is left to build, and in what order |
 | [Access that ends, sessions that last](docs/live-access.md) | How open answers are checked again, and the design for refresh |
-| [Several replicas](docs/several-replicas.md) | The plan for running more than one pod: what already works, what does not, and the order of work |
+| [Several replicas](docs/several-replicas.md) | Running more than one pod: what works on any of them, what each does for itself, what it costs, and what is still to be measured |
 | [Ingress decisions](docs/ingress-decisions.md) | The ingress designs that were weighed, and why these were chosen |
 | [Frontend](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
 | [Alternatives](docs/alternatives.md) | Nearby tools, and the goals each meets |
@@ -136,8 +137,8 @@ documents above explain them: [login parameters and session claims](docs/design.
 [several clusters](docs/clusters.md).
 
 `-notice-listen` and `-notice-peers` are how the pods of one krm-foyer
-[tell each other](docs/design.md#telling-the-other-pods) of a logout. One replica, which is what the
-chart runs, needs neither.
+[tell each other](docs/design.md#telling-the-other-pods) of a logout. The chart sets them with two or
+more replicas; a single one needs neither.
 
 With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
 [renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the

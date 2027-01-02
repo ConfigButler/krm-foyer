@@ -134,9 +134,7 @@ var _ = Describe("krm-foyer in front of kcp", Label("kcp"), Ordered, ContinueOnF
 		for release, transport := range map[string]http.RoundTripper{
 			"krm-foyer-kcp-site": fx.kcp.siteTransport, "krm-foyer-kcp": fx.kcp.editorTransport,
 		} {
-			eventually(ctx, func() []string {
-				return strings.Fields(fx.kubectl("-n", fx.foyerNamespace, "get", "pods", "-o", "name", "-l", "app.kubernetes.io/instance="+release))
-			}).WithTimeout(time.Minute).Should(HaveLen(1), release)
+			fx.settled(ctx, release)
 			eventually(ctx, func() error {
 				resp, err := fx.browserVia(transport).client.Get(fx.foyerURL + "/healthz")
 				if err == nil {

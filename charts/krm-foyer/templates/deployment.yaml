@@ -2,6 +2,10 @@
 {{- $scheme := ternary "https" "http" $tls }}
 {{- $shared := or .Values.sharedWatches.resources .Values.sharedWatches.namespacedResources }}
 {{- $login := include "krm-foyer.login" . }}
+{{- $several := include "krm-foyer.several" . }}
+{{- if and $several (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "replicaCount %d needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" (int .Values.replicaCount) .Capabilities.KubeVersion.Version) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,12 +13,19 @@ metadata:
   labels:
     {{- include "krm-foyer.labels" . | nindent 4 }}
 spec:
-  # One replica, replaced on update rather than run beside its successor. Sessions and
-  # logins in progress are in their cookies and survive it, but the bounds and logout's
-  # reach are the pod's: see docs/several-replicas.md.
-  replicas: 1
+  replicas: {{ int (.Values.replicaCount | default 1) }}
   strategy:
+    {{- if $several }}
+    # The new pod is ready before an old one stops.
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- else }}
+    # Stopped before its successor starts. Side by side, a logout at one would leave the
+    # streams open at the other, and a single replica has no listener to be told on.
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "krm-foyer.selectorLabels" . | nindent 6 }}
@@ -40,6 +51,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if $several }}
+      # The 10 seconds of preStop, the 25 krm-foyer takes at most to stop, and a margin.
+      terminationGracePeriodSeconds: 45
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -55,6 +70,10 @@ spec:
             - -tls-key-file=/etc/krm-foyer/tls/tls.key
             {{- end }}
             - {{ printf "-metrics-listen=%s" (ternary ":9090" "" .Values.metrics.enabled) | quote }}
+            {{- if $several }}
+            - -notice-listen=:9091
+            - {{ printf "-notice-peers=%s-pods.%s.svc:9091" (include "krm-foyer.fullname" .) .Release.Namespace | quote }}
+            {{- end }}
             - {{ printf "-public-url=%s" .Values.publicURL | quote }}
             - {{ printf "-oidc-issuer=%s" .Values.oidc.issuer | quote }}
             - {{ printf "-oidc-client-id=%s" .Values.oidc.clientID | quote }}
@@ -121,6 +140,15 @@ spec:
             {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: 9090
+            {{- end }}
+            {{- if $several }}
+            - name: notices
+              containerPort: 9091
+          lifecycle:
+            # Serves on while the cluster stops sending this pod connections.
+            preStop:
+              sleep:
+                seconds: 10
             {{- end }}
           readinessProbe:
             httpGet:
@@ -238,4 +266,17 @@ spec:
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $several }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- range . }}
+        - {{- toYaml . | nindent 10 }}
+          {{- if not (hasKey . "labelSelector") }}
+          labelSelector:
+            matchLabels:
+              {{- include "krm-foyer.selectorLabels" $ | nindent 14 }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
       {{- end }}

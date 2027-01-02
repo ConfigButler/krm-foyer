@@ -1,0 +1,16 @@
+{{- /* Not with one replica, where it would stop every node from being drained. */}}
+{{- $budget := .Values.podDisruptionBudget | default (dict "enabled" true) }}
+{{- if and (include "krm-foyer.several" .) $budget.enabled }}
+# A node drain takes one pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "krm-foyer.fullname" . }}
+  labels:
+    {{- include "krm-foyer.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "krm-foyer.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -57,10 +57,10 @@ They are not three other things:
   Fairness](https://kubernetes.io/docs/concepts/cluster-administration/flow-control/)
   charges every request to the user who made it, whichever client sent it.
 
-**Every bound is per replica.** krm-foyer keeps no shared counters. With one replica, as
-today, that is the whole deployment. Once there are several
-([coordination, on the roadmap](roadmap.md#order-of-work)), a session whose requests reach N replicas gets up
-to N times its per-session limits, and the per-replica limits are what hold.
+**Every bound is per replica.** krm-foyer keeps no shared counters. With one replica, the
+chart's default, that is the whole deployment. With [several](several-replicas.md#limits-stay-per-pod),
+a session whose requests reach N replicas gets up to N times its per-session limits, and the
+per-replica limits are what hold.
 
 The per-replica bounds on concurrent requests are the ones that protect krm-foyer itself,
 however many sessions there are. The byte bound limits one response, not the total:
@@ -554,6 +554,9 @@ is the deployment's job:** a NetworkPolicy that admits only the monitoring syste
 it. The Helm chart ships one, which limits the port to `networkPolicy.metricsFrom` once
 that names the monitoring system; left empty, anyone in the cluster may scrape. The e2e
 fixture leaves it empty, and reaches the port as admin through the API server.
+
+Each pod counts for itself. With several, scrape every one, as a ServiceMonitor does, which
+scrapes a Service's endpoints. The Service's name alone answers from one pod at random.
 
 The other candidate was the OpenTelemetry metrics API, exported through OpenTelemetry's
 Prometheus exporter, as gitops-reverser does. It instruments the same way and scrapes the

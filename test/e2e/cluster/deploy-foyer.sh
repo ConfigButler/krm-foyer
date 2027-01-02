@@ -136,7 +136,7 @@ install() {
     --set-string "podAnnotations.krm-foyer\.test/config-hash=$config_hash" >/dev/null
   if ! kubectl -n krm-foyer rollout status "deployment/$release" --timeout=120s; then
     kubectl -n krm-foyer describe pods -l "app.kubernetes.io/instance=$release" >&2
-    kubectl -n krm-foyer logs "deployment/$release" --tail=50 >&2 || true
+    kubectl -n krm-foyer logs "deployment/$release" --all-pods --tail=50 >&2 || true
     exit 1
   fi
 }

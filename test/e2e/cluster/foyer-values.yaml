@@ -2,6 +2,9 @@
 # deploy-foyer.sh sets the image and the config hash, and creates the Secrets and the
 # ConfigMap named here.
 publicURL: https://foyer.localhost:8443
+# Two pods, and nothing that keeps a browser at one of them: what the suite claims has to
+# hold wherever a request lands. The releases on top of this one run one pod each.
+replicaCount: 2
 oidc:
   issuer: https://dex.localhost:5556
   clientID: krm-foyer
@@ -38,7 +41,7 @@ image:
   pullPolicy: Never
 # The suite reaches krm-foyer on the node's address on the fixture's Docker network.
 # A NodePort is not published on the host. Metrics stay on their own ClusterIP Service,
-# which the suite scrapes through the API server's service proxy, as admin.
+# and the suite reads each pod's through the API server's pod proxy, as admin.
 service:
   type: NodePort
   nodePort: 30443

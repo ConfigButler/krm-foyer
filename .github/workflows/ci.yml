@@ -197,7 +197,7 @@ jobs:
       # The node image has kubectl, so nothing is installed on the runner.
       - name: krm-foyer log on failure
         if: failure()
-        run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --tail=200 || true
+        run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --all-pods --tail=200 || true
       - name: Gateway logs on failure
         if: failure()
         run: |
@@ -236,7 +236,7 @@ jobs:
             "$CI_IMAGE" bash -lc 'git config --global --add safe.directory "$PWD" && task test-e2e-rehearsal -- -v -ginkgo.v'
       - name: krm-foyer log on failure
         if: failure()
-        run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --tail=200 || true
+        run: docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs deployment/krm-foyer --all-pods --tail=200 || true
 
   e2e-kcp:
     name: E2E (kcp)

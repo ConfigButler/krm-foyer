@@ -6,8 +6,8 @@ documents say what krm-foyer does today; git has what was done when.
 **Where it stands.** A person can use it (`task demo`), and its security model has specs that try to
 get past it against a real API server and Dex: the token never reaches the page, Kubernetes alone
 decides access, and nothing falls back to krm-foyer's service account. [Testing](testing.md)
-describes them. It runs as one replica, a session lasts no longer than its ID token, and logout does
-not revoke a copied cookie.
+describes them. The chart installs one replica unless told otherwise, a session lasts no longer than
+its ID token, and logout does not revoke a copied cookie.
 
 **An item leaves this page when its test exists and passes**, not when its code does. A security
 item needs a test that tries to get past the boundary. A design or a pending spec is not evidence.
@@ -17,9 +17,9 @@ Every change ends with `task verify` green.
 
 The aim is a service that someone outside this repository can deploy, use and operate.
 
-1. **Several replicas**, [designed](several-replicas.md). With one, losing a pod or upgrading is an
-   outage, and that keeps people from choosing krm-foyer. Sessions need no shared storage, any pod
-   can finish a login, and a logout reaches every pod. What is left is the chart, and measurements.
+1. **Two replicas by default.** With one, losing a pod or upgrading is an outage, and that keeps
+   people from choosing krm-foyer. The chart runs [several](several-replicas.md) when asked. What is
+   left is to measure a rollout and a lost pod under load, and then to change the default.
 2. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
    suite installs through it. [What is left](#deployment) is to state which Kubernetes versions are
    supported, and to run the plain-HTTP model for real.
@@ -75,8 +75,6 @@ With [refresh](live-access.md#part-2-refresh):
 
 With [several replicas](several-replicas.md#the-order-of-work):
 
-- [ ] Two replicas in the chart, and the e2e suite on them, with a logout on one pod that ends what the
-      other has open
 - [ ] A rolling upgrade and a lost pod, measured under load: nobody signed out, no request refused or
       left unanswered
 
