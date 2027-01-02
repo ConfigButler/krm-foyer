@@ -179,7 +179,8 @@ function leave(next, confirmed) {
  *   await change('/public/vote', { method: 'POST', body: JSON.stringify(vote) })
  *
  * The answer is krm-foyer's, and nothing was done, when its header Krm-Foyer-Interruption says so.
- * With CSRFProofRequired somebody else has signed in in this browser since: see k8s.
+ * With CSRFProofRequired somebody else has signed in in this browser since: see k8s. After a redirect
+ * (the answer's redirected) the header is about the last address only: the first may have done it.
  *
  * The proof stays on this origin. A URL elsewhere is an error before anything is sent, and the
  * browser follows no redirect to elsewhere. So is a body that can be read only once, a stream: it
@@ -189,15 +190,21 @@ export async function change(url, init = {}) {
   if (typeof url !== 'string' && !(url instanceof URL)) {
     throw new TypeError('where to send a change is a string or a URL');
   }
+  if (init instanceof Request) {
+    throw new TypeError('what to send is an object such as {method, body}, and not a Request');
+  }
   // As fetch resolves it, so against the page's <base> if it has one.
   const to = new URL(url, globalThis.document?.baseURI ?? location.href);
   if (to.origin !== location.origin) {
     throw new TypeError(`a change goes to this origin, with its proof; got ${to.origin}`);
   }
-  if (init.body instanceof ReadableStream) {
+  // Read once, for both tries: headers can be an iterator.
+  const asked = { ...init };
+  asked.headers = new Headers(asked.headers);
+  if (asked.body instanceof ReadableStream) {
     throw new TypeError('a change may have to be sent again, and a stream can be read only once');
   }
-  return send(to.href, init);
+  return send(to.href, asked);
 }
 
 // send sends a request that changes state, with the session's CSRF proof. The proof
@@ -205,7 +212,8 @@ export async function change(url, init = {}) {
 // request before it reaches Kubernetes, and says so in the Krm-Foyer-Interruption
 // header, which it never passes on from upstream. Only that refusal is resent, once:
 // a body saying the same could be any API's answer to a request that did arrive. An
-// application's own backend could send the header too, so the proof must have changed.
+// application's own backend could send the header too, so the proof must have changed. And
+// after a redirect the refusal is of the last address: the first may have done the change.
 //
 // It is resent only for the same person. If somebody else signed in, the refusal is the answer:
 // what one person asked for must not be done as another. whoever is for signing out of this
@@ -226,7 +234,7 @@ async function send(url, init, { whoever = false } = {}) {
   }
   const sent = csrf;
   const res = await once(sent);
-  if (res.headers.get('Krm-Foyer-Interruption') !== 'CSRFProofRequired') {
+  if (res.redirected || res.headers.get('Krm-Foyer-Interruption') !== 'CSRFProofRequired') {
     return res;
   }
   const now = await session();

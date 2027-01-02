@@ -29,6 +29,7 @@ function foyer(answer, who = () => 'alice') {
   globalThis.fetch = async (url, init = {}) => {
     const request = { url, method: init.method || 'GET', headers: new Headers(init.headers), cache: init.cache, mode: init.mode, body: init.body };
     if (url === '/auth/session') {
+      assert.equal(init.cache, 'no-store', 'an older answer is about somebody else, perhaps');
       const subject = who();
       if (!subject) {
         return json(401, { authenticated: false });
@@ -373,6 +374,62 @@ test('a body that can be read only once is an error, before anything is sent', a
     await change('/public/vote', { method: 'POST', body: again });
     assert.deepEqual(sent.splice(0).map((r) => r.body), [again, again]);
   }
+});
+
+// The page's init is read once, before the first try. What can be read only once would be gone for the
+// second, and the page may change it meanwhile.
+test('the second try is the same change as the first, whatever the page made its init of', async () => {
+  const fields = { 'X-Of': 'page', 'Content-Type': 'application/json', 'Idempotency-Key': 'k1' };
+  function* oneByOne() { yield* Object.entries(fields); }
+  const shifty = { times: 0, get headers() { return this.times++ ? {} : fields; }, method: 'PUT', body: '{}' };
+  const reused = new Headers(fields); // the page empties it while the first try is under way
+  for (const init of [new Map(Object.entries(fields)).entries(), oneByOne(), reused].map((headers) => ({ method: 'PUT', body: '{}', headers })).concat(shifty)) {
+    const sent = foyer((r) => {
+      if (init !== shifty && init.headers === reused) {
+        reused.delete('X-Of');
+      }
+      return r.headers.get(csrfHeader) === 't1' ? staleProof() : new Response(null, { status: 204 });
+    });
+    assert.equal((await (await helper()).change('/public/vote', init)).status, 204);
+    assert.deepEqual(sent.map((r) => `${r.method} ${r.body} ${[...r.headers].join(' ')}`), ['t1', 't2'].map((token) => (
+      `PUT {} content-type,application/json idempotency-key,k1 x-csrf-token,${token} x-of,page`)));
+  }
+});
+
+// Its members are not its own, so a copy of it is empty: a GET, and the change is lost.
+test('a Request as the init is an error, before anything is sent', async () => {
+  const sent = foyer(() => new Response(null, { status: 204 }));
+  await assert.rejects((await helper()).change('/public/vote', new Request(own, { method: 'DELETE' })), TypeError);
+  assert.equal(sent.length, 0);
+});
+
+// The header is then the last address's word, and the first one may have done the change already.
+test('a change that was redirected is not sent again', async (t) => {
+  let done = 0;
+  let refused = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/open/vote') {
+      done++;
+      res.writeHead(307, { Location: '/public/next' });
+    } else {
+      refused++;
+      res.writeHead(403, { [interruptionHeader]: 'CSRFProofRequired' });
+    }
+    res.end();
+  });
+  await new Promise((listening) => { server.listen(0, '127.0.0.1', listening); });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  foyer(() => assert.fail());
+  const here = `http://127.0.0.1:${server.address().port}`;
+  const session = globalThis.fetch;
+  globalThis.location = { origin: here, href: `${here}/` };
+  // Node has no page, so to it every address is another origin.
+  globalThis.fetch = (url, init) => (url === '/auth/session' ? session(url, init) : fetchOfNode(url, { ...init, mode: 'cors' }));
+  const { change } = await helper();
+  const res = await change('/open/vote', { method: 'POST', body: 'yes' });
+  assert.deepEqual([res.status, res.headers.get(interruptionHeader), res.redirected, done, refused], [403, 'CSRFProofRequired', true, 1, 1]);
+  await change('/public/vote', { method: 'POST' });
+  assert.equal(refused, 3, 'without a redirect it is sent twice here: without this, the line above proves nothing');
 });
 
 // A backend can answer in krm-foyer's words, header and all, unless the ingress removes it. The
