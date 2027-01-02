@@ -752,6 +752,12 @@ its SYNs to an address nobody answers, and the rehearsal's 1,800 connections at 
 time out. [rollout-connections.md](investigations/rollout-connections.md) has the
 measurements.
 
+**`ErrImagePull` for an image that was imported** means that the node no longer has it. The
+images are in no registry, and the kubelet by itself removes what no container uses once the
+machine's disk is over 85% full, such as while a spec has scaled something to 0.
+[start-cluster.sh](../test/e2e/cluster/start-cluster.sh) turns that off, for a cluster it makes
+anew. An older one needs `task e2e-down` once.
+
 When something fails, the API server's view is usually the answer:
 `docker logs k3d-krm-foyer-e2e-server-0` shows authenticator errors, and
 `docker exec k3d-krm-foyer-e2e-server-0 cat /etc/krm-foyer-e2e/audit.log` shows who it

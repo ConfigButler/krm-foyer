@@ -131,6 +131,9 @@ if ! k3d cluster get "$CLUSTER_NAME" >/dev/null 2>&1; then
   # once they answer. Components the suite does not need are disabled; an unready
   # metrics-server also breaks full API discovery for its first minute.
   #
+  # The images are imported and in no registry, so the kubelet must not remove one while no
+  # container uses it, as it does by itself on a disk that is over 85% full: 100 turns that off.
+  #
   # k3d publishes the API server's port on every interface by default, through a load
   # balancer container. One server needs no load balancer, and the port goes to loopback
   # only (a random free one): the suite reaches the API server over the network.
@@ -140,6 +143,7 @@ if ! k3d cluster get "$CLUSTER_NAME" >/dev/null 2>&1; then
     --kubeconfig-update-default=false --kubeconfig-switch-context=false \
     --volume "$VOLUME:/etc/krm-foyer-e2e@server:0" \
     --k3s-arg "--disable=traefik,servicelb,metrics-server@server:0" \
+    --k3s-arg "--kubelet-arg=image-gc-high-threshold=100@server:0" \
     --k3s-arg "--kube-apiserver-arg=authentication-config=/etc/krm-foyer-e2e/authentication-config.yaml@server:0" \
     --k3s-arg "--kube-apiserver-arg=authorization-config=/etc/krm-foyer-e2e/authorization-config.yaml@server:0" \
     --k3s-arg "--kube-apiserver-arg=audit-policy-file=/etc/krm-foyer-e2e/audit-policy.yaml@server:0" \
