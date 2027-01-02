@@ -4,7 +4,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -110,6 +114,57 @@ var _ = Describe("The fixture's API server", Label("fixture"), func() {
 		Entry("with email_verified false", map[string]any{"email_verified": false}),
 		Entry(`with email_verified the string "true"`, map[string]any{"email_verified": "true"}),
 	)
+
+	// krm-foyer names a token by its claims, and the API server by its configuration, and signing
+	// out ends nothing if they differ. Both are held to one file: the other half is
+	// TestATokenHasTheNameThatAnAPIServerGivesIt.
+	It("says of an odd token what krm-foyer makes of it, or lets nobody in", func(ctx SpecContext) {
+		raw, err := os.ReadFile("../../internal/session/testdata/tokens.json")
+		Expect(err).NotTo(HaveOccurred())
+		var tokens []struct {
+			What       string
+			Claims     json.RawMessage
+			Client, ID string
+			Refused    bool
+		}
+		Expect(json.Unmarshal(raw, &tokens)).To(Succeed())
+		Expect(len(tokens)).To(BeNumerically(">=", 30))
+		now := time.Now().Unix()
+		times := strings.NewReplacer("1798800000", fmt.Sprint(now), "1798803600", fmt.Sprint(now+300))
+		for _, c := range tokens {
+			token := fx.sign(fmt.Appendf(nil, `{"iss":%q,"sub":"odd","email":"carol@example.com","email_verified":true,%s`,
+				fx.testIssuer, times.Replace(string(c.Claims))[1:]))
+
+			a := fx.direct(ctx, token, http.MethodPost, "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+				[]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`))
+
+			// The fixture lets in only the clients that it knows, so for an empty one there is a
+			// refusal to see and no more.
+			if c.Refused || c.Client == "" {
+				Expect(a.Code).To(Equal(http.StatusUnauthorized), "%s: %s", c.What, a.Body)
+				continue
+			}
+			Expect(a.Code).To(Equal(http.StatusCreated), "%s: %s", c.What, a.Body)
+			var review struct {
+				Status struct {
+					UserInfo struct {
+						Extra map[string][]string `json:"extra"`
+					} `json:"userInfo"`
+				} `json:"status"`
+			}
+			Expect(json.Unmarshal(a.Body, &review)).To(Succeed())
+			says := review.Status.UserInfo.Extra
+			Expect(says["configbutler.ai/token/issuer"]).To(HaveExactElements(fx.testIssuer), c.What)
+			Expect(says["configbutler.ai/token/subject"]).To(HaveExactElements("odd"), c.What)
+			Expect(says["configbutler.ai/token/client"]).To(HaveExactElements(c.Client), c.What)
+			Expect(says["configbutler.ai/token/issued-at"]).To(HaveExactElements(fmt.Sprint(now)), c.What)
+			if c.ID == "" {
+				Expect(says).NotTo(HaveKey(credentialIDKey), c.What)
+			} else {
+				Expect(says[credentialIDKey]).To(HaveExactElements("JTI="+c.ID), c.What)
+			}
+		}
+	}, SpecTimeout(time.Minute))
 
 	It("records the requesting user, and no impersonation, in the audit log", func(ctx SpecContext) {
 		ns := fx.namespace()

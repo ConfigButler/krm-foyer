@@ -11,12 +11,15 @@
 // A session is open only if it is in the index and its record opens. So removing the index
 // ends every session of a person, and whatever reads the store has to look at both.
 //
-// Both expire by themselves. The braces put the keys of one person in one slot of a
+// What it knows about tokens is beside them (tokens.go).
+//
+// All of it expires by itself. The braces put the keys of one person in one slot of a
 // cluster, so that they can change in one step. docs/design.md, "Sessions in Valkey", is
 // the contract.
 package sessionstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -66,6 +69,8 @@ type ID struct {
 	Person Person
 	// Handle is the session's own opaque name (session.Session.Handle), never its ID.
 	Handle string
+	// Token is the session's token, for Record and End. It is zero if nobody asks about tokens.
+	Token Token
 }
 
 // Record is what the store holds about an open session.
@@ -103,6 +108,9 @@ type Config struct {
 	KeyPrefix string
 	// Sealer seals the records.
 	Sealer Sealer
+	// TokenLifetime is how long the issuer's tokens last at most. With it the store also keeps
+	// account of the tokens that were ended; zero keeps none. An older token is refused (AskToken).
+	TokenLifetime time.Duration
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 }
@@ -110,12 +118,14 @@ type Config struct {
 // Store is the sessions recorded in one Valkey. Its methods wait no longer than their
 // context does, and can be called at the same time.
 type Store struct {
-	// asking is for Ask alone: a crowd that signs in or out does not keep it waiting. client is
-	// for everything else, and fresh makes a new connection for each call (first).
-	asking, client, fresh *redis.Client
-	prefix                string
-	sealer                Sealer
-	now                   func() time.Time
+	// asking is for Ask alone: a crowd that signs in or out does not keep it waiting. tokens is
+	// for AskToken alone, client is for everything else, and fresh makes a new connection for each
+	// call (first).
+	asking, tokens, client, fresh *redis.Client
+	prefix                        string
+	sealer                        Sealer
+	now                           func() time.Time
+	lifetime                      time.Duration
 }
 
 // keyPrefix is what a key prefix may be. Braces would move the part of a name that
@@ -123,8 +133,8 @@ type Store struct {
 var keyPrefix = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
 const (
-	// Questions is how many calls of Ask can be under way at once, and Writes how many of all
-	// others together, without one waiting for a connection of another. Each can have a second
+	// Questions is how many calls of Ask can be under way at once, and as many of AskToken, and
+	// Writes how many of all others together, without one waiting for a connection of another. Each can have a second
 	// attempt under way, and leave a first one behind that still waits for its answer.
 	Questions, Writes = 32, 16
 	// spare is how many connections there can be beyond that.
@@ -147,6 +157,9 @@ func New(cfg Config) (*Store, error) {
 	}
 	if cfg.Sealer == nil {
 		return nil, errors.New("nothing to seal records with")
+	}
+	if cfg.TokenLifetime < 0 {
+		return nil, fmt.Errorf("the lifetime of a token must not be negative, got %v", cfg.TokenLifetime)
 	}
 	now := cfg.Now
 	if now == nil {
@@ -174,9 +187,10 @@ func New(cfg Config) (*Store, error) {
 	}
 	return &Store{
 		asking: connect(2*Questions, Questions, idleFor),
+		tokens: connect(2*Questions, Questions, idleFor),
 		client: connect(2*Writes+spare, Writes, idleFor),
-		fresh:  connect(Questions+Writes+spare, 1, 1),
-		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
+		fresh:  connect(2*Questions+Writes+spare, 1, 1),
+		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now, lifetime: cfg.TokenLifetime,
 	}, nil
 }
 
@@ -202,11 +216,11 @@ func dialer(secure *tls.Config) func(ctx context.Context, network, addr string) 
 
 // Close closes the connections.
 func (s *Store) Close() error {
-	return errors.Join(s.asking.Close(), s.client.Close(), s.fresh.Close())
+	return errors.Join(s.asking.Close(), s.tokens.Close(), s.client.Close(), s.fresh.Close())
 }
 
-// recordKey and indexKey are the only names krm-foyer uses. Another kind of record about a
-// person would stand beside them: <prefix>:{<person>}:<kind>.
+// recordKey and indexKey name what there is about sessions. Another kind of record about a
+// person stands beside them: <prefix>:{<person>}:<kind>.
 func (s *Store) recordKey(id ID) string {
 	return s.personKey(id.Person) + "session:" + id.Handle
 }
@@ -250,14 +264,20 @@ func (s *Store) Record(ctx context.Context, id ID, rec Record) error {
 		// The first sets an expiry on an index without one, the second moves it only later.
 		tx.ExpireNX(ctx, index, expire)
 		tx.ExpireGT(ctx, index, expire)
+		if names := id.Token.names(); s.keepsTokens() && len(names) > 0 {
+			s.addTokens(ctx, tx, s.openTokensKey(id.Person), id.Token.Expires, names...)
+			// An EndAll that came between may have ended it: see above. And an issuer may give
+			// out a token again that ended before.
+			tx.ZRem(ctx, s.endedTokensKey(id.Person), names)
+		}
 	}
-	err := s.write(ctx, s.recordKey(id), record)
+	err := s.write(ctx, s.recordKey(id), only(record))
 	if wrongType(err) {
-		// Somebody else wrote something there. No session of this person is open while it is
-		// there, so a new index takes nothing away, and without one they could not sign in until
-		// it expires, if it does. Of two logins that find it at the same moment, one can end the
-		// other's session.
-		err = s.write(ctx, s.recordKey(id), func(tx redis.Pipeliner) { tx.Del(ctx, index); record(tx) })
+		// Somebody else wrote something there, over the index or a set of tokens. No session of
+		// this person is open while there is no index, so a new one takes nothing away, and without
+		// one they could not sign in until it expires, if it does. Of two logins that find it at
+		// the same moment, one can end the other's session.
+		err = s.write(ctx, s.recordKey(id), only(func(tx redis.Pipeliner) { tx.Del(ctx, misplacedKeys(err)...); record(tx) }))
 	}
 	return err
 }
@@ -311,14 +331,28 @@ func (s *Store) Used(ctx context.Context, id ID, rec Record) error {
 
 // End ends one session. Ending one that is not open is no error.
 func (s *Store) End(ctx context.Context, id ID) error {
-	record, err := step(ctx, s, func(tx redis.Pipeliner) *redis.IntCmd {
+	names, ended := id.Token.names(), s.endedTokensKey(id.Person)
+	fill := func(tx redis.Pipeliner) *redis.IntCmd {
 		record := tx.Del(ctx, s.recordKey(id))
 		tx.ZRem(ctx, s.indexKey(id.Person), id.Handle)
+		if s.keepsTokens() && len(names) > 0 {
+			s.addTokens(ctx, tx, ended, id.Token.Expires, names...)
+			tx.ZRem(ctx, s.openTokensKey(id.Person), names)
+		}
+		s.forgetOpenTokens(ctx, tx, id.Person)
 		return record
-	})
+	}
+	if err := s.disownTokens(ctx); err != nil {
+		return err
+	}
+	record, err := step(ctx, s, fill)
+	if keys := misplacedKeys(err); slices.Contains(keys, ended) {
+		// What is there is not ours, and the token has to end.
+		record, err = step(ctx, s, func(tx redis.Pipeliner) *redis.IntCmd { tx.Del(ctx, ended); return fill(tx) })
+	}
 	if wrongType(err) {
-		// What is there is no index, so the session has no place in one. Its record is gone: a
-		// command that fails takes nothing back of the others in its step.
+		// What is there is no index, so the session has no place in one, or no set of open tokens.
+		// Its record is gone: a command that fails takes nothing back of the others in its step.
 		return record.Err()
 	}
 	return err
@@ -334,27 +368,34 @@ func step[T any](ctx context.Context, s *Store, fill func(tx redis.Pipeliner) T)
 	})
 }
 
-// write does everything fill asks for, or nothing, and nothing if key was written since the
-// attempt began. Two attempts may ask for that to be watched, and only the one that is
-// answered first ever sends the rest.
-func (s *Store) write(ctx context.Context, key string, fill func(tx redis.Pipeliner)) error {
+// write has do look at what there is, and then do everything it fills in, or nothing, and
+// nothing if key was written since the attempt began. Two attempts may ask for that to be
+// watched, and only the one that is answered first ever sends the rest.
+func (s *Store) write(ctx context.Context, key string, do func(c *redis.Tx, fill func(func(redis.Pipeliner)) error) error) error {
 	var chosen atomic.Pointer[redis.Client]
 	_, err := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (struct{}, error) {
 		return struct{}{}, c.Watch(ctx, func(tx *redis.Tx) error {
 			if !chosen.CompareAndSwap(nil, c) && chosen.Load() != c {
 				return errNotChosen
 			}
-			commands, err := tx.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
-			return why(commands, err)
+			return do(tx, func(fill func(redis.Pipeliner)) error {
+				commands, err := tx.TxPipelined(ctx, func(tx redis.Pipeliner) error { fill(tx); return nil })
+				return why(commands, err)
+			})
 		}, key)
 	})
 	return err
 }
 
+// only is a write that looks at nothing first.
+func only(what func(redis.Pipeliner)) func(*redis.Tx, func(func(redis.Pipeliner)) error) error {
+	return func(_ *redis.Tx, fill func(func(redis.Pipeliner)) error) error { return fill(what) }
+}
+
 // errNotChosen is that another attempt does what this one would do.
 var errNotChosen = errors.New("another attempt was answered first")
 
-// why is the error that says why a step did not happen.
+// why is the error that says why a step did not happen, or not all of it.
 func why(commands []redis.Cmder, err error) error {
 	const aborted = "EXECABORT"
 	if redis.HasErrorPrefix(err, aborted) {
@@ -365,7 +406,36 @@ func why(commands []redis.Cmder, err error) error {
 			}
 		}
 	}
+	var keys []string
+	for _, c := range commands {
+		if args := c.Args(); wrongType(c.Err()) && len(args) > 1 {
+			if key, ok := args[1].(string); ok && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	if len(keys) > 0 {
+		return &misplaced{error: err, keys: keys}
+	}
 	return err
+}
+
+// misplaced is an error of a step whose commands found something else under these keys than
+// what krm-foyer keeps there. The other commands were carried out.
+type misplaced struct {
+	error
+	keys []string
+}
+
+func (m *misplaced) Unwrap() error { return m.error }
+
+// misplacedKeys are the keys that err is about, if it is a misplaced.
+func misplacedKeys(err error) []string {
+	var m *misplaced
+	if errors.As(err, &m) {
+		return m.keys
+	}
+	return nil
 }
 
 // first does something with a usual connection. If no answer comes in half the time there is, it
@@ -439,6 +509,10 @@ const batch = 500
 // their handles. A login that is recorded after that step is a new session, and stays. The
 // handles are missing if the step ran twice, or if what was there is no index.
 //
+// With a TokenLifetime it also ends every token of the person: those it knows by name, and
+// whatever was issued until now. Without one it ends no token, and makes sure that no other
+// krm-foyer says it knows of every sign-out (disownTokens). So does End.
+//
 // An error means that it is not known whether it happened: only the answer may be lost.
 // Ending them again is always right, and then succeeds.
 func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
@@ -447,16 +521,27 @@ func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 		members *redis.StringSliceCmd
 		removed *redis.IntCmd
 	}
+	if err := s.disownTokens(ctx); err != nil {
+		return nil, err
+	}
 	did, err := step(ctx, s, func(tx redis.Pipeliner) ending {
-		return ending{tx.ZRange(ctx, index, 0, -1), tx.Del(ctx, index)}
+		e := ending{tx.ZRange(ctx, index, 0, -1), tx.Del(ctx, index)}
+		if s.keepsTokens() {
+			s.endTokens(ctx, tx, p, false)
+		}
+		s.forgetOpenTokens(ctx, tx, p)
+		return e
 	})
-	if wrongType(err) {
-		err = did.removed.Err() // it was no index, and it is gone
+	handles := did.members.Val()
+	if keys := misplacedKeys(err); len(keys) > 0 {
+		err = did.removed.Err() // what was no index is gone
+		if slices.ContainsFunc(keys, func(key string) bool { return key != index }) {
+			_, err = step(ctx, s, func(tx redis.Pipeliner) struct{} { s.endTokens(ctx, tx, p, true); return struct{}{} })
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	handles := did.members.Val()
 	// That was the step: without a place in the index, none of them is open. Their records
 	// mean nothing now, and would expire. So it is no failure if this does not remove them.
 	pipe := s.client.Pipeline()
@@ -531,26 +616,61 @@ func (s *Store) List(ctx context.Context, p Person, limit int) (open []Open, tot
 // Check does everything a Store does, on a person who does not exist, and returns what
 // went wrong first. So a user who may not do one of them, a full server or a read-only
 // replica is found out before krm-foyer serves, and not at the first logout.
+//
+// What it does with tokens goes on beside the rest, and so it takes hardly longer with them: ctx
+// has to last for about twenty answers of Valkey, one after the other.
 func (s *Store) Check(ctx context.Context) error {
 	p := PersonOf("", rand.Text()) // an issuer is never empty
 	now := s.now()
 	rec := Record{Began: now, Ends: now.Add(time.Minute), Used: now}
 	one, other := ID{Person: p, Handle: "one"}, ID{Person: p, Handle: "other"}
-	for _, step := range []struct {
+	type check struct {
 		name string
 		do   func() error
-	}{
-		{"record a session", func() error { return s.Record(ctx, one, rec) }},
-		{"record another", func() error { return s.Record(ctx, other, rec) }},
-		{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
-		{"change it", func() error { return s.Used(ctx, one, rec) }},
-		{"remove it", func() error { return s.End(ctx, one) }},
-		{"list sessions", func() error { _, _, err := s.List(ctx, p, 1); return err }},
-		{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }},
-	} {
-		if err := step.do(); err != nil {
-			return fmt.Errorf("could not %s: %w", step.name, err)
+	}
+	if s.keepsTokens() {
+		one.Token = Token{ByTime: NameToken("", "check", now), Issued: now.Unix(), Expires: rec.Ends.Unix()}
+	}
+	run := func(checks ...check) error {
+		for _, step := range checks {
+			if err := step.do(); err != nil {
+				return fmt.Errorf("could not %s: %w", step.name, err)
+			}
 		}
+		return nil
+	}
+	tokens := make(chan error, 1)
+	go func() {
+		if !s.keepsTokens() {
+			tokens <- nil
+			return
+		}
+		tokens <- run(
+			check{"say since when it knows of ended tokens", func() error { return s.BeginTokens(ctx) }},
+			check{"record who uses a token", func() error {
+				return s.SawToken(ctx, p, Client{Name: NameToken("seen", "", now), Client: "check", Issued: now, Used: now})
+			}},
+			check{"list who uses tokens", func() error { _, err := s.Clients(ctx, p); return err }},
+			check{"ask about a token", func() error { _, err := s.AskToken(ctx, p, one.Token.ByTime, now); return err }},
+		)
+	}()
+	err := run(
+		check{"record a session", func() error { return s.Record(ctx, one, rec) }},
+		check{"record another", func() error { return s.Record(ctx, other, rec) }},
+		check{"read it", func() error { _, err := s.Ask(ctx, one); return err }},
+		check{"change it", func() error { return s.Used(ctx, one, rec) }},
+		check{"remove it", func() error { return s.End(ctx, one) }},
+		check{"list sessions", func() error { _, _, err := s.List(ctx, p, 1); return err }},
+	)
+	if err := cmp.Or(err, <-tokens); err != nil {
+		return err
+	}
+	if err := run(check{"remove all sessions", func() error { _, err := s.EndAll(ctx, p); return err }}); err != nil {
+		return err
+	}
+	if s.keepsTokens() {
+		// Nobody has these tokens. Their keys would go by themselves, after a day or so.
+		s.client.Del(ctx, s.endedTokensKey(p), s.upToKey(p))
 	}
 	return nil
 }

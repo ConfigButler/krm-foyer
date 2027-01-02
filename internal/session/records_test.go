@@ -30,6 +30,8 @@ type recorded struct {
 	t      *testing.T
 	server *miniredis.Miniredis
 	clock  *clock
+	// lifetime is the TokenLifetime of the pods.
+	lifetime time.Duration
 }
 
 func newRecorded(t *testing.T) *recorded {
@@ -58,13 +60,13 @@ func (f *recorded) pod() pod {
 	f.t.Helper()
 	p := pod{way: newWay(f.t, f.server.Addr()), metrics: metrics.New(), logs: &syncBuffer{}}
 	store, err := sessionstore.New(sessionstore.Config{Address: p.way.addr, KeyPrefix: "foyer", Now: f.clock.Now,
-		Sealer: testKeys().For(SessionRecord)})
+		Sealer: testKeys().For(SessionRecord), TokenLifetime: f.lifetime})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { _ = store.Close() })
 	m, err := New(Config{Keys: testKeys(), Origin: origin, AbsoluteTimeout: maxAge, Now: f.clock.Now,
-		Store: store, Metrics: p.metrics, Logger: slog.New(slog.NewTextHandler(p.logs, nil))})
+		Store: store, TokenLifetime: f.lifetime, Metrics: p.metrics, Logger: slog.New(slog.NewTextHandler(p.logs, nil))})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -1077,7 +1079,14 @@ func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 	p, other := f.running(), f.pod()
 	cookie, phone := p.start(t, p.user()), p.start(t, p.user())
 	s := p.mustLookup(t, cookie)
-	p.way.hold()
+	// The answer to what ends the sessions, and everything after it.
+	var once sync.Once
+	f.server.Server().SetPreHook(func(_ *server.Peer, command string, _ ...string) bool {
+		if command == "EXEC" {
+			once.Do(p.way.hold)
+		}
+		return false
+	})
 	w := httptest.NewRecorder()
 	if err := p.m.EndEverywhere(w, request(http.MethodPost, cookie), s); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("without an answer: %v, want ErrUnavailable", err)
@@ -1086,6 +1095,7 @@ func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 		t.Error("the cookie is cleared, and nothing is confirmed")
 	}
 	wantSession(t, "it did happen", other, phone, ErrNoSession)
+	f.server.Server().SetPreHook(nil)
 	p.way.release()
 	if err := p.m.EndEverywhere(w, request(http.MethodPost, cookie), s); err != nil {
 		t.Errorf("trying again: %v", err)

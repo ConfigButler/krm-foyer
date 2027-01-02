@@ -65,6 +65,11 @@ type records struct {
 	// connection for each. So whoever waits for others to finish waits here, in the order they
 	// came, and is not taken for a store that hangs.
 	asking, writing chan struct{}
+	// askingTokens is asking for questions of API servers about tokens: a crowd of one kind does
+	// not keep the other waiting. lifetime is how long a token lasts at most, and zero if nobody
+	// asks about tokens.
+	askingTokens chan struct{}
+	lifetime     time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]*known
@@ -82,6 +87,7 @@ type records struct {
 	// unwritable is that the store did not take a write, and has not taken all since.
 	unwritable bool
 	waiting    map[sessionstore.ID]removal
+	tokens     map[tokenKey]*knownToken
 }
 
 // known is what is known about one session.
@@ -101,6 +107,7 @@ type known struct {
 	end        line[struct{}]
 	everywhere line[struct{}]
 	list       line[listed]
+	clients    line[[]sessionstore.Client]
 }
 
 // line is what one session wants of the store, of one kind: one call is under way at most, and
@@ -173,6 +180,7 @@ func newRecords(cfg Config, now func() time.Time) *records {
 	}
 	return &records{store: cfg.Store, now: now, logger: logger, metrics: cfg.Metrics,
 		wake: make(chan struct{}, 1), asking: make(chan struct{}, sessionstore.Questions), writing: make(chan struct{}, sessionstore.Writes),
+		askingTokens: make(chan struct{}, sessionstore.Questions), lifetime: cfg.TokenLifetime, tokens: map[tokenKey]*knownToken{},
 		sessions: map[string]*known{}, everywhere: map[sessionstore.Person]time.Time{}, waiting: map[sessionstore.ID]removal{}}
 }
 
@@ -341,7 +349,7 @@ func (rs *records) used(ctx context.Context, s Session, rec sessionstore.Record)
 
 // began records s, which begins now, on device.
 func (rs *records) began(ctx context.Context, s Session, device string) error {
-	id, now := recordID(s), rs.now()
+	id, now := rs.withToken(s), rs.now()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	select {
@@ -362,6 +370,7 @@ func (rs *records) began(ctx context.Context, s Session, device string) error {
 		return ErrUnavailable
 	}
 	rs.saw(rs.known(s), start, now)
+	rs.openToken(id)
 	return nil
 }
 
@@ -376,15 +385,20 @@ func (rs *records) saw(k *known, start, asked time.Time) {
 
 // end ends sessions: here at once, and in the store if it can be reached. It reports
 // whether the store has it too. What it does not have, run and finish go on trying to
-// write.
-func (rs *records) end(sessions []Session) (confirmed bool) {
+// write. Their tokens end with them, but for the token of kept, which a session has that goes on.
+func (rs *records) end(sessions []Session, kept Session) (confirmed bool) {
 	until := time.Now().Add(writeTimeout)
 	var ends []*call[struct{}]
+	goesOn := rs.withToken(kept).Token
 	rs.mu.Lock()
 	for _, s := range sessions {
-		k, id := rs.known(s), recordID(s)
+		k, id := rs.known(s), rs.withToken(s)
 		k.ended = true
-		rs.wait(id, removal{expires: s.Expires, logout: true})
+		if id.Token == goesOn {
+			id.Token = sessionstore.Token{}
+		}
+		rs.endToken(id)
+		rs.wait(id, removal{expires: rs.lasts(s, id), logout: true})
 		ends = append(ends, join(rs, &k.end, rs.writing, func() (struct{}, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 			defer cancel()
@@ -427,6 +441,11 @@ func (rs *records) endAll(s Session) error {
 		for _, k := range rs.sessions {
 			if k.person == person {
 				k.seen = time.Time{}
+			}
+		}
+		for key, t := range rs.tokens {
+			if key.person == person {
+				t.seen = time.Time{}
 			}
 		}
 		return struct{}{}, nil
@@ -497,13 +516,7 @@ func (rs *records) readList(person sessionstore.Person) (listed, error) {
 
 // known is what is known about s. rs.mu is held.
 func (rs *records) known(s Session) *known {
-	now := rs.now()
-	if now.Sub(rs.swept) >= time.Minute {
-		rs.swept = now
-		maps.DeleteFunc(rs.sessions, func(_ string, k *known) bool { return !now.Before(k.expires) })
-		// No answer takes that long.
-		maps.DeleteFunc(rs.everywhere, func(_ sessionstore.Person, at time.Time) bool { return time.Since(at) > time.Minute })
-	}
+	rs.sweep()
 	id := recordID(s)
 	k := rs.sessions[id.Handle]
 	if k == nil {
@@ -511,6 +524,19 @@ func (rs *records) known(s Session) *known {
 		rs.sessions[id.Handle] = k
 	}
 	return k
+}
+
+// sweep forgets what has expired, once a minute. rs.mu is held.
+func (rs *records) sweep() {
+	now := rs.now()
+	if now.Sub(rs.swept) < time.Minute {
+		return
+	}
+	rs.swept = now
+	maps.DeleteFunc(rs.sessions, func(_ string, k *known) bool { return !now.Before(k.expires) })
+	maps.DeleteFunc(rs.tokens, func(_ tokenKey, k *knownToken) bool { return !now.Before(k.expires) })
+	// No answer takes that long.
+	maps.DeleteFunc(rs.everywhere, func(_ sessionstore.Person, at time.Time) bool { return time.Since(at) > time.Minute })
 }
 
 // answers notes that the store answered a question that was asked then. rs.mu is held.
@@ -718,6 +744,19 @@ func (rs *records) probe(ctx context.Context) bool {
 		rs.logger.Info("the session store can be reached again")
 	}
 	rs.metrics.StoreReachable(true)
+	if rs.lifetime > 0 {
+		// The store may have lost its data since. Until this is there again, it accounts for no
+		// token of before.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+			defer cancel()
+			if err := rs.store.BeginTokens(ctx); err != nil {
+				rs.mu.Lock()
+				defer rs.mu.Unlock()
+				rs.unwritten(err)
+			}
+		}()
+	}
 	return true
 }
 

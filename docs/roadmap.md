@@ -7,7 +7,8 @@ documents say what krm-foyer does today; git has what was done when.
 get past it against a real API server and Dex: the token never reaches the page, Kubernetes alone
 decides access, and nothing falls back to krm-foyer's service account. [Testing](testing.md)
 describes them. The chart installs one replica unless told otherwise, a session lasts no longer than
-its ID token, and a logout ends a copied cookie only with [Valkey](session-store.md).
+its ID token, and a logout ends a copied cookie only with [Valkey](session-store.md). With the
+[token webhook](token-webhook.md) it ends the token at the API server as well.
 
 **An item leaves this page when its test exists and passes**, not when its code does. A security
 item needs a test that tries to get past the boundary. A design or a pending spec is not evidence.
@@ -84,6 +85,13 @@ With [sessions in Valkey](session-store.md):
 
 - [ ] A failover of a replicated Valkey, measured: how long krm-foyer notices it, and whether a logout
       just before it can be lost
+
+With [the token webhook](token-webhook.md):
+
+- [ ] End a `kubectl get --watch` that was open at a sign-out. The API server does not ask again, so this
+      takes something that cuts the connection
+- [ ] A kcp that refuses an ended token also while no krm-foyer answers. That is kcp's to offer, as
+      Kubernetes does with `failurePolicy: Deny`
 
 With [the list of sessions](design.md#your-own-sessions), to decide on:
 

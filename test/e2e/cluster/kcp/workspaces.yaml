@@ -1,7 +1,8 @@
 # The customers' workspaces, applied to kcp's root workspace. Each has a type of its own,
 # because in kcp the type is what says whose logins a workspace trusts:
 #
-#   acme     Dex, krm-foyer's issuer. Alice is acme:alice@example.com there.
+#   acme     Dex, krm-foyer's issuer. Alice is acme:alice@example.com there, and with kubectl
+#            acme-kubectl:alice@example.com.
 #   globex   Dex too. The same Alice, with the same token, is globex:alice@example.com.
 #   initech  another issuer only: a customer with a login of its own. Dex's tokens are nobody.
 #
@@ -17,17 +18,43 @@ spec:
   jwt:
     - issuer:
         url: https://dex.localhost:5556
-        audiences: [krm-foyer]
+        audiences: [krm-foyer, kubectl]
+        audienceMatchPolicy: MatchAny
         certificateAuthority: |
           FIXTURE_CA_PEM
+      claimValidationRules:
+        # With an expression that reads claims.email, kcp wants one about email_verified too.
+        - expression: "has(claims.email_verified) && type(claims.email_verified) == bool && claims.email_verified"
+          message: "email_verified must be the boolean true"
+        # As long as krm-foyer's token webhook remembers a sign-out (docs/token-webhook.md).
+        - expression: "has(claims.iat) && int(claims.exp) - int(claims.iat) <= 86400"
+          message: "the token lasts longer than krm-foyer's tokenLifetime, or does not say when it was issued"
       claimMappings:
-        username: { claim: email, prefix: "acme:" }
+        # A prefix per client, and none for a client that is neither, which refuses the token.
+        username:
+          expression: >-
+            {'krm-foyer': 'acme:', 'kubectl': 'acme-kubectl:'}[(has(claims.azp) ? (type(claims.azp) == string && claims.azp in (type(claims.aud) == string ? [claims.aud] : claims.aud) ? claims.azp : '') : (type(claims.aud) == string ? claims.aud : size(claims.aud) == 1 ? claims.aud[0] : ''))]
+            + claims.email
         groups: { claim: groups, prefix: "acme:" }
         extra:
           - key: configbutler.ai/claims/display-name
             valueExpression: "claims.?name.orValue('')"
           - key: configbutler.ai/claims/email
             valueExpression: "claims.?email.orValue('')"
+          # For krm-foyer's token webhook (docs/token-webhook.md). globex has none of them, so
+          # nobody can end a token there.
+          - key: configbutler.ai/token/issuer
+            valueExpression: >-
+              claims.iss
+          - key: configbutler.ai/token/subject
+            valueExpression: >-
+              claims.?sub.orValue('')
+          - key: configbutler.ai/token/client
+            valueExpression: >-
+              (has(claims.azp) ? (type(claims.azp) == string && claims.azp in (type(claims.aud) == string ? [claims.aud] : claims.aud) ? claims.azp : '') : (type(claims.aud) == string ? claims.aud : size(claims.aud) == 1 ? claims.aud[0] : ''))
+          - key: configbutler.ai/token/issued-at
+            valueExpression: >-
+              has(claims.iat) ? string(int(claims.iat)) : ''
 ---
 apiVersion: tenancy.kcp.io/v1alpha1
 kind: WorkspaceAuthenticationConfiguration

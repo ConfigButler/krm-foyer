@@ -21,6 +21,28 @@
 {{- if and $valkey.address (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail (printf "valkey.address needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" .Capabilities.KubeVersion.Version) }}
 {{- end }}
+{{- /* Absent in the same way. */}}
+{{- $webhook := .Values.tokenWebhook | default dict }}
+{{- if $webhook.enabled }}
+{{- if not $valkey.address }}
+{{- fail "tokenWebhook.enabled needs valkey.address, where krm-foyer keeps which tokens were ended (docs/token-webhook.md)" }}
+{{- end }}
+{{- if not (and $webhook.tls.secretName $webhook.clientCAConfigMap.name) }}
+{{- fail "tokenWebhook.enabled needs tokenWebhook.tls.secretName, the certificate it serves with, and tokenWebhook.clientCAConfigMap.name, the CA of the API servers' client certificates (docs/token-webhook.md)" }}
+{{- end }}
+{{- if and (eq $webhook.service.clusterIP "None") (ne $webhook.service.type "ClusterIP") }}
+{{- fail (printf "a tokenWebhook.service with clusterIP None cannot be a %s: an address of a node or a load balancer needs one of the cluster's behind it" $webhook.service.type) }}
+{{- end }}
+{{- /* Helm has no function that reads a duration. */}}
+{{- $units := dict "h" 3600.0 "m" 60.0 "s" 1.0 "ms" 0.001 "us" 0.000001 "µs" 0.000001 "ns" 0.000000001 }}
+{{- $seconds := 0.0 }}
+{{- range regexFindAll "[0-9.]+[a-zµ]+" $webhook.tokenLifetime -1 }}
+{{- $seconds = addf $seconds (mulf (regexFind "^[0-9.]+" . | float64) (get $units (regexFind "[a-zµ]+$" .))) }}
+{{- end }}
+{{- if lt $seconds 60.0 }}
+{{- fail (printf "tokenWebhook.tokenLifetime must be a minute at least, got %s: it is how long the issuer's ID tokens last" $webhook.tokenLifetime) }}
+{{- end }}
+{{- end }}
 {{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
 {{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}
 {{- end }}
@@ -107,6 +129,15 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- with $webhook }}
+            {{- if .enabled }}
+            - -webhook-listen=:8444
+            - -webhook-tls-cert-file=/etc/krm-foyer/webhook-tls/tls.crt
+            - -webhook-tls-key-file=/etc/krm-foyer/webhook-tls/tls.key
+            - -webhook-client-ca-file=/etc/krm-foyer/webhook-client-ca/ca.crt
+            - {{ printf "-webhook-token-lifetime=%s" .tokenLifetime | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $login }}
             - -login-config-file=/etc/krm-foyer/login/login.json
             {{- end }}
@@ -169,6 +200,10 @@ spec:
             - name: metrics
               containerPort: 9090
             {{- end }}
+            {{- if $webhook.enabled }}
+            - name: webhook
+              containerPort: 8444
+            {{- end }}
           {{- if $valkey.address }}
           lifecycle:
             # Serves on while the cluster stops sending this pod connections.
@@ -216,6 +251,14 @@ spec:
             {{- if $valkeyCA }}
             - name: valkey-ca
               mountPath: /etc/krm-foyer/valkey-ca
+              readOnly: true
+            {{- end }}
+            {{- if $webhook.enabled }}
+            - name: webhook-tls
+              mountPath: /etc/krm-foyer/webhook-tls
+              readOnly: true
+            - name: webhook-client-ca
+              mountPath: /etc/krm-foyer/webhook-client-ca
               readOnly: true
             {{- end }}
             {{- if $login }}
@@ -271,6 +314,19 @@ spec:
             name: {{ .tls.caConfigMap.name | quote }}
             items:
               - key: {{ .tls.caConfigMap.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+        {{- with $webhook }}
+        {{- if .enabled }}
+        - name: webhook-tls
+          secret:
+            secretName: {{ .tls.secretName | quote }}
+        - name: webhook-client-ca
+          configMap:
+            name: {{ .clientCAConfigMap.name | quote }}
+            items:
+              - key: {{ .clientCAConfigMap.key | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}

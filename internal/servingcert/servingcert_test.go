@@ -112,7 +112,7 @@ func (v *secretVolume) replace(p pair) {
 func (v *secretVolume) config(logs io.Writer, m *metrics.Metrics) Config {
 	return Config{
 		CertFile: filepath.Join(v.dir, "tls.crt"), KeyFile: filepath.Join(v.dir, "tls.key"),
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Metrics: m,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), Expires: m.TLSCertificateExpiry,
 	}
 }
 

@@ -319,6 +319,50 @@ jobs:
             docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs "deployment/$d" --tail=200 || true
           done
 
+  e2e-webhook:
+    name: E2E (webhook)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: ci-container
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Download CI image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-image
+          path: ${{ runner.temp }}
+      # Removed after loading: the tarball would otherwise hold a gigabyte of runner disk
+      # for the whole job.
+      - name: Load CI image
+        run: docker load -i "$RUNNER_TEMP/ci-image.tar" && rm -f "$RUNNER_TEMP/ci-image.tar"
+      # Its specs stop krm-foyer and Valkey, and its API server and kcp ask krm-foyer about every
+      # token. So it has a cluster of its own, with both kinds of API server.
+      - name: task test-e2e-webhook -- -v -ginkgo.v
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:$CI_WORKDIR" -w "$CI_WORKDIR" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            "$CI_IMAGE" bash -lc 'git config --global --add safe.directory "$PWD" && task test-e2e-webhook -- -v -ginkgo.v'
+      - name: API server log on failure
+        if: failure()
+        run: docker logs k3d-krm-foyer-e2e-server-0 2>&1 | tail -200
+      - name: kcp's pods and logs on failure
+        if: failure()
+        run: |
+          in_cluster() { docker exec k3d-krm-foyer-e2e-server-0 kubectl "$@" || true; }
+          in_cluster get pods -A
+          in_cluster -n kcp logs deployment/frontproxy-front-proxy --tail=100
+          # Without its audit events, which are on the same stream.
+          in_cluster -n kcp logs deployment/root-kcp --tail=2000 | grep -v '"kind":"Event"' | tail -100
+      - name: krm-foyer logs on failure
+        if: failure()
+        run: |
+          for d in krm-foyer krm-foyer-kcp; do
+            docker exec k3d-krm-foyer-e2e-server-0 kubectl -n krm-foyer logs "deployment/$d" --all-pods --tail=200 || true
+          done
+
   devcontainer:
     name: Validate Dev Container
     runs-on: ubuntu-latest

@@ -32,6 +32,21 @@ type openSessions struct {
 	Sessions []openSession `json:"sessions"`
 	// More is that there may be others. How many is not known without reading each of them.
 	More bool `json:"more"`
+	// Clients are the programs beside browsers that use a token of the user's own, the latest used
+	// first. It is there, if empty, when the API servers ask krm-foyer about tokens: then signing
+	// out everywhere ends theirs too. Without it nobody knows, and they go on.
+	Clients []openClient `json:"clients,omitzero"`
+}
+
+// openClient is a program that the user signed in with without krm-foyer, such as kubectl. Like
+// openSession it holds nothing that names the token.
+type openClient struct {
+	// Name is the client's ID at the issuer, and empty if the API server did not say.
+	Name string `json:"name"`
+	// SignedInAt is when its token was issued: one that it renews begins anew.
+	SignedInAt time.Time `json:"signedInAt"`
+	// LastUsedAt can be some minutes behind.
+	LastUsedAt time.Time `json:"lastUsedAt"`
 }
 
 // openSession is one of them. It holds nothing that names the session, in the store or
@@ -68,6 +83,16 @@ func (a *Auth) openSessions(ctx context.Context, s session.Session) (openSession
 	first.LastUsedAt = a.now().UTC()
 	copy(list.Sessions[1:], list.Sessions[:own])
 	list.Sessions[0] = first
+	clients, asked, err := a.cfg.Sessions.Clients(s)
+	if err != nil {
+		return openSessions{}, err
+	}
+	if asked {
+		list.Clients = make([]openClient, 0, len(clients))
+		for _, c := range clients {
+			list.Clients = append(list.Clients, openClient{Name: c.Client, SignedInAt: c.Issued.UTC(), LastUsedAt: c.Used.UTC()})
+		}
+	}
 	return list, nil
 }
 
@@ -117,6 +142,8 @@ type sessionsPage struct {
 	// cannot be reached.
 	Recorded bool
 	List     *openSessions
+	// Tokens is that signing out ends tokens at the API server too.
+	Tokens bool
 	// SignedInAt and EndsAt are this session's, as its cookie has them.
 	SignedInAt, EndsAt time.Time
 	// CSRFToken is the proof the forms carry.
@@ -125,7 +152,7 @@ type sessionsPage struct {
 
 // showSessions answers with the page, for s, which the request may use.
 func (a *Auth) showSessions(w http.ResponseWriter, r *http.Request, status int, s session.Session, problem string) {
-	page := sessionsPage{User: cmp.Or(s.Email, s.Subject), Problem: problem, Recorded: a.cfg.Sessions.Recorded(),
+	page := sessionsPage{User: cmp.Or(s.Email, s.Subject), Problem: problem, Recorded: a.cfg.Sessions.Recorded(), Tokens: a.cfg.Sessions.EndsTokens(),
 		SignedInAt: s.Issued.UTC(), EndsAt: s.Expires.UTC(), CSRFToken: s.CSRFToken}
 	if page.Recorded {
 		list, err := a.openSessions(r.Context(), s)
@@ -211,7 +238,7 @@ func (a *Auth) signOut(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			a.signOutRefused(w, r, err)
 		default:
-			pages.Render(w, http.StatusOK, "logged-out.html", loggedOutPage{Everywhere: true})
+			pages.Render(w, http.StatusOK, "logged-out.html", loggedOutPage{Everywhere: true, Tokens: a.cfg.Sessions.EndsTokens()})
 		}
 		return
 	}
@@ -294,6 +321,8 @@ type loggedOutPage struct {
 	Unconfirmed bool
 	// Everywhere is that every session of the person was ended.
 	Everywhere bool
+	// Tokens is that this ended the tokens of other programs too.
+	Tokens bool
 	// NobodyToAsk is that signing out everywhere was asked for without a session.
 	NobodyToAsk bool
 	// Unreadable is that the browser has a cookie that this process cannot open. Another may have

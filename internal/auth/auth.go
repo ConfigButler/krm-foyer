@@ -491,6 +491,10 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, errStore, t.ReturnTo, t.Params, "")
 		return
 	}
+	if errors.Is(err, session.ErrCannotEnd) {
+		// For whoever runs krm-foyer: nobody signs in with such tokens. It shows none of it.
+		a.logger.Warn("nobody signs in with this ID token while the token webhook is on", "err", err)
+	}
 	if err != nil {
 		a.fail(w, errIDToken, t.ReturnTo, t.Params, "")
 		return
@@ -602,7 +606,7 @@ func (a *Auth) Token(r *http.Request) (gate.Credential, *interruption.Interrupti
 			return gate.CauseSessionUnknown
 		}
 		return ""
-	}}, nil
+	}, SignedOut: func(ctx context.Context) bool { return a.cfg.Sessions.SignedOut(ctx, s) }}, nil
 }
 
 // refusal is the answer to a request the session manager did not let through. This

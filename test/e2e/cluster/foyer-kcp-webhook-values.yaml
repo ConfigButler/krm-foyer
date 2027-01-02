@@ -1,0 +1,21 @@
+# On top of foyer-values.yaml and foyer-kcp-values.yaml, for the specs labelled webhook alone
+# (webhook.sh): the krm-foyer in front of every kcp workspace records its sessions, and answers
+# kcp whether a token was ended.
+valkey:
+  address: valkey.valkey.svc:6379
+  # Sessions and tokens of its own, in the Valkey of the main krm-foyer.
+  keyPrefix: krm-foyer:kcp
+  auth:
+    username: krm-foyer
+    secretName: krm-foyer-valkey
+  tls:
+    caConfigMap:
+      name: krm-foyer-ca
+tokenWebhook:
+  enabled: true
+  tls:
+    secretName: krm-foyer-webhook-tls
+  clientCAConfigMap:
+    name: krm-foyer-webhook-client-ca
+  service:
+    clusterIP: None # so that kcp does not wait while there is no pod

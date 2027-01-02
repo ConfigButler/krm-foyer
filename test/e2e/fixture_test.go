@@ -336,7 +336,14 @@ func (f *fixture) mint(claims map[string]any) string {
 	for k, v := range claims {
 		payload[k] = v
 	}
-	signed := b64JSON(map[string]string{"alg": "RS256", "typ": "JWT", "kid": "e2e"}) + "." + b64JSON(payload)
+	text, err := json.Marshal(payload)
+	Expect(err).NotTo(HaveOccurred())
+	return f.sign(text)
+}
+
+// sign returns a token from the test issuer with these claims, as they are written.
+func (f *fixture) sign(claims []byte) string {
+	signed := b64JSON(map[string]string{"alg": "RS256", "typ": "JWT", "kid": "e2e"}) + "." + base64.RawURLEncoding.EncodeToString(claims)
 	digest := sha256.Sum256([]byte(signed))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, f.signingKey, crypto.SHA256, digest[:])
 	Expect(err).NotTo(HaveOccurred())

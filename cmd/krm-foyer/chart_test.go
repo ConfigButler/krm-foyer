@@ -502,6 +502,83 @@ func TestChartWithValkey(t *testing.T) {
 	}
 }
 
+// withWebhook are the values that the token webhook needs.
+var withWebhook = slices.Concat(withValkey, []string{"tokenWebhook.enabled=true", "tokenWebhook.tls.secretName=webhook-tls", "tokenWebhook.clientCAConfigMap.name=api-servers"})
+
+// API servers are answered only where that is turned on, on a port and a Service of their own.
+func TestChartWithATokenWebhook(t *testing.T) {
+	for name, set := range map[string][]string{"off": withValkey, "in an older release": append(slices.Clone(withValkey), "tokenWebhook=null")} {
+		r := render(t, nil, set...)
+		if got := parseRendered(t, r).webhook; got != nil || len(r.services) != 2 || len(r.container(t).Ports) != 2 {
+			t.Errorf("%s: %+v, %d Services", name, got, len(r.services))
+		}
+	}
+	r := render(t, nil, append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=90m", "tokenWebhook.clientCAConfigMap.key=clients.pem",
+		"tokenWebhook.service.type=NodePort", "tokenWebhook.service.clusterIP=10.43.0.7", "tokenWebhook.service.nodePort=30444", "tokenWebhook.service.annotations.a=b")...)
+	cfg := parseRendered(t, r)
+	if cfg.webhook == nil || cfg.webhook.listen != ":8444" || cfg.login.store.TokenLifetime != 90*time.Minute {
+		t.Fatalf("arguments %q", r.container(t).Args)
+	}
+	files := map[string]string{} // by the path that is mounted, where it comes from
+	for _, v := range r.deployment.Spec.Template.Spec.Volumes {
+		for _, m := range r.container(t).VolumeMounts {
+			switch {
+			case m.Name != v.Name:
+			case v.Secret != nil && len(v.Secret.Items) == 0:
+				files[m.MountPath+"/tls.crt"], files[m.MountPath+"/tls.key"] = v.Secret.SecretName, v.Secret.SecretName
+			case v.ConfigMap != nil && len(v.ConfigMap.Items) == 1:
+				files[m.MountPath+"/"+v.ConfigMap.Items[0].Path] = v.ConfigMap.Name + "/" + v.ConfigMap.Items[0].Key
+			}
+		}
+	}
+	if files[cfg.webhook.tlsCert] != "webhook-tls" || files[cfg.webhook.tlsKey] != "webhook-tls" || files[cfg.webhook.clientCA] != "api-servers/clients.pem" {
+		t.Errorf("the files are %v, and the arguments %+v", files, *cfg.webhook)
+	}
+	i := slices.IndexFunc(r.services, func(s corev1.Service) bool { return s.Name == "krm-foyer-webhook" })
+	if i < 0 {
+		t.Fatal("no Service for the webhook")
+	}
+	s := r.services[i]
+	if s.Spec.Type != corev1.ServiceTypeNodePort || s.Spec.ClusterIP != "10.43.0.7" || s.Annotations["a"] != "b" || len(s.Spec.Ports) != 1 ||
+		s.Spec.Ports[0].Port != 443 || s.Spec.Ports[0].NodePort != 30444 || s.Spec.Ports[0].TargetPort.StrVal != "webhook" {
+		t.Errorf("the Service is %+v", s.Spec)
+	}
+	// Without an address of its own, its name stands for the pods: whoever asks uses their port.
+	headless := render(t, nil, append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None")...)
+	i = slices.IndexFunc(headless.services, func(s corev1.Service) bool { return s.Name == "krm-foyer-webhook" })
+	if p := containerPort(t, headless, "webhook"); i < 0 || headless.services[i].Spec.ClusterIP != "None" || headless.services[i].Spec.Ports[0].Port != p {
+		t.Errorf("the headless Service is %+v, and the pod's port %d", headless.services, p)
+	}
+	for _, s := range r.services {
+		if s.Name != "krm-foyer-webhook" && slices.ContainsFunc(s.Spec.Ports, func(p corev1.ServicePort) bool {
+			return p.TargetPort.StrVal == "webhook" || p.TargetPort.IntVal == 8444
+		}) {
+			t.Errorf("the Service %s leads to the webhook too", s.Name)
+		}
+	}
+}
+
+// Every lifetime that krm-foyer takes, the chart takes too.
+func TestChartTakesALifetime(t *testing.T) {
+	for lifetime, want := range map[string]time.Duration{"60s": time.Minute, "1m": time.Minute, "0.5h": 30 * time.Minute, "1h30m": 90 * time.Minute, "90000ms": 90 * time.Second} {
+		if got := parseRendered(t, render(t, nil, append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime="+lifetime)...)).login.store.TokenLifetime; got != want {
+			t.Errorf("%s is %v, want %v", lifetime, got, want)
+		}
+	}
+}
+
+// containerPort is the port of the pod that has name.
+func containerPort(t *testing.T, r rendered, name string) int32 {
+	t.Helper()
+	for _, p := range r.container(t).Ports {
+		if p.Name == name {
+			return p.ContainerPort
+		}
+	}
+	t.Fatalf("no port %q", name)
+	return 0
+}
+
 // Rechecks can be turned off with the chart too.
 func TestChartTurnsRechecksOff(t *testing.T) {
 	values := filepath.Join(t.TempDir(), "values.yaml")
@@ -571,6 +648,20 @@ func TestChartRefusesValues(t *testing.T) {
 		"TLS that is not checked":      {[]string{"valkey.tls.insecureSkipVerify=true"}, "insecureSkipVerify"},
 		"a CA without TLS": {[]string{"valkey.address=valkey:6379", "valkey.auth.secretName=valkey", "valkey.tls.enabled=false",
 			"valkey.tls.caConfigMap.name=ca"}, "of no use with valkey.tls.enabled=false"},
+		"a webhook without Valkey": {[]string{"tokenWebhook.enabled=true", "tokenWebhook.tls.secretName=a", "tokenWebhook.clientCAConfigMap.name=b"},
+			"tokenWebhook.enabled needs valkey.address"},
+		"a webhook without a certificate":  {append(slices.Clone(withWebhook), "tokenWebhook.tls.secretName="), "needs tokenWebhook.tls.secretName"},
+		"a webhook without a client CA":    {append(slices.Clone(withWebhook), "tokenWebhook.clientCAConfigMap.name="), "tokenWebhook.clientCAConfigMap.name"},
+		"a lifetime without a unit":        {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=24"), "/tokenWebhook/tokenLifetime"},
+		"a webhook's address that is none": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=none"), "/tokenWebhook/service/clusterIP"},
+		"a headless webhook at a node port": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None", "tokenWebhook.service.type=NodePort"),
+			"clusterIP None cannot be a NodePort"},
+		"a headless webhook behind a load balancer": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None", "tokenWebhook.service.type=LoadBalancer"),
+			"clusterIP None cannot be a LoadBalancer"},
+		"a lifetime of nothing":             {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0s"), "tokenLifetime must be a minute at least"},
+		"a lifetime under a minute":         {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=59s"), "tokenLifetime must be a minute at least"},
+		"a lifetime in milliseconds":        {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0h0m900ms"), "tokenLifetime must be a minute at least"},
+		"a webhook's misspelt key":          {append(slices.Clone(withWebhook), "tokenWebhook.clientCA=x"), "clientCA"},
 		"no replicas":                       {[]string{"replicaCount=0"}, "/replicaCount"},
 		"fewer than no replicas":            {[]string{"replicaCount=-1"}, "/replicaCount"},
 		"a number of replicas in words":     {[]string{"replicaCount=two"}, "/replicaCount"},
@@ -810,6 +901,8 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 		"TLS":                  {[]string{"tls.secretName=tls", "networkPolicy.from=null"}, []rule{{8443, "null"}, {9090, "null"}}},
 		"metrics limited":      {[]string{"networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus"}, []rule{{8080, ingress}, {9090, `[{"podSelector":{"matchLabels":{"app":"prometheus"}}}]`}}},
 		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, ingress}}},
+		"a token webhook":      {withWebhook, []rule{{8080, ingress}, {9090, "null"}, {8444, "null"}}},
+		"a limited webhook":    {append(slices.Clone(withWebhook), "networkPolicy.webhookFrom[0].ipBlock.cidr=10.0.0.0/24"), []rule{{8080, ingress}, {9090, "null"}, {8444, `[{"ipBlock":{"cidr":"10.0.0.0/24"}}]`}}},
 		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, ingress}, {9090, "null"}}},
 		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, ingress}, {9090, "null"}}},
 		"turned off with TLS":  {[]string{"tls.secretName=tls", "networkPolicy.enabled=false"}, nil},

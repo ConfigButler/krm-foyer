@@ -105,6 +105,7 @@ var _ = Describe("krm-foyer's identity", Label("foyer"), func() {
 		assertAuditedAs(ctx, a.Marker, aliceK8sName, http.StatusCreated)
 
 		By("matching what the API server tells the user's own token directly")
+		alice = alice.later(ctx)
 		direct := fx.direct(ctx, alice.token, http.MethodPost, "/apis/authentication.k8s.io/v1/selfsubjectreviews",
 			[]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`))
 		var review struct {
@@ -120,8 +121,8 @@ var _ = Describe("krm-foyer's identity", Label("foyer"), func() {
 		var got, want any
 		Expect(json.Unmarshal(viaFoyer.UserInfo, &got)).To(Succeed())
 		Expect(json.Unmarshal(review.Status.UserInfo, &want)).To(Succeed())
-		setAsideCredentialID(got)
-		setAsideCredentialID(want)
+		setAsideToken(got, alice.sessionToken(ctx, "krm-foyer"))
+		setAsideToken(want, alice.token)
 		Expect(got).To(Equal(want))
 
 		By("naming the session's own token, as the API server audited it")

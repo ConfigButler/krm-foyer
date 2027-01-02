@@ -100,7 +100,9 @@ export async function requireSession() {
 /**
  * Where this user is signed in: {sessions, more}. Each session is {current, device,
  * signedInAt, lastUsedAt, endsAt}, this browser's first and then the latest; device is such
- * as 'Firefox on Linux'. There are at most 100 of them, and more says that there may be others. It
+ * as 'Firefox on Linux'. There are at most 100 of them, and more says that there may be others.
+ * Where the API server asks krm-foyer about tokens there is clients too: the other programs with a
+ * token of this user, such as kubectl, each {name, signedInAt, lastUsedAt}, the latest used first. It
  * is an error without a session, where session() says sessionsRecorded: false, and while krm-foyer
  * cannot reach its record. krm-foyer has a page that shows the same: /auth/sessions.
  */

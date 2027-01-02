@@ -134,6 +134,44 @@ func TestParseConfigValkey(t *testing.T) {
 	}
 }
 
+// API servers can ask about tokens only where they are told to, and with all that it takes.
+func TestParseConfigWebhook(t *testing.T) {
+	secret := files(map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "right-secret"})
+	flags := []string{"-webhook-listen", ":8444", "-webhook-tls-cert-file", "/cert", "-webhook-tls-key-file", "/key", "-webhook-client-ca-file", "/clients"}
+	parse := func(base []string, args ...string) (config, error) {
+		return parseConfig(append(append(slices.Clone(base), "-valkey-tls=false"), args...), secret, io.Discard)
+	}
+	cfg, err := parse(valkeyArgs)
+	if err != nil || cfg.webhook != nil || cfg.login.sessions.TokenLifetime != 0 || cfg.login.store.TokenLifetime != 0 {
+		t.Fatalf("without the flags: %+v, %v", cfg.webhook, err)
+	}
+	cfg, err = parse(valkeyArgs, flags...)
+	if err != nil || cfg.webhook == nil || *cfg.webhook != (webhookConfig{":8444", "/cert", "/key", "/clients"}) ||
+		cfg.login.sessions.TokenLifetime != 24*time.Hour || cfg.login.store.TokenLifetime != 24*time.Hour {
+		t.Fatalf("with them: %+v, %v", cfg.webhook, err)
+	}
+	cfg, err = parse(valkeyArgs, append(slices.Clone(flags), "-webhook-token-lifetime", "1h")...)
+	if err != nil || cfg.login.sessions.TokenLifetime != time.Hour || cfg.login.store.TokenLifetime != time.Hour {
+		t.Fatalf("with a lifetime: %v", err)
+	}
+	refused := func(what, says string, base []string, args ...string) {
+		t.Helper()
+		if _, err := parse(base, args...); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v, want an error with %q", what, err, says)
+		}
+	}
+	refused("no session store", "-valkey-address", loginArgs, flags...)
+	for i := 0; i < len(flags); i += 2 {
+		refused("without "+flags[i], "go together", valkeyArgs, slices.Delete(slices.Clone(flags), i, i+2)...)
+	}
+	refused("the browsers' address", "of its own", valkeyArgs, append(slices.Clone(flags), "-listen", ":8444")...)
+	refused("the metrics' address", "of its own", valkeyArgs, append(slices.Clone(flags), "-metrics-listen", ":8444")...)
+	refused("no lifetime", "-webhook-token-lifetime", valkeyArgs, append(slices.Clone(flags), "-webhook-token-lifetime", "0")...)
+	if _, err := parseConfig(flags, secret, io.Discard); err == nil || !strings.Contains(err.Error(), "sign-in flags") {
+		t.Errorf("without signing in: %v", err)
+	}
+}
+
 // Shared watches are off unless asked for, and take the resources and the token
 // file they are given, with the request rate's default.
 func TestParseConfigSharedWatches(t *testing.T) {

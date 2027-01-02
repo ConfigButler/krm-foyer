@@ -53,6 +53,11 @@ var ErrNoSession = errors.New("no session")
 // ErrTooLarge means a login's session does not fit in its cookie.
 var ErrTooLarge = errors.New("the session does not fit in a cookie")
 
+// ErrCannotEnd means that a login's token does not say what an API server would call it by. Whoever
+// signed out could go on with it, so nobody signs in with it. The error says what is missing, and
+// nothing that is in the token.
+var ErrCannotEnd = errors.New("signing out could not end its token")
+
 // Session is what krm-foyer knows about a signed-in user, all of it in their cookie.
 type Session struct {
 	// Issuer, Subject and Email identify the user as the issuer named them. They are
@@ -94,6 +99,9 @@ type Config struct {
 	// Store records the open sessions. Nil records none: then a logout does not reach a
 	// copy of the cookie. With one, somebody has to call Run.
 	Store *sessionstore.Store
+	// TokenLifetime is how long the issuer's tokens last at most, for a process that answers API
+	// servers (Token). The Store has the same. Zero for one that does not.
+	TokenLifetime time.Duration
 	// Logger hears that the store cannot be reached. Nil logs nothing.
 	Logger *slog.Logger
 	// Metrics counts the cookies that name a key not in Keys, and what the store answers.
@@ -124,6 +132,9 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.AbsoluteTimeout <= 0 {
 		return nil, fmt.Errorf("the session timeout must be positive, got %v", cfg.AbsoluteTimeout)
+	}
+	if cfg.TokenLifetime != 0 && cfg.Store == nil {
+		return nil, errors.New("nobody can be told which tokens were ended without a session store")
 	}
 	now := cfg.Now
 	if now == nil {
@@ -183,9 +194,9 @@ func serializeOrigin(raw string) (string, error) {
 // Start begins a session for s after a login, and sets its cookie on w. It always
 // issues a new ID and CSRF token, so a cookie the browser held before login, its own
 // or one planted in it, never becomes the signed-in one; that cookie's session is ended, as
-// End does. It answers ErrTooLarge when the session does not fit in a cookie, and
-// ErrUnavailable when the store could not record it. On any error it sets no cookie and
-// ends nothing.
+// End does. It answers ErrTooLarge when the session does not fit in a cookie, ErrUnavailable
+// when the store could not record it, and ErrCannotEnd when API servers ask about tokens and
+// could not be told that this one has ended. On any error it sets no cookie and ends nothing.
 func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error {
 	now := m.now().Truncate(time.Second)
 	if s.IDToken == "" || !now.Before(s.TokenExpiry) {
@@ -200,6 +211,11 @@ func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error
 	if !now.Before(s.Expires) {
 		return errors.New("login produced a token that expires within the second")
 	}
+	if m.EndsTokens() {
+		if err := canEnd(s); err != nil {
+			return fmt.Errorf("%w: %w", ErrCannotEnd, err)
+		}
+	}
 	value, err := m.seal(s)
 	if err != nil {
 		return err
@@ -210,7 +226,7 @@ func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error
 			return err
 		}
 	}
-	m.endHeld(r)
+	m.endHeld(r, s)
 	http.SetCookie(w, cookie(value, int(s.Expires.Sub(now)/time.Second)))
 	return nil
 }
@@ -313,7 +329,7 @@ func (m *Manager) CheckEnd(r *http.Request) error {
 // unless the store is down, or a logout waits here: that may be the one of this browser.
 // Without a store it is never true: a copy stays a session until it expires.
 func (m *Manager) End(w http.ResponseWriter, r *http.Request) (confirmed bool) {
-	confirmed = m.endHeld(r)
+	confirmed = m.endHeld(r, Session{})
 	http.SetCookie(w, cookie("", -1))
 	return confirmed
 }
@@ -382,9 +398,9 @@ func (m *Manager) Watch(ctx context.Context, s Session) (live func(context.Conte
 const maxEnded = 4
 
 // endHeld ends the open responses of every session r's cookies hold, and the sessions
-// themselves, up to maxEnded. An expired one has nothing open, here or anywhere. Its answer is
-// End's.
-func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
+// themselves, up to maxEnded. An expired one has nothing open, here or anywhere, but its token may
+// outlast it. next is the session that begins in their place, if any. Its answer is End's.
+func (m *Manager) endHeld(r *http.Request, next Session) (confirmed bool) {
 	cookies := r.CookiesNamed(CookieName)
 	all := true
 	var live []Session
@@ -395,7 +411,7 @@ func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
 			continue
 		}
 		m.open.end(s.Handle())
-		if !m.now().Before(s.Expires) || slices.ContainsFunc(live, func(l Session) bool { return l.ID == s.ID }) {
+		if !m.now().Before(m.lasts(s)) || slices.ContainsFunc(live, func(l Session) bool { return l.ID == s.ID }) {
 			continue
 		}
 		if len(live) == maxEnded {
@@ -410,7 +426,15 @@ func (m *Manager) endHeld(r *http.Request) (confirmed bool) {
 	case len(cookies) == 0:
 		return m.records.settled()
 	}
-	return m.records.end(live) && all
+	return m.records.end(live, next) && all
+}
+
+// lasts is when nothing is left to end of s.
+func (m *Manager) lasts(s Session) time.Time {
+	if m.records == nil {
+		return s.Expires
+	}
+	return m.records.lasts(s, m.records.withToken(s))
 }
 
 // payload is a session as its cookie holds it. Times are Unix seconds.

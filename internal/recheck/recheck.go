@@ -121,6 +121,11 @@ func (c *Checker) Ask(ctx context.Context, cluster kubeapi.Cluster, cred gate.Cr
 	}
 	return c.answers.get(ctx, key(cluster.Server, cred.Token, q), c.timeout, func(ctx context.Context) error {
 		err := c.review(ctx, cluster.Server, cred.Token, q)
+		if (errors.Is(err, ErrDenied) || apierrors.IsForbidden(err)) && cred.HasSignedOut(ctx) {
+			// krm-foyer itself told the API server to refuse this token. What the user may read has
+			// not changed, and signing in again gives it back.
+			err = ErrTokenRefused
+		}
 		switch {
 		case err == nil || IsNo(err):
 		case apierrors.IsForbidden(err):

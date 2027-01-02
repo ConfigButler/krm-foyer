@@ -4,7 +4,8 @@ Without a store, a logout clears the browser's cookie, and a copy of that cookie
 session ends: up to 8 hours by default. With [Valkey](https://valkey.io), krm-foyer records which
 sessions are open. A logout removes the record, and from that moment **no pod accepts the cookie, or any
 copy of it**. Only a pod that cannot reach Valkey does not hear of it, and that lasts 10 minutes at most.
-Signing out [everywhere](design.md#your-own-sessions) has the same limit.
+Signing out [everywhere](design.md#your-own-sessions) has the same limit. To have a logout end the token
+at the API server as well, add [the token webhook](token-webhook.md).
 
 This page is for whoever runs it. [The design](design.md#sessions-in-valkey) is the contract: what is
 stored, when krm-foyer asks, and what each answer means. krm-foyer uses standard commands only, and is
@@ -102,7 +103,8 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
   a login fails only if both meet such a port. Measured on k3s: 1 connection in 100 went nowhere, which costs
   a login 1 second, and 1 login in 20,000 failed.
 - **If the data is lost,** everyone signs in again. A backup that is older than a logout brings that session
-  back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
+  back, for whoever has its cookie, and with the [token webhook](token-webhook.md) that session's token. So do
+  not restore one: an empty Valkey is safe.
 
 **When it answers and takes no writes,** everybody who is signed in goes on, nobody can sign in, and logouts
 wait as above: until it takes writes again, the other pods accept a copy of those cookies. **Do not replace
@@ -118,8 +120,8 @@ reason. Who is signed in hardly notices, as the 10 minutes cover it, and some lo
 faster disk; do not turn `appendfsync` down, which would bring ended sessions back after a crash.
 
 **How fast it has to be.** `krm_foyer_session_store_question_duration_seconds` shows it. Up to 0.2 seconds
-for each answer, everything works. From about 0.25 seconds a new pod does not become ready, as it has 5
-seconds for all that it tries. From about 0.45 seconds logins fail: one needs several answers within its 2
+for each answer, everything works, with the [token webhook](token-webhook.md) too. From about 0.25 seconds a
+new pod does not become ready, as it has 5 seconds for all that it tries. From about 0.45 seconds logins fail: one needs several answers within its 2
 seconds. Above 1 second it counts as down.
 
 **When only some connections hang,** as when a firewall or a Valkey that is full lets no new one through,

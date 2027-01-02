@@ -50,6 +50,20 @@ CA_PEM
           valueExpression: "claims.?name.orValue('')"
         - key: configbutler.ai/claims/email
           valueExpression: "claims.?email.orValue('')"
+        # What tells krm-foyer's token webhook which token it is asked about, with the
+        # credential-id that Kubernetes adds itself (docs/token-webhook.md).
+        - key: configbutler.ai/token/issuer
+          valueExpression: >-
+            claims.iss
+        - key: configbutler.ai/token/subject
+          valueExpression: >-
+            claims.?sub.orValue('')
+        - key: configbutler.ai/token/client
+          valueExpression: >-
+            (has(claims.azp) ? (type(claims.azp) == string && claims.azp in (type(claims.aud) == string ? [claims.aud] : claims.aud) ? claims.azp : '') : (type(claims.aud) == string ? claims.aud : size(claims.aud) == 1 ? claims.aud[0] : ''))
+        - key: configbutler.ai/token/issued-at
+          valueExpression: >-
+            has(claims.iat) ? string(int(claims.iat)) : ''
     claimValidationRules: &claimValidationRules
       # The client, as the username above reads it, must be one the cluster names.
       - expression: >-
@@ -63,6 +77,9 @@ CA_PEM
       # the string "true", and expects 401 for each.
       - expression: "has(claims.email_verified) && type(claims.email_verified) == bool && claims.email_verified"
         message: "email_verified must be the boolean true"
+      # krm-foyer's token webhook remembers a sign-out for a day (docs/token-webhook.md).
+      - expression: "has(claims.iat) && int(claims.exp) - int(claims.iat) <= 86400"
+        message: "the token lasts longer than krm-foyer's tokenLifetime, or does not say when it was issued"
     userValidationRules: &userValidationRules
       - expression: "!user.username.startsWith('system:')"
         message: "username must not use the Kubernetes system: prefix"

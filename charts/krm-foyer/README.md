@@ -142,7 +142,7 @@ auth:
     default: # the chart's own probes, and nobody else
       permissions: "resetchannels -@all +ping"
     krm-foyer:
-      permissions: "~krm-foyer:* resetchannels -@all +hello +watch +unwatch +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
+      permissions: "~krm-foyer:* resetchannels -@all +hello +watch +unwatch +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore +zremrangebyrank +zunionstore"
 ```
 
 `~krm-foyer:*` is `valkey.keyPrefix`. Two krm-foyers that share a Valkey each need a prefix and a user of
@@ -160,6 +160,27 @@ their own.
   Valkey's port. Valkey's policy must admit these pods.
 - **Setting `valkey.address` signs everyone out once,** and so does changing `keyPrefix`
   ([turning it on](../../docs/session-store.md#turning-it-on)).
+
+## Ended tokens at the API server
+
+With `tokenWebhook.enabled`, the API server can ask krm-foyer about each request whether its token was
+ended. Signing out then ends the token there too, and signing out everywhere ends those of `kubectl`. It
+needs [`valkey.address`](#sessions-in-valkey), and does nothing until the API server asks: [signing out at the
+API server too](../../docs/token-webhook.md) has all of it, for Kubernetes and for kcp.
+
+```yaml
+tokenWebhook:
+  enabled: true
+  tls: {secretName: krm-foyer-webhook-tls}   # for <release>-webhook.<namespace>.svc
+  clientCAConfigMap: {name: krm-foyer-webhook-client-ca}   # a CA for nothing else
+  tokenLifetime: 24h   # the longest your issuer's ID tokens last
+  service: {clusterIP: 10.43.0.213}   # free, in your Service range
+networkPolicy:
+  webhookFrom: []   # the API servers' addresses; empty admits everybody, and the certificate decides
+```
+
+The Service `<release>-webhook` has port 443. For kcp, set `service.clusterIP: None`, and use port 8444
+([why](../../docs/token-webhook.md#3-kcp-asks-krm-foyer)). Both certificates can be renewed without a restart.
 
 ## Several replicas
 

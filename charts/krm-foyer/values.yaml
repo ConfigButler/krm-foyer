@@ -73,6 +73,38 @@ valkey:
       name: ""
       key: ca.crt
 
+# A listener for API servers, which ask it about each request whether the token was ended. So
+# signing out of krm-foyer also ends the token at the API server, for a copy of it too, and
+# signing out everywhere ends those of kubectl and other programs. It only ever denies, and needs
+# valkey.address. It does nothing until the API server is configured to ask: how, for Kubernetes
+# and for kcp, is in docs/token-webhook.md. Turn it on here before that, in an upgrade of its own.
+tokenWebhook:
+  enabled: false
+  # A kubernetes.io/tls Secret with the certificate it serves. Required. A renewed one is served
+  # without a restart.
+  tls:
+    secretName: ""
+  # A ConfigMap with the CA certificates (PEM) that sign the API servers' client certificates.
+  # Required. Whoever has a certificate of theirs may ask about anybody's tokens, so use a CA for
+  # nothing else, and never the cluster's own.
+  clientCAConfigMap:
+    name: ""
+    key: ca.crt
+  # How long the issuer's ID tokens last at most, a minute or more. One that was issued longer ago
+  # is refused.
+  tokenLifetime: 24h
+  # Its Service, <fullname>-webhook, on port 443, or on 8444 with clusterIP None.
+  service:
+    # ClusterIP, NodePort or LoadBalancer: what the API servers can reach.
+    type: ClusterIP
+    # A fixed address of the cluster's Service range. An API server on a control-plane node
+    # mostly cannot resolve the names of Services. Empty lets the cluster choose one. With None
+    # the Service's name stands for the pods that are ready: kcp needs that, or it can wait 30
+    # seconds with every request while there is no pod.
+    clusterIP: ""
+    nodePort: null
+    annotations: {}
+
 # Login options (docs/design.md, "Login parameters"). Empty sends the issuer nothing
 # extra, and /auth/session shows the name and groups claims.
 login:
@@ -120,11 +152,13 @@ tls:
 # A NetworkPolicy admitting traffic to krm-foyer's ports alone. With plain HTTP (no
 # tls.secretName), from must name the ingress's pods, as NetworkPolicyPeers: that hop
 # carries session cookies (docs/ingress.md). With TLS, empty admits the origin from
-# anywhere. metricsFrom limits who may scrape; empty admits anyone.
+# anywhere. metricsFrom limits who may scrape; empty admits anyone. webhookFrom limits who may
+# reach the token webhook; empty admits anyone, who still needs a client certificate.
 networkPolicy:
   enabled: true
   from: []
   metricsFrom: []
+  webhookFrom: []
 
 # Bounds on what one session, and one pod, may use (docs/bounds.md). Each one left
 # out keeps krm-foyer's own default, which `krm-foyer -h` prints.

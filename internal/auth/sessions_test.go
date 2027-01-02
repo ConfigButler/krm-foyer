@@ -40,8 +40,10 @@ func (h *harness) as(who person, userAgent string) *browser {
 	h.t.Helper()
 	w, r := httptest.NewRecorder(), httptest.NewRequestWithContext(h.t.Context(), http.MethodGet, "/auth/callback", nil)
 	r.Header["User-Agent"] = []string{userAgent}
+	now := h.clock.Now()
+	claims := map[string]any{"iss": who.issuer, "sub": who.subject, "aud": clientID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
 	if err := h.sessions.Start(w, r, session.Session{Issuer: who.issuer, Subject: who.subject,
-		IDToken: "token of " + who.subject, TokenExpiry: h.clock.Now().Add(time.Hour)}); err != nil {
+		IDToken: signJWT(h.t, h.issuer.key, claims), TokenExpiry: now.Add(time.Hour)}); err != nil {
 		h.t.Fatal(err)
 	}
 	b := h.browser()

@@ -97,9 +97,9 @@ server_cert valkey valkey.valkey.svc
   || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$E2E_DIR/issuer-signing.key" 2>/dev/null
 
 echo "== API server configuration"
-# The only files the API server needs from outside the cluster: whom to trust, and what
-# to audit. Indent the CA into the block scalar the authentication config leaves for it.
-cp "$here/audit-policy.yaml" "$E2E_DIR/apiserver/"
+# The only files the API server needs from outside the cluster: whom to trust, who decides, and
+# what to audit. Indent the CA into the block scalar the authentication config leaves for it.
+cp "$here/audit-policy.yaml" "$here/authorization-config.yaml" "$E2E_DIR/apiserver/"
 awk -v ca="$E2E_DIR/ca.crt" '
   $0 == "CA_PEM" { while ((getline line < ca) > 0) print "        " line; close(ca); next }
   { print }
@@ -131,6 +131,9 @@ if ! k3d cluster get "$CLUSTER_NAME" >/dev/null 2>&1; then
   # once they answer. Components the suite does not need are disabled; an unready
   # metrics-server also breaks full API discovery for its first minute.
   #
+  # The images are imported and in no registry, so the kubelet must not remove one while no
+  # container uses it, as it does by itself on a disk that is over 85% full: 100 turns that off.
+  #
   # k3d publishes the API server's port on every interface by default, through a load
   # balancer container. One server needs no load balancer, and the port goes to loopback
   # only (a random free one): the suite reaches the API server over the network.
@@ -140,12 +143,18 @@ if ! k3d cluster get "$CLUSTER_NAME" >/dev/null 2>&1; then
     --kubeconfig-update-default=false --kubeconfig-switch-context=false \
     --volume "$VOLUME:/etc/krm-foyer-e2e@server:0" \
     --k3s-arg "--disable=traefik,servicelb,metrics-server@server:0" \
+    --k3s-arg "--kubelet-arg=image-gc-high-threshold=100@server:0" \
     --k3s-arg "--kube-apiserver-arg=authentication-config=/etc/krm-foyer-e2e/authentication-config.yaml@server:0" \
+    --k3s-arg "--kube-apiserver-arg=authorization-config=/etc/krm-foyer-e2e/authorization-config.yaml@server:0" \
     --k3s-arg "--kube-apiserver-arg=audit-policy-file=/etc/krm-foyer-e2e/audit-policy.yaml@server:0" \
     --k3s-arg "--kube-apiserver-arg=audit-log-path=/etc/krm-foyer-e2e/audit.log@server:0" \
     --k3s-arg "--kube-apiserver-arg=audit-log-maxsize=50@server:0"
 elif [ "$(cat "$E2E_DIR/apiserver.hash" 2>/dev/null)" != "$apiserver_hash" ]; then
   echo "the API server's configuration changed; restarting it"
+  put_config
+  docker restart "$SERVER_CONTAINER" >/dev/null
+elif ! docker exec "$SERVER_CONTAINER" cat /etc/krm-foyer-e2e/authorization-config.yaml | cmp -s - "$E2E_DIR/apiserver/authorization-config.yaml"; then
+  echo "the API server asks krm-foyer's webhook since webhook.sh; restarting it without"
   put_config
   docker restart "$SERVER_CONTAINER" >/dev/null
 fi

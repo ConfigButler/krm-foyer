@@ -518,6 +518,25 @@ were opened at scattered times. A longer interval lowers it in proportion.
 What this does not cover is native watches in such numbers: they are asked about in the same
 way, from the gate rather than from krm-stream.
 
+## The token webhook
+
+An API server that [asks about tokens](token-webhook.md) has bounds of its own, and none is a setting:
+
+| Bound | | When it is reached |
+| --- | --- | --- |
+| One answer | 0.8 seconds, Valkey included | Denied, unless Valkey is down and the token was open less than 10 minutes ago |
+| One question | 1 MiB | Denied |
+| Questions to Valkey under way, per pod | 32, and apart from those of sessions | The rest wait, for as long as an answer may take |
+| Tokens a pod remembers, for when Valkey is down | 20,000 | The others are asked about all the same, and denied when Valkey is down |
+| Programs in a person's list | 20, and each is written at most once in 5 minutes | The one used longest ago goes. Signing out everywhere ends its token all the same |
+| Names of tokens that Valkey keeps per person, of those that API servers asked about | 1000 | The one that was issued longest ago goes. Signing out everywhere ends it all the same, by its time. It does not if the issuer's clock is more than 5 seconds ahead |
+
+**What it adds to a request,** by the API server's own clock
+(`apiserver_authorization_webhook_duration_seconds`), in the e2e fixture with Valkey behind it and about 1000
+requests a second: all of 1000 within 5 ms. The first use of a token is written down, which takes longer: 90 of
+100 within 25 ms. That needs CPU: with a limit of a tenth of one, 78 of 100 were within 5 ms, and with a
+Valkey that hangs every answer still came within a second. The chart sets no CPU limit.
+
 ## Left out: a bound on page size
 
 A Kubernetes list takes `limit`, the most items to return in one page; the API server
@@ -618,6 +637,9 @@ Names as scraped:
 | `krm_foyer_session_store_writable` | gauge | | 1 when Valkey takes writes, 0 from a write that it did not take until it takes them again. Absent without Valkey |
 | `krm_foyer_logouts_waiting` | gauge | | Logouts that Valkey could not be told of yet: until then, other pods accept a copy of those cookies. Absent without Valkey |
 | `krm_foyer_logouts_lost_total` | counter | | Logouts that still waited when krm-foyer stopped. It rises in a pod's last moment, so a scrape can miss it; the log has the number too |
+| `krm_foyer_token_webhook_answers_total` | counter | `result` | Answers to an API server that [asked about a token](token-webhook.md). "No opinion": `no_token`, `open`, or `presumed` while Valkey is down. "Denied": `ended`, `unaccounted` (from before the record of tokens, or too old), `unknown` (Valkey cannot say) or `invalid` (the question cannot be read) |
+| `krm_foyer_token_webhook_answer_duration_seconds` | histogram | | How long such an answer took. Every request to the API server with a person's token waits for one |
+| `krm_foyer_token_webhook_certificate_expiry_timestamp_seconds` | gauge | | When the certificate of the webhook expires, in seconds since 1970. Absent without the webhook |
 | `krm_foyer_interruptions_total` | counter | `reason` | Answers krm-foyer gave instead of the API server's, by the reason in the `Krm-Foyer-Interruption` header |
 | `krm_foyer_unknown_key_cookies_total` | counter | `cookie` | Cookies that name a key this krm-foyer does not have: a `session`, or a `login` in progress |
 | `krm_foyer_tls_certificate_expiry_timestamp_seconds` | gauge | | When the certificate being served expires, in seconds since 1970; absent when krm-foyer serves plain HTTP. See [a renewed certificate](ingress.md#a-renewed-certificate) |
@@ -719,3 +741,6 @@ Rules of thumb for tuning:
   can sign in, though everybody else goes on. Alert on `krm_foyer_logouts_waiting > 0` too, and do
   not replace the pods while it is: what waits in a pod that stops is lost. None of them names a
   session or a person.
+- **With the token webhook, alert on a steady `unknown` or `invalid`** in
+  `krm_foyer_token_webhook_answers_total`: people are refused at the API server, and not for what they did.
+  Alert on the certificate's expiry too.
