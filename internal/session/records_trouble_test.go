@@ -578,8 +578,9 @@ func TestASlowStore(t *testing.T) {
 }
 
 // One question runs out of time, and somebody who asked later has their answer, whatever it says.
-// That is one answer lost, and not a store that is down. The session goes on only where it was
-// seen.
+// That is one answer lost, and not a store that is down. Where the session was seen it goes on, and
+// where it was not, the request asks once more: with several pods, people come to one that never
+// saw them all the time.
 func TestOneLostAnswer(t *testing.T) {
 	for name, later := range map[string]func(t *testing.T, p pod, open, ended *http.Cookie){
 		"somebody with a session":       func(t *testing.T, p pod, open, _ *http.Cookie) { wantSession(t, "the other", p, open, nil) },
@@ -590,29 +591,79 @@ func TestOneLostAnswer(t *testing.T) {
 			f := newRecorded(t)
 			p, other := f.pod(), f.running()
 			p.m.records.reached.Store(true)
-			seen, unseen := p.start(t, p.user()), other.start(t, other.user())
+			seen, unseen, gone := p.start(t, p.user()), other.start(t, other.user()), other.start(t, other.user())
 			open, ended := p.start(t, p.bob()), other.start(t, other.bob())
 			other.end(ended)
+			other.end(gone)
 			p.way.hold()
 			got := map[string]chan error{}
-			for who, cookie := range map[string]*http.Cookie{"seen": seen, "unseen": unseen} {
+			for who, cookie := range map[string]*http.Cookie{"seen": seen, "unseen": unseen, "gone": gone} {
 				answer := make(chan error, 1)
 				got[who] = answer
 				go func() { _, err := p.lookup(cookie); answer <- err }()
 			}
 			// The second attempts are held too.
-			eventually(t, "both are asked twice", func() bool { return p.way.holds() >= 4 })
+			eventually(t, "each is asked twice", func() bool { return p.way.holds() >= 6 })
 			release := p.way.part()
 			defer release()
 			later(t, p, open, ended)
 			if err := <-got["seen"]; err != nil {
 				t.Errorf("a session it saw: %v", err)
 			}
-			if err := <-got["unseen"]; !errors.Is(err, ErrUnavailable) {
-				t.Errorf("a session it never saw: %v, want %v", err, ErrUnavailable)
+			if err := <-got["unseen"]; err != nil {
+				t.Errorf("a session it never saw: %v", err)
+			}
+			if err := <-got["gone"]; !errors.Is(err, ErrNoSession) {
+				t.Errorf("one it never saw, which ended elsewhere: %v, want %v", err, ErrNoSession)
 			}
 			if p.m.records.down || strings.Contains(p.logs.String(), "WARN") {
 				t.Errorf("a lost answer passes for a store that is down:\n%s", p.logs)
+			}
+		})
+	}
+}
+
+// The answers about one session get lost each time, while the store answers about everybody else. Who
+// comes with that session hears so within their patience, after as many questions as fit in it.
+func TestAnswersThatAreAlwaysLost(t *testing.T) {
+	for name, lose := range map[string]func(c *server.Peer){
+		"at once":  func(c *server.Peer) { c.Close() },
+		"too late": func(c *server.Peer) { time.Sleep(askTimeout + 200*time.Millisecond); c.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecorded(t)
+			p, other := f.running(), f.running()
+			unseen, fine := other.start(t, other.user()), other.start(t, other.bob())
+			handle := other.mustLookup(t, unseen).Handle()
+			f.server.Server().SetPreHook(func(c *server.Peer, command string, args ...string) bool {
+				if command != "GETRANGE" || !strings.HasSuffix(args[0], handle) {
+					return false
+				}
+				lose(c)
+				return true
+			})
+			start, done := time.Now(), make(chan struct{})
+			go func() {
+				defer close(done)
+				wantSession(t, "a session it never saw", p, unseen, ErrUnavailable)
+			}()
+			for waits := true; waits; {
+				wantSession(t, "another meanwhile", p, fine, nil)
+				select {
+				case <-done:
+					waits = false
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			if took := time.Since(start); took > patience+500*time.Millisecond {
+				t.Errorf("it waited %v", took)
+			}
+			if n := int(p.value(t, `krm_foyer_session_store_questions_total{result="failed"}`)); n < 2 || n > int(patience/askTimeout) {
+				t.Errorf("it was asked about %d times", n)
+			}
+			if strings.Contains(p.logs.String(), "WARN") {
+				t.Errorf("lost answers pass for a store that is down:\n%s", p.logs)
 			}
 		})
 	}

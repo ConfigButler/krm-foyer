@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -191,10 +192,31 @@ func recordID(s Session) sessionstore.ID {
 // request decides whether a request may use s: nil, ErrNoSession or ErrUnavailable. Its
 // question begins after the request came: the answer to one that is under way could be from
 // before a logout that is complete by now.
+//
+// An answer can get lost, or come too late, while the store answers others: then it is not down,
+// and the request asks again. That is for a session this process never saw. One that it saw
+// goes on without the answer (withoutStore).
 func (rs *records) request(ctx context.Context, s Session) error {
-	if decided, err := rs.withoutAsking(s); decided {
-		return err
+	until := time.Now().Add(patience)
+	for range patience / askTimeout {
+		if decided, err := rs.withoutAsking(s); decided {
+			return err
+		}
+		if err := rs.requestOnce(ctx, s, time.Until(until)); !errors.Is(err, errLost) {
+			return err
+		}
+		if ctx.Err() != nil {
+			break // nobody waits for it any more
+		}
 	}
+	return ErrUnavailable
+}
+
+// errLost is ErrUnavailable because a question got no answer.
+var errLost = fmt.Errorf("%w: no answer", ErrUnavailable)
+
+// requestOnce asks, and waits for no longer than patience.
+func (rs *records) requestOnce(ctx context.Context, s Session, patience time.Duration) error {
 	rs.mu.Lock()
 	q := rs.ask(s)
 	rs.mu.Unlock()
@@ -204,6 +226,9 @@ func (rs *records) request(ctx context.Context, s Session) error {
 		// elsewhere.
 		rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
 		return ErrUnavailable
+	}
+	if errors.Is(q.err, ErrUnavailable) {
+		return errLost
 	}
 	if q.err == nil && q.answer != nil {
 		rs.used(ctx, s, *q.answer)

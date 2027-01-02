@@ -809,15 +809,16 @@ succeeds.
 
 **How long Valkey may take.** A question gets 1 second, a login or a logout 2, the second attempt
 included. An answer that says no is an answer, and is not asked for again. A request waits longer than
-that second only for its turn, and 5 seconds at most. That is for a pod that has more to do than it has
+that second only for its turn, or to ask again after a lost answer (below), and 5 seconds at most. That is for a pod that has more to do than it has
 CPU for. Nobody waits that long for a Valkey that is down: once that is known, the whole queue goes on.
 The one request in 5 minutes that also writes when its session was last used waits for that too, 1 second
 at most.
 
 **Valkey counts as down** once a question fails: at once if the connection is refused, and after that
 second if nothing comes. The one exception is a question without an answer while Valkey has
-answered somebody who asked later. Then only that one answer is lost: its session goes on as in the
-table, and everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
+answered somebody who asked later. Then only that one answer is lost. If this pod saw the session open
+less than 10 minutes ago, it goes on. If not, as for everybody who comes to this pod for the first time, the request asks
+again, 5 times at most, and gets the 503 only after that. Everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
 after that, so it is found out within about a second however many ask, also if answers from before
 still come in; two at worst, if those had every turn.
 
