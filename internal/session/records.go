@@ -434,58 +434,61 @@ func (rs *records) endAll(s Session) error {
 	return nil
 }
 
-// listed is a person's open sessions, and how many there are.
+// listed is what the store lists of a person's open sessions, and how many there are.
 type listed struct {
 	open  []sessionstore.Open
 	total int
 }
 
 // list returns the open sessions of s's person, at most maxListed, and how many there are.
-// s is always among them. Others can have the same answer: nobody may change it.
+// s is always among them.
 func (rs *records) list(s Session) (open []sessionstore.Open, total int, err error) {
+	until := time.Now().Add(patience)
+	id := recordID(s)
 	rs.mu.Lock()
-	l := join(rs, &rs.known(s).list, rs.writing, func() (listed, error) { return rs.readList(s) })
+	l := join(rs, &rs.known(s).list, rs.writing, func() (listed, error) { return rs.readList(id.Person) })
 	rs.mu.Unlock()
 	if !l.wait(patience) || l.err != nil {
 		return nil, 0, ErrUnavailable
 	}
-	return l.answer.open, l.answer.total, nil
-}
-
-func (rs *records) readList(s Session) (listed, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
-	defer cancel()
-	id := recordID(s)
-	all, total, err := rs.store.List(ctx, id.Person, maxListed)
-	if err == nil && total > len(all) && !slices.ContainsFunc(all, func(o sessionstore.Open) bool { return o.Handle == id.Handle }) {
+	// Others can have the same answer: nobody may change it.
+	all, total := l.answer.open, l.answer.total
+	if total > len(all) && !slices.ContainsFunc(all, func(o sessionstore.Open) bool { return o.Handle == id.Handle }) {
+		// The list gave its turn back: a login must not wait for this question. It begins after
+		// the list, so it knows of every logout that the list knows of.
 		rs.mu.Lock()
 		own := rs.ask(s)
 		rs.mu.Unlock()
 		switch {
-		case !own.wait(patience):
-			err = ErrUnavailable
+		case !own.wait(time.Until(until)):
+			return nil, 0, ErrUnavailable
 		case own.answer != nil:
-			all = append(all[:min(len(all), maxListed-1)], sessionstore.Open{Handle: id.Handle, Record: *own.answer})
+			all = append(slices.Clone(all[:min(len(all), maxListed-1)]), sessionstore.Open{Handle: id.Handle, Record: *own.answer})
 		case !errors.Is(own.err, ErrNoSession):
-			err = ErrUnavailable
+			return nil, 0, ErrUnavailable
 		}
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	if err != nil {
-		rs.look()
-		return listed{}, err
-	}
-	l := listed{total: total}
 	for _, o := range all {
 		// Left out: what ended here, and waits to be written.
 		if k := rs.sessions[o.Handle]; k != nil && k.ended {
-			l.total--
+			total--
 			continue
 		}
-		l.open = append(l.open, o)
+		open = append(open, o)
 	}
-	return l, nil
+	return open, total, nil
+}
+
+func (rs *records) readList(person sessionstore.Person) (listed, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+	defer cancel()
+	all, total, err := rs.store.List(ctx, person, maxListed)
+	if err != nil {
+		rs.look()
+	}
+	return listed{open: all, total: total}, err
 }
 
 // known is what is known about s. rs.mu is held.

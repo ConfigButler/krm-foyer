@@ -976,6 +976,82 @@ func TestListsAreNotShared(t *testing.T) {
 	}
 }
 
+// A person has more sessions than a list names, and the older ones ask for one while every
+// question waits. Their lists take the turn of no login, and name only what is still open by
+// the time that they are complete.
+func TestListsThatWaitKeepNoLoginOut(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.pod(), f.pod()
+	var olds []Session
+	var cookies []*http.Cookie
+	for range sessionstore.Writes + 4 {
+		cookies = append(cookies, p.start(t, p.user()))
+		olds = append(olds, p.mustLookup(t, cookies[len(cookies)-1]))
+	}
+	f.advance(time.Minute)
+	young := p.start(t, p.user())
+	ended := p.mustLookup(t, young).Handle()
+	for range maxListed - 1 {
+		p.start(t, p.user())
+	}
+	rs := p.m.records
+	for range cap(rs.asking) {
+		rs.asking <- struct{}{}
+	}
+	type answer struct {
+		s    Session
+		open []sessionstore.Open
+		err  error
+	}
+	lists := make(chan answer)
+	for _, s := range olds {
+		go func() {
+			open, _, err := p.m.Sessions(t.Context(), s)
+			lists <- answer{s, open, err}
+		}()
+	}
+	eventually(t, "the lists wait for a question", func() bool {
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		n := 0
+		for _, k := range rs.sessions {
+			if k.question.next != nil {
+				n++
+			}
+		}
+		return n >= sessionstore.Writes
+	})
+	if err := p.m.Start(httptest.NewRecorder(), request(http.MethodGet), p.bob()); err != nil {
+		t.Errorf("a login of somebody else: %v", err)
+	}
+	// Meanwhile one that they have read about ends here, and one that asks for a list elsewhere.
+	if confirmed, _ := p.end(young); !confirmed {
+		t.Error("the logout here is not confirmed")
+	}
+	if confirmed, _ := other.end(cookies[0]); !confirmed {
+		t.Error("the logout elsewhere is not confirmed")
+	}
+	for range cap(rs.asking) {
+		<-rs.asking
+	}
+	names := func(open []sessionstore.Open, handle string) bool {
+		return slices.ContainsFunc(open, func(o sessionstore.Open) bool { return o.Handle == handle })
+	}
+	for range olds {
+		l := <-lists
+		switch {
+		case l.err != nil:
+			t.Errorf("a list: %v", l.err)
+		case len(l.open) == 0 || len(l.open) > maxListed:
+			t.Errorf("a list of %d", len(l.open))
+		case names(l.open, ended):
+			t.Error("a list names a session that ended here")
+		case names(l.open, l.s.Handle()) != (l.s.Handle() != olds[0].Handle()):
+			t.Error("a list leaves out the session that asks for it, or names it after it ended")
+		}
+	}
+}
+
 // Only the answer got lost. So it may have happened, and trying again succeeds.
 func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 	f := newRecorded(t)
