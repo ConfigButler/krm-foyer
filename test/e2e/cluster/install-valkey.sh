@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs Valkey into the e2e fixture, for the sessions of its main krm-foyer
 # (docs/session-store.md): the official chart with valkey-values.yaml, in a namespace of its
-# own. deploy-foyer.sh runs this. Safe to rerun: what Valkey holds stays.
+# own. deploy-foyer.sh runs this, and recheck.sh with the name of a values file to put on top.
+# Safe to rerun: what Valkey holds stays.
 set -euo pipefail
 
 # The chart gitops-reverser's e2e suite installs. The image is pinned in valkey-values.yaml.
@@ -41,9 +42,12 @@ kubectl -n valkey get secret valkey-users -o jsonpath='{.data.krm-foyer}' | base
 kubectl -n valkey create secret generic valkey-tls --from-file=server.crt="$E2E_DIR/tls/valkey.crt" \
   --from-file=server.key="$E2E_DIR/tls/valkey.key" --from-file=ca.crt="$E2E_DIR/ca.crt" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-# A new certificate restarts it.
-if ! helm upgrade --install valkey "$chart" --namespace valkey -f "$here/valkey-values.yaml" \
-  --set-string "podAnnotations.krm-foyer\.test/config-hash=$(cat "$E2E_DIR/tls/valkey.crt" "$E2E_DIR/ca.crt" | sha256sum | cut -c1-16)" \
+files=("$here/valkey-values.yaml") values=()
+for v in "$@"; do files+=("$here/$v"); done
+for v in "${files[@]}"; do values+=(-f "$v"); done
+# A new certificate restarts it, and so does a user who may do something else.
+if ! helm upgrade --install valkey "$chart" --namespace valkey "${values[@]}" \
+  --set-string "podAnnotations.krm-foyer\.test/config-hash=$(cat "$E2E_DIR/tls/valkey.crt" "$E2E_DIR/ca.crt" "${files[@]}" | sha256sum | cut -c1-16)" \
   --wait --timeout 3m >/dev/null; then
   kubectl -n valkey get pods,events >&2 || true
   kubectl -n valkey logs deployment/valkey --all-containers --tail=50 >&2 || true

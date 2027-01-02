@@ -1,0 +1,22 @@
+# On top of foyer-values.yaml and foyer-kcp-values.yaml, for the specs labelled recheck alone
+# (recheck.sh): the krm-foyer in front of every kcp workspace runs two pods, and takes calls to
+# check what is open now.
+replicaCount: 2
+valkey:
+  address: valkey.valkey.svc:6379
+  # Sessions and a channel of its own, in the Valkey of the main krm-foyer.
+  keyPrefix: krm-foyer:kcp
+  auth:
+    username: krm-foyer
+    secretName: krm-foyer-valkey
+  tls:
+    caConfigMap:
+      name: krm-foyer-ca
+recheck:
+  interval: 10m
+  calls:
+    enabled: true
+    tls:
+      secretName: krm-foyer-recheck-tls
+    clientCAConfigMap:
+      name: krm-foyer-recheck-client-ca

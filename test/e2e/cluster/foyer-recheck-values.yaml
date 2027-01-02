@@ -1,0 +1,11 @@
+# On top of foyer-values.yaml and foyer-valkey-values.yaml, for the specs labelled recheck alone
+# (recheck.sh): the main krm-foyer takes calls to check what is open now.
+recheck:
+  # So long that no check in a spec comes from the timer.
+  interval: 10m
+  calls:
+    enabled: true
+    tls:
+      secretName: krm-foyer-recheck-tls
+    clientCAConfigMap:
+      name: krm-foyer-recheck-client-ca

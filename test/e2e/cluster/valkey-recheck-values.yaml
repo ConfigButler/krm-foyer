@@ -1,0 +1,6 @@
+# On top of valkey-values.yaml, for the specs labelled recheck alone (recheck.sh): what krm-foyer's
+# user needs besides, for recheck.calls (docs/session-store.md). One channel for each krm-foyer.
+auth:
+  aclUsers:
+    krm-foyer:
+      permissions: "~krm-foyer:* resetchannels &krm-foyer:recheck &krm-foyer:kcp:recheck -@all +hello +watch +unwatch +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore +zremrangebyrank +zunionstore +publish +subscribe +ping"
