@@ -226,6 +226,7 @@ answer, it says so in a form the requester can read:
 | Path under `/k8s` that is not an [API route](#api-contract) | 404 | `Status`, reason `NotFound` | A page saying so | No |
 | Missing CSRF proof or cross-origin request | 403 | `Status` with reason `CSRFProofRequired` or `CrossOriginRequest`, never RBAC's `Forbidden` | A page saying so | No |
 | The user's access ended while the API server's answer was being fetched, and none of it was passed on yet: its [recheck](bounds.md#the-recheck) said no | 403 | `Status`, reason `AccessEnded`. Asked again, the API server gives its own 403 | A page saying so | Yes, and it is a read |
+| The same, and what the recheck heard is that the API server does not take the session's token any more, or that its person signed out | 401 | `Status`, reason `Unauthorized`. The helper calls it `signed-out`, so a page offers to sign in | A page with a **Sign in** link that returns to this URL | Yes, and it is a read |
 | Unsupported protocol or subresource | 501 | `Status` naming what is unsupported | A page saying so | No |
 | A `/stream/v1` request that is not a `GET` | 405 | `Status`, reason `MethodNotAllowed` | The same `Status`: only a `GET` is answered with a page | No |
 | A [bound](bounds.md) reached | 429 for the request rate, for concurrent requests and for streams open; 502 for a response known to exceed its size bound before it starts | `Status` naming the bound, with `Retry-After` for the request rate | A page saying so | No for a 429; yes for a 502 |
@@ -395,9 +396,15 @@ access can have it asked at once ([how to use it](live-access.md#a-call-to-check
 - **A call is about a username and a cluster, a cluster, or everybody.** The username is the one the
   API server gives, asked with the person's own token once an answer has been open for a second, and compared
   exactly. Until krm-foyer knows it, or if nobody can say, every call about that cluster is about that answer.
-- **No answer from before the call counts.** First the reused answers are forgotten, those under way too. Then
-  every matching open answer is asked about, an answer that is just being opened among them. If one is being asked
+- **No answer from before the call counts** for the checks that it leads to, also if it was still under way. Every
+  matching open answer is checked, an answer that is just being opened among them. If one is being asked
   about already, it is asked once more after that.
+- **It makes nobody else's answer too old.** One identity asks about all [shared streams](#shared-watches), at a limited
+  rate, and a question that waits too long ends its stream. So an opening and a turn of the timer go on reusing
+  the answers that there are, whatever is called. A stream that is opened within the time that an answer is reused, after a
+  call about its user, is queued for a check because of that call too. So is anything opened within a second of
+  it, since the API server may not have heard of the change. Up to 1000 calls are remembered for that; past it, they
+  are taken to have been about everybody.
 - **Twice: at once, and a second later,** for an API server that hears of a change later than the caller.
 - **Every pod hears it,** through a channel in Valkey. Messages are sealed with a key derived from the
   [session keys](#rotating-the-session-keys) for nothing else, and for the name of the channel. Each has its
@@ -409,8 +416,9 @@ access can have it asked at once ([how to use it](live-access.md#a-call-to-check
 - **The caller hears what is known.** If Valkey did not take the message, the pod that was called still does its part,
   and says that the others were not told.
 - **It is bounded.** One answer is checked once a second at most, and a pod checks at most 500 a second, whoever is
-  named first. [Shared streams](#shared-watches) take at most half of `-shared-watch-qps`. Calls that come
-  together are one message.
+  named first. While krm-foyer does not know whose an answer is, it does not go before the others: every name is about
+  it. [Shared streams](#shared-watches) take at most half of `-shared-watch-qps`, and one whose question
+  was just answered for another stream takes nothing. Calls that come together are one message.
 
 ## Login and sessions
 

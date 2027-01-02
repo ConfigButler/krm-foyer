@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
@@ -128,7 +129,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a := p.gate.AdmitRechecked(w, r, p.again(cluster, r.Method, path, r.URL.RawQuery))
+	var tokenRefused atomic.Bool // set before Begin says no
+	a := p.gate.AdmitRechecked(w, r, p.again(cluster, r.Method, path, r.URL.RawQuery, &tokenRefused))
 	if a == nil {
 		return
 	}
@@ -161,7 +163,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			if !a.Begin() {
-				return accessEnded()
+				return accessEnded(tokenRefused.Load())
 			}
 			if err := checkResponse(resp); err != nil {
 				return err
@@ -175,7 +177,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// are the allowlisted ones. How to answer depends on the browser's request.
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			if !a.Begin() {
-				err = accessEnded()
+				err = accessEnded(tokenRefused.Load())
 			}
 			if refused := p.upstreamError(r, cluster, err); refused != nil {
 				a.Interrupt(w, refused)
@@ -310,7 +312,14 @@ func heldBack(field, value string) *interruption.Interruption {
 
 // accessEnded is for a read that the API server let in, and said no to before any of its answer
 // was passed on. Asking again gets the API server's own refusal.
-func accessEnded() *interruption.Interruption {
+func accessEnded(tokenRefused bool) *interruption.Interruption {
+	if tokenRefused {
+		// As for any request without a session: signing in again gives a token that it takes.
+		return &interruption.Interruption{
+			Status: http.StatusUnauthorized, Reason: "Unauthorized",
+			Message: "the API server does not accept this session's token any more",
+		}
+	}
 	return &interruption.Interruption{
 		Status: http.StatusForbidden, Reason: "AccessEnded",
 		Message: "the API server says that you may not read this any more",

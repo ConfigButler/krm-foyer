@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/api/validate/content"
@@ -16,8 +18,9 @@ import (
 )
 
 // again is what the gate asks again about the answer to a request for path at cluster, as
-// CheckPath returned them: nil when it holds nothing to ask about.
-func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string) *gate.Recheck {
+// CheckPath returned them: nil when it holds nothing to ask about. It sets tokenRefused if the
+// answer is that the API server does not take the token.
+func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string, tokenRefused *atomic.Bool) *gate.Recheck {
 	every := p.recheck.Interval()
 	if every == 0 {
 		return nil
@@ -33,7 +36,11 @@ func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string) *gate
 			open = p.recheck.Opened(cluster, cred, recheck.OpenOptions{Wake: askNow})
 			return open.Close
 		},
-		Ask: func(ctx context.Context, _ gate.Credential) gate.Cause { return cause(open.Ask(ctx, q)) },
+		Ask: func(ctx context.Context, _ gate.Credential) gate.Cause {
+			err := open.Ask(ctx, q)
+			tokenRefused.Store(errors.Is(err, recheck.ErrTokenRefused))
+			return cause(err)
+		},
 	}
 }
 

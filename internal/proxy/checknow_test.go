@@ -95,11 +95,31 @@ func (l lateAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // A call that comes while an answer is being opened is about it too: the API server may have let
 // the request in before the change. As long as nothing of its answer was passed on, the browser
-// gets a 403, and no connection that breaks, which could be any trouble with the network.
+// gets a 403, and no connection that breaks, which could be any trouble with the network. If it is
+// the token that the API server does not take any more, it is the 401 that has a page offer to sign
+// in. Without an answer there is nothing to say, and the connection breaks.
 func TestACallDuringTheOpening(t *testing.T) {
-	for name, tc := range map[string]struct{ answers, http2 bool }{
-		"before the API server answers": {}, "before its answer is passed on": {answers: true},
-		"before the API server answers, HTTP/2": {http2: true}, "before its answer is passed on, HTTP/2": {true, true},
+	no := func(r *rechecktest.Reviews) { r.Allow(func(rechecktest.Review) bool { return false }) }
+	refused := func(r *rechecktest.Reviews) {
+		r.Instead(rechecktest.Status(http.StatusUnauthorized, "Unauthorized"))
+	}
+	failing := func(r *rechecktest.Reviews) {
+		r.Instead(rechecktest.Status(http.StatusInternalServerError, "InternalError"))
+	}
+	for name, tc := range map[string]struct {
+		answers, http2 bool
+		says           func(*rechecktest.Reviews)
+		code           int
+		reason         string
+	}{
+		"before the API server answers":          {false, false, no, 403, "AccessEnded"},
+		"before its answer is passed on":         {true, false, no, 403, "AccessEnded"},
+		"before the API server answers, HTTP/2":  {false, true, no, 403, "AccessEnded"},
+		"before its answer is passed on, HTTP/2": {true, true, no, 403, "AccessEnded"},
+		"a token that is refused":                {false, false, refused, 401, "Unauthorized"},
+		"a token that is refused, later":         {true, false, refused, 401, "Unauthorized"},
+		"no answer to the check":                 {false, false, failing, 0, ""},
+		"no answer to the check, later":          {true, false, failing, 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reviews, arrived := &rechecktest.Reviews{}, make(chan struct{})
@@ -146,15 +166,21 @@ func TestACallDuringTheOpening(t *testing.T) {
 				got <- a
 			}()
 			<-arrived
-			reviews.Allow(func(rechecktest.Review) bool { return false })
+			tc.says(reviews)
 			c.CheckNow("", "alice")
 			select {
 			case a := <-got:
+				if tc.code == 0 {
+					if a.err == nil {
+						t.Errorf("the browser is told %d %s, and nobody knows that", a.status, a.body)
+					}
+					return
+				}
 				if a.err != nil {
 					t.Fatalf("the browser is told nothing: %v", a.err)
 				}
-				if a.status != http.StatusForbidden || a.header.Get("Krm-Foyer-Interruption") != "AccessEnded" ||
-					!strings.Contains(string(a.body), `"reason":"AccessEnded"`) {
+				if a.status != tc.code || a.header.Get("Krm-Foyer-Interruption") != tc.reason ||
+					!strings.Contains(string(a.body), `"reason":"`+tc.reason+`"`) {
 					t.Errorf("%d %v %s", a.status, a.header, a.body)
 				}
 			case <-time.After(2 * time.Second):
