@@ -176,7 +176,8 @@ With the [chart](../charts/krm-foyer/README.md#calls-to-check-what-is-open):
 
 1. Make **a CA for the callers alone**. Whoever has a certificate of it may call. The chart and krm-foyer refuse the CA
    of the [token webhook](token-webhook.md): an API server has no business here, and your operator none there.
-2. Give krm-foyer a serving certificate for `<release>-recheck.<namespace>.svc`.
+2. Give krm-foyer a serving certificate for `krm-foyer-recheck.<namespace>.svc`. That is the Service's name for a release
+   `krm-foyer`; for a release `demo` it is `demo-krm-foyer-recheck`.
 3. With Valkey, give krm-foyer's user there [one channel more](session-store.md#calls-to-check-what-is-open).
    Until it has that, the log says so, and a call gets the 503.
 4. Set `recheck.calls`.

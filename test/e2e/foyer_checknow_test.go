@@ -125,13 +125,12 @@ func fates(open map[string]*stream) (all []*fate) {
 // stillOpen checks that none has ended, for a while.
 func stillOpen(all []*fate, during time.Duration, why string) {
 	GinkgoHelper()
-	end := time.After(during)
+	time.Sleep(during)
 	for _, f := range all {
 		select {
 		case <-f.done:
 			Fail(f.what + " ended " + why + ": " + f.s.read.String())
-		case <-end:
-			end = time.After(0)
+		default:
 		}
 	}
 }
@@ -490,6 +489,7 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 		mayUseChannels(false)
 		eventually(ctx, func() map[string]float64 { return fx.metricEach(c.release, callsListening) }).Should(HaveEach(0.0))
 
+		stillOpen(mine, 0, "before the call")
 		c.revoke()
 		called := time.Now()
 		Expect(c.checkNow(ctx, bobK8sName)).To(Equal(said{Code: 503, ThisPod: "checking", OtherPods: "not told"}))
@@ -511,6 +511,7 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 		others := []*fate{fateOf("bob's stream at the other pod", c.stream(ctx, c.bob)), fateOf("bob's native watch at the other pod", c.watch(ctx, c.bob))}
 		staying := c.stream(ctx, c.alice)
 		fx.stopValkey(ctx)
+		stillOpen(mine, 0, "before the call")
 		c.revoke()
 		called := time.Now()
 		Expect(c.checkNow(ctx, bobK8sName)).To(Equal(said{Code: 503, ThisPod: "checking", OtherPods: "not told"}))

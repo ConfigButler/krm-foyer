@@ -256,7 +256,7 @@ Without the operator these are `--authorization-order=Webhook,RBAC`,
 
 ### An API server outside the cluster's network
 
-It needs a way to the Service `<release>-webhook`: `tokenWebhook.service.type: NodePort` or `LoadBalancer`,
+It needs a way to the Service `krm-foyer-webhook` (`demo-krm-foyer-webhook` for a release `demo`): `tokenWebhook.service.type: NodePort` or `LoadBalancer`,
 with `tls-server-name` for the name in the certificate. Anybody who can connect still needs a client
 certificate. Pass TLS through: an ingress that ends it would have to be trusted with everybody's answers.
 Allow only the API servers' addresses:

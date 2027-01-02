@@ -215,8 +215,9 @@ func (o *Open) Ask(ctx context.Context, q Question) error {
 	o.c.calls.mu.Lock()
 	since := o.since
 	o.c.calls.mu.Unlock()
+	called := o.asked.Swap(false)
 	err := o.c.ask(ctx, o.cluster, o.cred, q, since)
-	o.checked(ctx, err)
+	o.checked(ctx, called, err)
 	return err
 }
 
@@ -233,14 +234,16 @@ func (o *Open) AskShared(ctx context.Context, question string, ask func(context.
 	since := o.owed
 	o.question, o.owed = question, time.Time{}
 	s.mu.Unlock()
+	called := o.asked.Swap(false)
 	err := o.c.shared.get(ctx, question, since, o.c.timeout, ask)
-	o.checked(ctx, err)
+	o.checked(ctx, called, err)
 	return err
 }
 
-// checked counts a check that was there because of a call.
-func (o *Open) checked(ctx context.Context, err error) {
-	if ctx.Err() == nil && o.asked.Swap(false) {
+// checked counts a check that was there because of a call. Whether it was has to be known when it
+// begins: a call can come while the timer's is under way.
+func (o *Open) checked(ctx context.Context, called bool, err error) {
+	if ctx.Err() == nil && called {
 		o.c.metrics.CalledCheck(result(err))
 	}
 }

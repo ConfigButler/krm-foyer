@@ -246,8 +246,9 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 		called: rate.NewLimiter(rate.Limit(qps/4), max(1, int(qps/2))),
 		// Half of a burst. It is as much as the questions that are let through at once still have to
 		// send, so these do not use it up. And at the default rate, 50 people can come at one moment
-		// before somebody who is named in a call has to wait.
-		reserve: float64(burst) / 2,
+		// before somebody who is named in a call has to wait. Far below that rate it is what both
+		// reviews need to have their turn in time.
+		reserve: max(float64(burst)/2, 2-float64(qps)*recheck.Timeout.Seconds()),
 	}, nil
 }
 

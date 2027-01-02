@@ -171,7 +171,7 @@ API server too](../../docs/token-webhook.md) has all of it, for Kubernetes and f
 ```yaml
 tokenWebhook:
   enabled: true
-  tls: {secretName: krm-foyer-webhook-tls}   # for <release>-webhook.<namespace>.svc
+  tls: {secretName: krm-foyer-webhook-tls}   # for <fullname>-webhook.<namespace>.svc
   clientCAConfigMap: {name: krm-foyer-webhook-client-ca}   # a CA for nothing else
   tokenLifetime: 24h   # the longest your issuer's ID tokens last
   service: {clusterIP: 10.43.0.213}   # free, in your Service range
@@ -179,20 +179,22 @@ networkPolicy:
   webhookFrom: []   # the API servers' addresses; empty admits everybody, and the certificate decides
 ```
 
-The Service `<release>-webhook` has port 443. For kcp, set `service.clusterIP: None`, and use port 8444
+The Service `<fullname>-webhook` has port 443, where `<fullname>` is the name of the
+Deployment: the release's own if that has `krm-foyer` in it, and `<release>-krm-foyer` otherwise. For kcp, set `service.clusterIP: None`, and use port 8444
 ([why](../../docs/token-webhook.md#3-kcp-asks-krm-foyer)). Both certificates can be renewed without a restart.
 
 ## Calls to check what is open
 
 What somebody has open ends within a minute after they lost access. With `recheck.calls.enabled`, a program that
 changes access can [call krm-foyer](../../docs/live-access.md#a-call-to-check-now), and then it is two seconds. Any pod takes the call,
-at the Service `<release>-recheck`, port 443.
+at the Service `<fullname>-recheck`, port 443: `krm-foyer-recheck` for a release `krm-foyer`, and
+`demo-krm-foyer-recheck` for a release `demo`.
 
 ```yaml
 recheck:
   calls:
     enabled: true
-    tls: {secretName: krm-foyer-recheck-tls}   # for <release>-recheck.<namespace>.svc
+    tls: {secretName: krm-foyer-recheck-tls}   # for <fullname>-recheck.<namespace>.svc
     clientCAConfigMap: {name: krm-foyer-recheck-client-ca}   # a CA for the callers alone
 networkPolicy:
   recheckFrom: []   # the callers' pods; empty admits everybody, and the certificate decides
