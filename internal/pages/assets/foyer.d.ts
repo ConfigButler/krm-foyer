@@ -40,11 +40,21 @@ export interface OpenSession {
   endsAt: string;
 }
 
+/** Another program that uses a token of this person, such as kubectl. Its times are as RFC 3339. */
+export interface OpenClient {
+  /** The client's ID at the issuer. Empty when the API server does not say. */
+  name: string;
+  signedInAt: string;
+  lastUsedAt: string;
+}
+
 /** Where somebody is signed in, this browser first. */
 export interface OpenSessions {
   sessions: OpenSession[];
   /** There may be others. */
   more: boolean;
+  /** Only when signing out ends tokens at the API server too. Else kubectl goes on after it. */
+  clients?: OpenClient[];
 }
 
 /** What an answer means. docs/integration.md says what to do about each. */

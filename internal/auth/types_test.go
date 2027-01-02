@@ -41,6 +41,7 @@ func TestTypesAreWhatIsAnswered(t *testing.T) {
 		"SignedIn":     {sessionState{}, signedIn},
 		"OpenSessions": {openSessions{}, zero(t, openSessions{})},
 		"OpenSession":  {openSession{}, zero(t, openSession{})},
+		"OpenClient":   {openClient{}, zero(t, openClient{})},
 	} {
 		var least map[string]any
 		if err := json.Unmarshal([]byte(answer.least), &least); err != nil || len(least) == 0 {
