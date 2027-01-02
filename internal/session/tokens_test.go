@@ -408,6 +408,33 @@ func TestClientsOfAPerson(t *testing.T) {
 	p.way.repair()
 }
 
+// A pod with too much to write answers all the same, and the next question brings the list up to
+// date: not only the one after five minutes.
+func TestClientsWhileEveryWriteWaits(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, _ := f.signsIn(p.user(), "own")
+	session := p.mustLookup(t, p.start(t, s))
+	kubectl := f.kubectl(s, "kubectl")
+	rs := p.m.records
+	for range cap(rs.writing) {
+		rs.writing <- struct{}{}
+	}
+	wantStanding(t, "while every write waits", p, kubectl, TokenOpen)
+	for range cap(rs.writing) {
+		<-rs.writing
+	}
+	if clients, _, err := p.m.Clients(session); err != nil || len(clients) != 0 {
+		t.Errorf("it was written without a turn: %v, %v", clients, err)
+	}
+	wantStanding(t, "after that", p, kubectl, TokenOpen)
+	eventually(t, "kubectl is on the list", func() bool {
+		clients, _, err := p.m.Clients(session)
+		return err == nil && len(clients) == 1
+	})
+	eventually(t, "every turn is given back", func() bool { return len(rs.writing) == 0 })
+}
+
 // SignedOut is for a refusal of the API server: is it because the user signed out?
 func TestSignedOut(t *testing.T) {
 	f := newTokens(t)

@@ -191,8 +191,12 @@ func (rs *records) askToken(key tokenKey, k *knownToken, issued time.Time, clien
 		k.seen = asked
 	}
 	if client != nil && !said.Session && asked.Sub(k.written) >= usedEvery {
-		k.written = asked
-		go rs.sawClient(key, sessionstore.Client{Name: key.name, Client: *client, Issued: issued, Used: asked})
+		select {
+		case rs.writing <- struct{}{}:
+			k.written = asked
+			go rs.sawClient(key, sessionstore.Client{Name: key.name, Client: *client, Issued: issued, Used: asked})
+		default: // no turn is free, and a later question writes it
+		}
 	}
 	return TokenOpen
 }
@@ -216,15 +220,10 @@ func (rs *records) tokenWithoutStore(k *knownToken) Standing {
 	return TokenUnknown
 }
 
-// sawClient writes that a token is in use. It does not matter if that fails: it is written
-// again, and it is only for the list. Nobody waits for it, and it waits for nobody.
+// sawClient writes that a token is in use, and gives its write turn back. It does not matter if
+// that fails: it is written again, and it is only for the list. Nobody waits for it.
 func (rs *records) sawClient(key tokenKey, saw sessionstore.Client) {
-	select {
-	case rs.writing <- struct{}{}:
-		defer func() { <-rs.writing }()
-	default:
-		return
-	}
+	defer func() { <-rs.writing }()
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	if err := rs.store.SawToken(ctx, key.person, saw); err != nil {
