@@ -203,7 +203,8 @@ With `valkey.address`, give krm-foyer's user in Valkey
 
 ## Several replicas
 
-`replicaCount` is 1 by default. More than one needs [`valkey.address`](#sessions-in-valkey), and the
+**Run two for people who count on it:** then an upgrade or a lost pod is no outage
+([measured](../../docs/bounds.md#measured-a-rollout-and-a-lost-pod)). `replicaCount` is 1 by default. More than one needs [`valkey.address`](#sessions-in-valkey), and the
 chart refuses it without: that is where a pod finds out that a session ended at another. Any pod can
 then serve any user, and no sticky sessions are needed
 ([how that works](../../docs/several-replicas.md)).

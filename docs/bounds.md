@@ -522,6 +522,52 @@ were opened at scattered times. A longer interval lowers it in proportion.
 What this does not cover is native watches in such numbers: they are asked about in the same
 way, from the gate rather than from krm-stream.
 
+### Measured: a rollout and a lost pod
+
+On 2027-01-02, with two pods, Valkey, and the cluster and the clients on one host (k3s in k3d, one node).
+
+**90 rollouts under load, and nothing failed** (`task measure-rollouts`). Each is a `rollout restart`, which
+replaces both pods as an upgrade does, and takes 22 to 24 seconds. Meanwhile people sign in, send requests
+and have 100 streams open. Had a fault shown in one rollout of ten, 45 on a path would have found it with a
+probability of 99%.
+
+| | Through Envoy Gateway | Through the NodePort |
+| --- | --- | --- |
+| Rollouts, and those with a failure | 45, none | 45, none |
+| Requests, all answered as at any other time | 442,672 | 443,189 |
+| Logins, all of them finished and known afterwards | 16,192 | 16,180 |
+| Sent again by the client, and then answered | 0 | 4 |
+| Streams that opened again | 4500 | 4500 |
+| Such a stream was not live for | 0.6 seconds (p99), 0.8 at most | 0.6 seconds (p99), 0.6 at most |
+
+The four were sent on a used connection just as it closed. That can happen with any HTTP server, and a browser
+sends such a request again by itself.
+
+**A pod killed without warning, with 1800 streams over the two.** All were back on the other pod, with no new login, in
+each of three runs:
+
+| | Per-user (ConfigMaps) | Shared (notes) |
+| --- | --- | --- |
+| Streams on the pod that was killed | 890 to 908 | 918 to 927 |
+| The last of them back after | 0.9, 3.0 and 3.1 seconds | 0.5, 0.6 and 3.0 seconds |
+| One change after that, in all 1800 | within 70 ms | within 67 ms |
+| The container that is left, at most | 338 to 373 of 512 MiB | 240 to 260 of 512 MiB |
+
+In the three runs of 3 seconds, some 500 attempts were refused first, because the cluster still sent connections to the
+pod that was gone.
+
+**The rehearsal over two pods,** three runs, with the streams spread about evenly:
+
+| | Per-user (ConfigMaps) | Shared (notes) |
+| --- | --- | --- |
+| Opening 1800 streams at once, until every snapshot was complete | 1.8 to 2.2 seconds | 2.1 to 2.3 seconds |
+| One change reaching all 1800, the slowest | 52 to 59 ms | 45 to 49 ms |
+| Logout at either pod to stream aborted, the slowest | 5.0 to 5.3 seconds | 5.0 to 5.2 seconds |
+| Each pod's resident memory with every stream open | 187 to 205 MiB | 167 to 226 MiB |
+| Watches at the API server | 1800 | 2, one for each pod |
+
+Not covered: losing a node, and load balancers other than these two.
+
 ### Measured: a call about everybody
 
 One run each on 2027-01-02, with the streams of 200 identities at one pod, and two pods in all. Everybody's

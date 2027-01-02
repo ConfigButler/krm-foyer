@@ -68,7 +68,7 @@ response, in any other response, or in a log line still fails the run.
 | kcp | `task test-e2e-kcp` (label `kcp`) | krm-foyer in front of a real kcp: many customers' workspaces at one address, and nothing from the ones a person may not enter. [Its scenarios](kcp.md#the-scenarios) |
 | Webhook | `task test-e2e-webhook` (label `webhook`) | Signing out ends the token [at the API server too](token-webhook.md), on Kubernetes and on kcp, with either asking krm-foyer. krm-foyer and Valkey stopped, hanging and emptied |
 | Recheck | `task test-e2e-recheck` (label `recheck`) | [A call to check what is open now](live-access.md#a-call-to-check-now), on two pods, with Kubernetes and with kcp: lost access ends what is open at the other pod within two seconds |
-| Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people on one krm-foyer, and what they [measured](bounds.md#measured-the-rehearsal) |
+| Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people, on one pod, on two, and when one of the two is killed, and what they [measured](bounds.md#measured-the-rehearsal) |
 | Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
 
 All of them run in `task verify` and in CI. The sessions, kcp and webhook specs and the rehearsal are each a CI job
@@ -777,8 +777,7 @@ After the suite replaces krm-foyer's pods, it removes the node's connection trac
 still leads to the gone pod (`fixture.forgetGonePods`). Otherwise the suite, one client
 making thousands of connections a minute, reuses client ports whose stale entries send
 its SYNs to an address nobody answers, and the rehearsal's 1,800 connections at once
-time out. [rollout-connections.md](investigations/rollout-connections.md) has the
-measurements.
+time out. kube-proxy does this cleanup for UDP, and not for TCP.
 
 **`ErrImagePull` for an image that was imported** means that the node no longer has it. The
 images are in no registry, and the kubelet by itself removes what no container uses once the
@@ -794,14 +793,12 @@ looking around.
 
 ## What remains to prove
 
-Two e2e specs are pending. Ginkgo lists them and they do not fail the suite, so a passing run
-says nothing about them:
+One e2e spec is pending. Ginkgo lists it and it does not fail the suite, so a passing run
+says nothing about it:
 
 - **A refused refresh.** krm-foyer does not refresh yet
   ([roadmap](roadmap.md#login-and-sessions)). The spec becomes real with refresh, and so does
   the scan for refresh tokens.
-- **A zero-loss rollout**, which is parked
-  ([rollout-connections.md](investigations/rollout-connections.md)).
 
 Only the [chart's tests](../cmd/krm-foyer/chart_test.go) reach krm-foyer over plain HTTP behind
 an ingress, as rendered manifests and not on a cluster.

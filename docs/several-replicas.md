@@ -2,16 +2,18 @@
 
 How krm-foyer runs as more than one pod, so that losing one, or upgrading, is not an outage.
 
-**Status (2027-01-01): three of [four steps](#the-order-of-work) are built.** Any pod finishes a login, a
-logout ends the session on every pod, and the chart runs several replicas when `replicaCount` says so and
-there is a [Valkey](session-store.md). A rollout and a lost pod have not been measured under load yet.
+**Two replicas with a [Valkey](session-store.md) are the recommended way** to run krm-foyer for people who
+count on it. Any pod finishes a login, and a logout ends the session on every pod. In
+[90 rollouts under load](bounds.md#measured-a-rollout-and-a-lost-pod) no request or login failed, and when a
+pod was killed, its streams were back on the other within about 3 seconds. The chart's default is one replica, because
+it cannot bring the Valkey.
 
 ## In short
 
 A session is [in its cookie](design.md#sessions), so any pod with the same keys serves it, and finishes a
 login that another pod started. What a pod cannot know by itself is that a session has ended at another.
 So every pod [asks Valkey](design.md#sessions-in-valkey), and the chart refuses more than one replica
-without it. No sticky sessions are needed. What is left is to measure.
+without it. No sticky sessions are needed.
 
 ## What works on any pod
 
@@ -79,9 +81,10 @@ nothing answers. Two pods side by side would not know of each other's logouts: s
 would leave a stream at the new one open for up to `-max-response-duration`. So do not use `kubectl scale`
 there, which the chart cannot refuse.
 
-An [earlier attempt](investigations/rollout-connections.md) with one pod and a delay of its own still left 0 to 2
-connections unanswered in about half of the rollouts, and the cause was not found. So this is to be
-measured, through a gateway as well as the NodePort, not assumed.
+**krm-foyer ends each connection with a FIN,** also one with a request on it that it has not read, where
+closing alone would send a reset. After a reset, kube-proxy's NAT remembers the connection for 10
+seconds, and sends a new one from the same client port to the old pod, also when that is gone. A client
+that reuses its ports soon, such as a load balancer in front of a NodePort, then got no answer.
 
 ### The chart
 
@@ -126,28 +129,15 @@ Each test is seen to fail first. Those marked *attack* try to get past a boundar
 session and a copy of its cookie refused on both, streams and native watches that end on both, and the
 three steps of a rotation.
 
-**Rollout and loss,** which is left:
+**Rollout and loss:** built, and [measured](bounds.md#measured-a-rollout-and-a-lost-pod):
 - A rolling upgrade under load, through Envoy Gateway and the NodePort: no failed login, and no
-  request refused or left unanswered. This replaces the
-  [pending spec](../test/e2e/foyer_rollout_test.go).
+  request refused or left unanswered ([the spec](../test/e2e/foyer_rollout_test.go)). The suite does one on
+  each path, and `task measure-rollouts` does 45.
 - A pod killed without warning, with 1800 streams over two pods: all are back on the other, within its
-  memory limit.
+  memory limit ([the spec](../test/e2e/lost_pod_test.go)).
 
 **Everything else:** the e2e fixture's main krm-foyer runs two replicas without sticky sessions, so the
 other claims are tested on them too. Specs that need a certain pod reach it through a Service of its own.
-
-## The order of work
-
-Each step is a pull request, and useful without the next:
-
-1. **Logins finish on any pod.** Built: the derived key, the counter for unknown keys, and the three-step
-   rotation. With one replica, a login in progress survives a restart.
-2. **Logout reaches every pod.** Built: the records in Valkey, which every pod asks for.
-3. **The chart runs several replicas.** Built: `replicaCount`, the rolling update and the disruption
-   budget, with the e2e suite on two.
-4. **Measure, then promise.** The rehearsal over two pods, the lost pod and the rollout. Put the numbers
-   in [bounds](bounds.md), recommend two replicas and Valkey for production, and take "not yet measured"
-   out of the README.
 
 ## Left out
 
