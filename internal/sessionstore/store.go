@@ -339,8 +339,11 @@ func (s *Store) End(ctx context.Context, id ID) error {
 			s.addTokens(ctx, tx, ended, id.Token.Expires, names...)
 			tx.ZRem(ctx, s.openTokensKey(id.Person), names)
 		}
-		s.disownTokens(ctx, tx, id.Person)
+		s.forgetOpenTokens(ctx, tx, id.Person)
 		return record
+	}
+	if err := s.disownTokens(ctx); err != nil {
+		return err
 	}
 	record, err := step(ctx, s, fill)
 	if keys := misplacedKeys(err); slices.Contains(keys, ended) {
@@ -518,12 +521,15 @@ func (s *Store) EndAll(ctx context.Context, p Person) ([]string, error) {
 		members *redis.StringSliceCmd
 		removed *redis.IntCmd
 	}
+	if err := s.disownTokens(ctx); err != nil {
+		return nil, err
+	}
 	did, err := step(ctx, s, func(tx redis.Pipeliner) ending {
 		e := ending{tx.ZRange(ctx, index, 0, -1), tx.Del(ctx, index)}
 		if s.keepsTokens() {
 			s.endTokens(ctx, tx, p, false)
 		}
-		s.disownTokens(ctx, tx, p)
+		s.forgetOpenTokens(ctx, tx, p)
 		return e
 	})
 	handles := did.members.Val()

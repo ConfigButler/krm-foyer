@@ -52,7 +52,75 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, server: miniredis.RunT(t), now: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), keys: newKey()}
 	f.server.SetTime(f.now)
 	f.server.ClockTTL(true)
+	f.oneSlotEach()
 	return f
+}
+
+// oneSlotEach has the test fail when a step, or a command with several keys, names keys of two
+// slots. A Valkey in cluster mode refuses that, also one that has all the slots, and miniredis
+// does not. It returns the commands that were in a step or had several keys. A test that sets a
+// hook of its own takes this one away.
+func (f *fixture) oneSlotEach() (seen func() []string) {
+	type step struct {
+		open bool
+		// watched and named are the keys of what is watched, and of the step.
+		watched, named []string
+	}
+	var mu sync.Mutex
+	steps, several := map[*server.Peer]*step{}, []string{}
+	// slot is what decides the slot of a key: what is in braces, or all of it.
+	slot := func(key string) string {
+		if _, rest, ok := strings.Cut(key, "{"); ok {
+			if tag, _, ok := strings.Cut(rest, "}"); ok && tag != "" {
+				return tag
+			}
+		}
+		return key
+	}
+	together := func(what string, keys []string) {
+		for _, key := range keys {
+			if slot(key) != slot(keys[0]) {
+				f.t.Errorf("%s names %q, which are of two slots", what, keys)
+				return
+			}
+		}
+	}
+	f.server.Server().SetPreHook(func(c *server.Peer, command string, args ...string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		at := steps[c]
+		if at == nil {
+			at = &step{}
+			steps[c] = at
+		}
+		var keys []string
+		for _, arg := range args {
+			if strings.HasPrefix(arg, prefix+":") {
+				keys = append(keys, arg)
+			}
+		}
+		together(command, keys)
+		if at.open || len(keys) > 1 {
+			several = append(several, command)
+		}
+		switch command {
+		case "MULTI":
+			at.open = true
+		case "EXEC", "DISCARD":
+			together("a step", append(at.watched, at.named...))
+			*at = step{}
+		case "UNWATCH":
+			at.watched = nil
+		case "WATCH":
+			at.watched = append(at.watched, keys...)
+		default:
+			if at.open {
+				at.named = append(at.named, keys...)
+			}
+		}
+		return false
+	})
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(several) }
 }
 
 func (f *fixture) wait(d time.Duration) {

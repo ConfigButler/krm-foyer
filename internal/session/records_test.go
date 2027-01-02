@@ -1079,7 +1079,14 @@ func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 	p, other := f.running(), f.pod()
 	cookie, phone := p.start(t, p.user()), p.start(t, p.user())
 	s := p.mustLookup(t, cookie)
-	p.way.hold()
+	// The answer to what ends the sessions, and everything after it.
+	var once sync.Once
+	f.server.Server().SetPreHook(func(_ *server.Peer, command string, _ ...string) bool {
+		if command == "EXEC" {
+			once.Do(p.way.hold)
+		}
+		return false
+	})
 	w := httptest.NewRecorder()
 	if err := p.m.EndEverywhere(w, request(http.MethodPost, cookie), s); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("without an answer: %v, want ErrUnavailable", err)
@@ -1088,6 +1095,7 @@ func TestEndEverywhereWhoseAnswerIsLost(t *testing.T) {
 		t.Error("the cookie is cleared, and nothing is confirmed")
 	}
 	wantSession(t, "it did happen", other, phone, ErrNoSession)
+	f.server.Server().SetPreHook(nil)
 	p.way.release()
 	if err := p.m.EndEverywhere(w, request(http.MethodPost, cookie), s); err != nil {
 		t.Errorf("trying again: %v", err)

@@ -934,8 +934,9 @@ signed token:
   a token back that was ended longer ago than the old value.
 - **A Valkey that lost its data** has a new `tokens-since`. Tokens from before it are denied: everybody signs
   in again, and no ended token comes back.
-- **A krm-foyer without the webhook ends no token.** So with each sign-out it removes `tokens-since`, in the
-  same step, and the person's `tokens-open`. A pod with the webhook then begins again. That makes it safe to
+- **A krm-foyer without the webhook ends no token.** So with each sign-out it first removes `tokens-since`,
+  and then, in the step that ends the session, the person's `tokens-open`. If either fails, the sign-out is
+  not confirmed. A pod with the webhook then begins again, 5 seconds ahead, and a sign-out takes 2 at most. That makes it safe to
   turn the webhook on pod by pod, and off and on. It does not hold for
   [versions from before it](token-webhook.md#setting-it-up).
 

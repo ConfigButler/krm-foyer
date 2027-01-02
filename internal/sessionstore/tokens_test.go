@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -584,7 +585,8 @@ func TestASignOutWithoutTheWebhook(t *testing.T) {
 			t.Run(name+", "+who, func(t *testing.T) {
 				f := newFixture(t)
 				with, without := f.tokens(), f.store()
-				hers, kubectl := token("hers", "krm-foyer", f.now), token("kube", "kubectl", f.now)
+				ahead := f.now.Add(margin) // the issuer's clock
+				hers, kubectl := token("hers", "krm-foyer", ahead), token("kube", "kubectl", ahead)
 				id := sessionstore.ID{Person: jane, Handle: "one", Token: hers}
 				if recordedWith {
 					f.mustRecord(with, id, f.record(time.Hour))
@@ -603,9 +605,29 @@ func TestASignOutWithoutTheWebhook(t *testing.T) {
 				if err := signOut(without, id); err == nil {
 					t.Error("it is confirmed, and the store still says that it knows of every sign-out")
 				}
-				f.server.Server().SetPreHook(nil)
+				wantOpen(t, without, id, f.record(time.Hour)) // that goes first, and nothing has happened yet
+
+				// A pod with the webhook begins anew at the worst moment.
+				var once sync.Once
+				f.server.Server().SetPreHook(func(_ *server.Peer, command string, _ ...string) bool {
+					if command == "MULTI" {
+						once.Do(func() {
+							if f.server.Exists(prefix + ":tokens-since") {
+								t.Error("the session ends before the store stops saying that it knows of every sign-out")
+							}
+							if err := with.BeginTokens(context.Background()); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+					return false
+				})
 				if err := signOut(without, id); err != nil {
 					t.Fatal(err)
+				}
+				f.server.Server().SetPreHook(nil)
+				if !f.server.Exists(prefix + ":tokens-since") {
+					t.Fatal("no pod began between the two, so this shows nothing")
 				}
 
 				for range 2 {
@@ -727,6 +749,65 @@ func TestCheckWithASlowStore(t *testing.T) {
 				t.Errorf("after %v: %v", time.Since(start), err)
 			}
 			t.Logf("it took %v", time.Since(start))
+		})
+	}
+}
+
+// A Valkey in cluster mode takes everything a Store does, as long as one server has all the slots:
+// no step and no command names keys of two. Every other test checks that too, where it has no hook
+// of its own.
+func TestEveryStepIsInOneSlot(t *testing.T) {
+	for name, kept := range map[string]time.Duration{"without the webhook": 0, "with it": lifetime} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			seen := f.oneSlotEach()
+			s := f.store(func(c *sessionstore.Config) { c.TokenLifetime = kept })
+			if err := s.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			id := sessionstore.ID{Person: jane, Handle: "one", Token: token("one", "krm-foyer", f.now)}
+			everything := func() {
+				t.Helper()
+				f.mustRecord(s, id, f.record(time.Hour))
+				if err := s.Used(t.Context(), id, f.record(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				saw(t, s, jane, "x", "kubectl", f.now, f.now)
+				clients(t, s, jane)
+				if _, err := s.AskToken(t.Context(), jane, "x", f.now); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := s.List(t.Context(), jane, 10); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.End(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				f.mustRecord(s, id, f.record(time.Hour))
+				if _, err := s.EndAll(t.Context(), jane); err != nil {
+					t.Fatal(err)
+				}
+			}
+			everything()
+			// And what it does about somebody else's values.
+			for _, kind := range []string{"sessions", "tokens-open", "tokens-seen", "tokens-ended", "tokens-upto"} {
+				key := prefix + ":{" + string(jane) + "}:" + kind
+				f.server.Del(key)
+				if err := f.server.Set(key, "rubbish"); err != nil {
+					t.Fatal(err)
+				}
+				everything()
+				f.server.Del(key)
+			}
+			want := []string{"ZADD", "DEL", "ZREM", "ZRANGE"}
+			if kept > 0 {
+				want = append(want, "ZUNIONSTORE")
+			}
+			for _, command := range want {
+				if !slices.Contains(seen(), command) {
+					t.Errorf("no %s was seen in a step, so this tests less than it says", command)
+				}
+			}
 		})
 	}
 }

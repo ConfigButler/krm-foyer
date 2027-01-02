@@ -219,13 +219,34 @@ func (s *Store) BeginTokens(ctx context.Context) error {
 	return err
 }
 
-// disownTokens has tx say that nobody knows any more which tokens were ended, if this Store does
-// not: it is for a sign-out that ends a session of p and not its token. Without the two keys every
-// token of before is unaccounted for, also where another krm-foyer keeps account of them, now or
-// after this one.
-func (s *Store) disownTokens(ctx context.Context, tx redis.Pipeliner, p Person) {
+// disownTokens says that nobody knows any more which tokens were ended, if this Store does not: a
+// sign-out is about to end sessions, and not their tokens. Then every token of before is
+// unaccounted for, also where another krm-foyer keeps account of them, now or after this one. If
+// it fails, the sign-out has not happened.
+//
+// It is no part of the step that ends the sessions, because its key is nobody's, and so in another
+// slot than a person's. It comes before that step: whatever is lost between the two, no session
+// has ended whose token counts as good. A krm-foyer that keeps account may begin again between
+// them (BeginTokens). It does so clockMargin ahead of its clock, and a whole sign-out takes two
+// seconds at most. So every token from before the sign-out began is unaccounted for all the same,
+// with an issuer whose clock is ahead by the whole margin, and one that somebody got while it went
+// on is too, if that clock is ahead by no more than the rest of it.
+func (s *Store) disownTokens(ctx context.Context) error {
+	if s.keepsTokens() {
+		return nil
+	}
+	_, err := first(ctx, s.client, s.fresh, func(ctx context.Context, c *redis.Client) (struct{}, error) {
+		return struct{}{}, c.Del(ctx, s.sinceKey()).Err()
+	})
+	return err
+}
+
+// forgetOpenTokens has tx take the tokens of p's open sessions out of the account, for the same
+// reason: one that is there goes before everything else (standing). Only with both gone is a token
+// unaccounted for.
+func (s *Store) forgetOpenTokens(ctx context.Context, tx redis.Pipeliner, p Person) {
 	if !s.keepsTokens() {
-		tx.Del(ctx, s.sinceKey(), s.openTokensKey(p))
+		tx.Del(ctx, s.openTokensKey(p))
 	}
 }
 
