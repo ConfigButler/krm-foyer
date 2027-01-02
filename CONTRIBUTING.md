@@ -3,7 +3,8 @@
 ## Prerequisites
 
 Open the repository in its devcontainer. It provides Go, Task, golangci-lint, actionlint,
-hadolint, Node, Helm, `kubectl` and `k3d`, at the versions CI uses.
+hadolint, Node, the TypeScript compiler, Helm, `kubectl` and `k3d`, at the versions CI uses. Rebuild it when a
+tool is missing: a newer `.devcontainer/Dockerfile` has more.
 
 ```bash
 task          # list every task
