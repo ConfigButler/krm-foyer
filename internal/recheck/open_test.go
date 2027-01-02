@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/recheck/rechecktest"
 )
 
@@ -605,5 +607,38 @@ func TestTheSecondCheckAsksAgain(t *testing.T) {
 	}
 	if logs := f.logs.String(); strings.Contains(logs, aliceToken) {
 		t.Errorf("the log has the token:\n%s", logs)
+	}
+}
+
+// The timer's check is under way when a call comes. It is not the one that is counted for the call.
+func TestTheCheckThatIsCounted(t *testing.T) {
+	m := metrics.New()
+	c, err := New(Config{Interval: time.Hour, DecisionTTL: time.Hour, WhoIs: names, Metrics: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := make(chan struct{}, 9)
+	o := c.Opened(kubeapi.Cluster{}, gate.Credential{Token: "alice"}, OpenOptions{Wake: func() { called <- struct{}{} }})
+	defer o.Close()
+	asked, answer, timer := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		timer <- o.AskShared(t.Context(), "may alice?", func(context.Context) error { close(asked); <-answer; return nil })
+	}()
+	<-asked
+	c.CheckAll()
+	<-called
+	close(answer)
+	if err := <-timer; err != nil {
+		t.Errorf("the timer's check: %v", err)
+	}
+	if err := o.AskShared(t.Context(), "may alice?", func(context.Context) error { return ErrDenied }); !errors.Is(err, ErrDenied) {
+		t.Errorf("the call's check: %v", err)
+	}
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	for _, want := range []string{`{result="allowed"} 0`, `{result="denied"} 1`} {
+		if want = "krm_foyer_recheck_called_checks_total" + want; !strings.Contains(w.Body.String(), want) {
+			t.Errorf("no %s", want)
+		}
 	}
 }

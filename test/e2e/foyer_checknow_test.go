@@ -125,13 +125,12 @@ func fates(open map[string]*stream) (all []*fate) {
 // stillOpen checks that none has ended, for a while.
 func stillOpen(all []*fate, during time.Duration, why string) {
 	GinkgoHelper()
-	end := time.After(during)
+	time.Sleep(during)
 	for _, f := range all {
 		select {
 		case <-f.done:
 			Fail(f.what + " ended " + why + ": " + f.s.read.String())
-		case <-end:
-			end = time.After(0)
+		default:
 		}
 	}
 }

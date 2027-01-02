@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -38,6 +39,9 @@ func calling(t *testing.T, api *apiServer, m *metrics.Metrics) (*recheck.Checker
 	var streams *Streams
 	c, err := recheck.New(recheck.Config{RootCAs: roots, Interval: time.Hour, DecisionTTL: time.Hour, Metrics: m,
 		WhoIs: func(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential) (string, error) {
+			if streams == nil { // nobody connected them: nobody can say, and every name is about it
+				return "", errors.New("no streams to ask")
+			}
 			return streams.Username(ctx, cluster, cred)
 		}})
 	if err != nil {
@@ -320,6 +324,35 @@ func TestTheReserveThatCallsLeave(t *testing.T) {
 			t.Error("a call still waits a second later")
 		}
 	})
+}
+
+// At a very low rate a question takes seconds, as it is two reviews. A call waits until there is room
+// for both within the time that one question has: otherwise it would end what may stay open.
+func TestACallAtALowRate(t *testing.T) {
+	for _, qps := range []float32{0.05, 0.11, 0.125, 0.15, 0.3, 1} {
+		t.Run(fmt.Sprint(qps), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sh := sharedBy(t, mustChecker(t), qps, func(string) bool { return true })
+				scope := gateway.Scope{Group: "hello.krm-foyer.example", Version: "v1", Resource: "notes", Namespace: "hello"}
+				sh.rate.AllowN(time.Now(), 1) // the timer or an opening had the turn before this
+				for range 600 {
+					time.Sleep(100 * time.Millisecond)
+					if !sh.mayAsk() {
+						continue
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), recheck.Timeout)
+					defer cancel()
+					if err := sh.review.Authorize(ctx, subscriber{subject: kube.Subject{User: "alice"}}, scope); err != nil {
+						t.Errorf("a question that there was room for: %v", err)
+					}
+					return
+				}
+				if qps > 0.1 {
+					t.Error("a call never has room, and the timer's questions do")
+				}
+			})
+		})
+	}
 }
 
 // The timer's questions alone can take most of what the shared watches' identity may send, or all of
