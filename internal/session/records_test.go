@@ -892,8 +892,12 @@ func TestEndEverywhere(t *testing.T) {
 		t.Errorf("it set %v, want the cookie cleared", c)
 	}
 	fresh := two.start(t, two.user())
+	const unasked = 3
 	for _, p := range []pod{one, two, f.pod()} {
-		for _, c := range cookies {
+		for i, c := range cookies {
+			if i == unasked && p.m == one.m {
+				continue
+			}
 			wantSession(t, "a session that was ended", p, c, ErrNoSession)
 		}
 		wantSession(t, "another user", p, bobs, nil)
@@ -902,9 +906,10 @@ func TestEndEverywhere(t *testing.T) {
 	if live(t, elsewhere) {
 		t.Error("a stream at another process went on")
 	}
-	// Where it was handled, they stay ended also if the store goes down now.
+	// Where it was handled, they stay ended also if the store goes down now: those too that
+	// nobody has asked about since.
 	one.way.breakIt()
-	wantSession(t, "once the store is down", one, cookies[3], ErrNoSession)
+	wantSession(t, "once the store is down", one, cookies[unasked], ErrNoSession)
 }
 
 // The store does not always say which sessions it ended: here they had ended before, and after a
@@ -1004,7 +1009,8 @@ func TestListsThatWaitKeepNoLoginOut(t *testing.T) {
 		err  error
 	}
 	lists := make(chan answer)
-	for _, s := range olds {
+	// Each asks twice, and both complete the same list: the race detector sees it if one changes it.
+	for _, s := range slices.Concat(olds, olds) {
 		go func() {
 			open, _, err := p.m.Sessions(t.Context(), s)
 			lists <- answer{s, open, err}
@@ -1037,7 +1043,7 @@ func TestListsThatWaitKeepNoLoginOut(t *testing.T) {
 	names := func(open []sessionstore.Open, handle string) bool {
 		return slices.ContainsFunc(open, func(o sessionstore.Open) bool { return o.Handle == handle })
 	}
-	for range olds {
+	for range 2 * len(olds) {
 		l := <-lists
 		switch {
 		case l.err != nil:

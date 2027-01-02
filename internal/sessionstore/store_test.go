@@ -1277,6 +1277,11 @@ func TestACrowdKeepsItsConnections(t *testing.T) {
 			s := f.store(func(c *sessionstore.Config) { c.Address = between.addr })
 			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
 			f.mustRecord(s, id, rec)
+			// Long enough for all of them to be under way together, on a busy machine too.
+			f.server.Server().SetPreHook(func(*server.Peer, string, ...string) bool {
+				time.Sleep(2 * time.Millisecond)
+				return false
+			})
 			var wg sync.WaitGroup
 			for range kind.atOnce {
 				wg.Go(func() {
