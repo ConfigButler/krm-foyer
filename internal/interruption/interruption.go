@@ -79,7 +79,7 @@ func SetHeaders(h http.Header) {
 // tab, and as a Status otherwise. The status code is the same either way.
 func (i *Interruption) Serve(w http.ResponseWriter, r *http.Request) {
 	if isNavigation(r) {
-		i.page(w, r)
+		i.Page(w, r)
 		return
 	}
 	i.Write(w)
@@ -108,8 +108,7 @@ func (i *Interruption) Write(w http.ResponseWriter) {
 	}
 	h := w.Header()
 	SetHeaders(h)
-	h.Set(Header, i.Reason)
-	i.setRetryAfter(h)
+	i.Mark(h)
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(i.Status)
@@ -131,8 +130,9 @@ var titles = map[string]string{
 	"ResponseTooLarge":          "Response too large",
 }
 
-// page answers with the interruption as a page, for a person browsing.
-func (i *Interruption) page(w http.ResponseWriter, r *http.Request) {
+// Page answers with the interruption as a page, for a person browsing. Serve decides when;
+// the answer to a form of krm-foyer's own page is always one.
+func (i *Interruption) Page(w http.ResponseWriter, r *http.Request) {
 	data := struct {
 		Status                     int
 		Title, Message, Reason     string
@@ -160,12 +160,14 @@ func (i *Interruption) page(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	w.Header().Set(Header, i.Reason)
-	i.setRetryAfter(w.Header())
+	i.Mark(w.Header())
 	pages.Render(w, i.Status, "interruption.html", data)
 }
 
-func (i *Interruption) setRetryAfter(h http.Header) {
+// Mark sets the headers that say that krm-foyer answered, and why: for a page of its own that
+// stands in for Page.
+func (i *Interruption) Mark(h http.Header) {
+	h.Set(Header, i.Reason)
 	if i.RetryAfter > 0 {
 		h.Set("Retry-After", strconv.Itoa(i.RetryAfter))
 	}

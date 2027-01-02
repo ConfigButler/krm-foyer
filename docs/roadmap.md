@@ -84,6 +84,11 @@ With [sessions in Valkey](session-store.md):
 - [ ] A failover of a replicated Valkey, measured: how long krm-foyer notices it, and whether a logout
       just before it can be lost
 
+With [the list of sessions](design.md#your-own-sessions), to decide on:
+
+- [ ] Whether people can end one other session from the list, and not only all of them
+- [ ] Whether an administrator can end somebody else's sessions, and who that is
+
 ### Seeing what happened
 
 - [ ] Metrics for finished requests, by route and status. Refusals, bounds, requests in flight and

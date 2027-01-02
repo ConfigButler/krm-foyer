@@ -28,6 +28,10 @@ const store = new LiveResourceStore();
 // arrives never throws away a cursor, a selection or text not saved yet.
 const editors = new Map();
 let connection = null;
+// The session this page was loaded with. The page is for that person.
+let signedIn = null;
+const isMe = (s) => s.authenticated && s.issuer === signedIn.issuer && s.subject === signedIn.subject;
+const somebodyElse = 'Somebody else has signed in in this browser since. Reload the page.';
 
 // busy keeps button disabled while work runs, so a second click cannot send the same
 // change twice.
@@ -61,7 +65,8 @@ function say(message, outcome) {
 // what Kubernetes (or krm-foyer) said, verbatim.
 function report(doing, answer) {
   const said = answer.message ? ` It said: “${answer.message}”` : '';
-  say(`${doing} failed with ${answer.status}. ${explain[answer.outcome]}${said}`, answer.outcome);
+  const means = answer.reason === 'CSRFProofRequired' ? somebodyElse : explain[answer.outcome];
+  say(`${doing} failed with ${answer.status}. ${means}${said}`, answer.outcome);
   if (answer.outcome === 'signed-out') {
     signedOut();
   }
@@ -74,13 +79,15 @@ function signedOut() {
   $('signed-out').hidden = false;
 }
 
-// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
-// cluster refused its token. /auth/session knows which.
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, somebody
+// else signed in, or the cluster refused the token. /auth/session knows which.
 async function unauthenticated(message) {
   const s = await session().catch(() => null);
   if (s && !s.authenticated) {
     say(explain['signed-out'], 'signed-out');
     signedOut();
+  } else if (s && !isMe(s)) {
+    say(somebodyElse, 'refused');
   } else {
     say(s ? explain['not-known-here'] : `The live view stopped: ${message}`, s ? 'not-known-here' : 'error');
   }
@@ -101,6 +108,27 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
+// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
+// answers as whoever is signed in by then. So this asks who that is, before and after. Signing in
+// always makes a new session: if it is the same one of this page's person both times, the answer is
+// for them. Nobody, or somebody else, is the end of the live view. Anything else is tried again.
+async function asMe(url, init) {
+  const before = await session();
+  if (!isMe(before)) {
+    return new Response(null, { status: 401 });
+  }
+  const res = await fetch(url, init);
+  const after = await session().catch((err) => err);
+  if (after.csrfToken === before.csrfToken) {
+    return res;
+  }
+  await res.body?.cancel(); // left open, it would count as one more live view
+  if (after instanceof Error || isMe(after)) {
+    throw new Error('it is not known who this answer is for');
+  }
+  return new Response(null, { status: 401 });
+}
+
 // connect follows the notes of the namespace into the store, and resolves once the
 // first snapshot is complete. Opened again, it takes a fresh snapshot, and every
 // unsaved edit stays where it is.
@@ -116,6 +144,10 @@ function connect() {
         }
       },
       {
+        fetch: asMe,
+        // asMe asks more than one thing, and all must be answered. So this does not give up after the usual 8 tries:
+        // an outage that a live view would have outlasted must not end it for good.
+        maxRetries: 1000,
         onError: (code, message, terminal) => {
           if (!terminal) {
             return; // the connection recovers on its own
@@ -263,7 +295,6 @@ async function start() {
   $('namespace').textContent = namespace;
   $('raw').href = `/k8s${notes}`;
   $('sign-in').addEventListener('click', () => login());
-  $('logout').addEventListener('click', () => logout());
   $('new-note').addEventListener('submit', create);
 
   const s = await session();
@@ -271,6 +302,9 @@ async function start() {
     $('signed-out').hidden = false;
     return;
   }
+  signedIn = s;
+  // krm-foyer's own page offers to sign out here or everywhere, where it can do both.
+  $('logout').addEventListener('click', () => (s.sessionsRecorded ? location.assign('/auth/sessions') : logout()));
   $('who').textContent = s.email;
   $('signed-in-as').hidden = false;
   $('signed-in').hidden = false;
@@ -279,4 +313,8 @@ async function start() {
   say(`${store.ids().length} notes, live: a change made elsewhere shows here as it happens.`, 'ok');
 }
 
-start().catch((err) => say(`krm-foyer could not be reached: ${err.message}`, 'error'));
+start().catch((err) => {
+  say(`krm-foyer could not be reached: ${err.message}`, 'error');
+  // It answered that it cannot say who is signed in. Its own page can sign out even then.
+  $('way-out').hidden = err.status !== 503;
+});

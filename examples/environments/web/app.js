@@ -7,7 +7,7 @@
 // stored the request, and no more, so the page never calls that success. And when no answer
 // comes, it says that it does not know, and looks, instead of guessing.
 
-import { session, login, logout, k8s, apiURL } from '/_foyer/foyer.js';
+import { session, sessions, login, logout, logoutEverywhere, k8s, apiURL } from '/_foyer/foyer.js';
 // krm-stream's browser library, the same file as the hello example's.
 import { LiveResourceStore, applyStreamEvent, connectNativeWatch } from './krm-stream.js';
 
@@ -22,6 +22,9 @@ let connection = null;
 // Who Kubernetes takes this user to be. The issuer's email is not it: the API server maps the
 // token to a name in its own way, and that name is what a request must carry.
 let me = '';
+// The session this page was loaded with. The page is for that person.
+let signedIn = null;
+const isMe = (s) => s.authenticated && s.issuer === signedIn.issuer && s.subject === signedIn.subject;
 
 function say(message, outcome) {
   $('status').textContent = message;
@@ -36,12 +39,18 @@ function signedOut() {
   say('You are signed out. Sign in again to go on; what you typed is kept.', 'signed-out');
 }
 
-// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, or the
-// cluster refused its token. /auth/session knows which.
+const somebodyElse = 'Somebody else has signed in in this browser since. Reload the page.';
+// What krm-foyer's refusal CSRFProofRequired means here (see k8s in foyer.js).
+const notDone = `Nothing was done. ${somebodyElse}`;
+
+// unauthenticated is for a live view that ended with UNAUTHENTICATED: the session ended, somebody
+// else signed in, or the cluster refused the token. /auth/session knows which.
 async function unauthenticated(message) {
   const s = await session().catch(() => null);
   if (s && !s.authenticated) {
     signedOut();
+  } else if (s && !isMe(s)) {
+    say(somebodyElse, 'refused');
   } else if (s) {
     say('You are signed in, but this cluster does not accept your login.', 'not-known-here');
   } else {
@@ -156,6 +165,27 @@ function showConnection(state) {
   $('live').dataset.state = state.status;
 }
 
+// asMe is fetch for the live view. That opens itself again when its connection ends, and krm-foyer
+// answers as whoever is signed in by then. So this asks who that is, before and after. Signing in
+// always makes a new session: if it is the same one of this page's person both times, the answer is
+// for them. Nobody, or somebody else, is the end of the live view. Anything else is tried again.
+async function asMe(url, init) {
+  const before = await session();
+  if (!isMe(before)) {
+    return new Response(null, { status: 401 });
+  }
+  const res = await fetch(url, init);
+  const after = await session().catch((err) => err);
+  if (after.csrfToken === before.csrfToken) {
+    return res;
+  }
+  await res.body?.cancel(); // left open, it would count as one more live view
+  if (after instanceof Error || isMe(after)) {
+    throw new Error('it is not known who this answer is for');
+  }
+  return new Response(null, { status: 401 });
+}
+
 // connect follows this user's requests with Kubernetes' own list and watch, through /k8s. The
 // API server does the filtering, so other people's requests are not sent here. That is for
 // convenience and says nothing about access: RBAC lets every requester read them all.
@@ -163,6 +193,10 @@ function connect() {
   const mine = `spec.requester=${me.replace(/[\\,=]/g, '\\$&')}`;
   const url = `${apiURL(requests)}?${new URLSearchParams({ fieldSelector: mine })}`;
   connection = connectNativeWatch(url, (event) => applyStreamEvent(store, event), {
+    fetch: asMe,
+    // asMe asks more than one thing, and all must be answered. So this does not give up after the usual 8 tries:
+    // an outage that a live view would have outlasted must not end it for good.
+    maxRetries: 1000,
     onError: (code, message, terminal) => {
       if (!terminal) {
         return; // the connection recovers on its own
@@ -198,6 +232,10 @@ async function ask() {
   }
   if (answer?.outcome === 'signed-out') {
     signedOut();
+    return;
+  }
+  if (answer?.reason === 'CSRFProofRequired') {
+    say(notDone, 'refused');
     return;
   }
   if (answer && answer.status < 500 && answer.outcome !== 'conflict') {
@@ -236,12 +274,41 @@ function sent(typed) {
   say(`Your request for ${typed.name} was received. Follow it below.`, 'ok');
 }
 
+// signOut offers the choice where krm-foyer records sessions, and signs out here where it does
+// not. krm-foyer's own page, /auth/sessions, offers the same: a page of your own can too.
+async function signOut(s) {
+  if (!s.sessionsRecorded) {
+    await leave(logout, '');
+    return;
+  }
+  try {
+    const { sessions: { length }, more } = await sessions();
+    if (!isMe(await session())) {
+      throw new Error('these can be the sessions of somebody else');
+    }
+    $('elsewhere').textContent = length > 1 || more
+      ? `You are signed in ${more ? 'at least ' : ''}${length} times.` : 'You are signed in only here.';
+  } catch {
+    $('elsewhere').textContent = ''; // the choice stands without it
+  }
+  $('sign-out').showModal();
+}
+
+// leave signs out, with the helper's call for it. An error says that it is not known to be done,
+// for an answer can get lost, and never that it is not done.
+async function leave(call, where) {
+  $('sign-out').close();
+  try {
+    await call();
+    draft.forget();
+  } catch (err) {
+    say(err.reason === 'CSRFProofRequired' ? notDone
+      : `It is not confirmed that you are signed out${where}. Try again in a moment. (${err.message})`, 'error');
+  }
+}
+
 async function start() {
   $('sign-in').addEventListener('click', () => login());
-  $('logout').addEventListener('click', () => {
-    draft.forget();
-    logout();
-  });
   $('new-request').addEventListener('input', () => draft.save());
   $('new-request').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -263,7 +330,12 @@ async function start() {
     throw new Error(`/auth/whoami answered ${whoami.status}`);
   }
   me = (await whoami.json()).userInfo.username;
+  signedIn = s;
   $('who').textContent = s.email;
+  $('logout').addEventListener('click', () => signOut(s));
+  $('sign-out-here').addEventListener('click', () => leave(logout, ''));
+  $('sign-out-everywhere').addEventListener('click', () => leave(logoutEverywhere, ' everywhere'));
+  $('stay').addEventListener('click', () => $('sign-out').close());
   $('signed-in-as').hidden = false;
   $('signed-in').hidden = false;
   draft.restore();
@@ -271,4 +343,8 @@ async function start() {
   connect();
 }
 
-start().catch((err) => say(`krm-foyer could not be reached: ${err.message}`, 'error'));
+start().catch((err) => {
+  say(`krm-foyer could not be reached: ${err.message}`, 'error');
+  // It answered that it cannot say who is signed in. Its own page can sign out even then.
+  $('way-out').hidden = err.status !== 503;
+});

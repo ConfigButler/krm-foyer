@@ -1,7 +1,8 @@
 // Package auth is krm-foyer's login half: OIDC authorization code with PKCE, state and
 // nonce against one configured issuer, ending in a session sealed into a cookie. It serves
-// /auth/login, /auth/callback, /auth/session, /auth/logout and /auth/logged-out, and
-// gives the API half its credential: the token of the session a request may use, or
+// /auth/login, /auth/callback, /auth/session, /auth/sessions, /auth/logout and
+// /auth/logged-out, and gives the API half its credential: the token of the session a
+// request may use, or
 // the answer to give instead. docs/design.md, "Login and sessions", is the contract.
 package auth
 
@@ -212,11 +213,10 @@ func (a *Auth) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/callback", a.callback)
 	mux.HandleFunc("GET /auth/session", a.session)
 	mux.HandleFunc("POST /auth/logout", a.logout)
-	mux.HandleFunc("GET /auth/logged-out", func(w http.ResponseWriter, r *http.Request) {
-		pages.Render(w, http.StatusOK, "logged-out.html", struct{ Unconfirmed bool }{
-			r.URL.Query().Get("confirmed") == "false",
-		})
-	})
+	mux.HandleFunc("POST /auth/logout/everywhere", a.logoutEverywhere)
+	mux.HandleFunc("GET /auth/sessions", a.sessions)
+	mux.HandleFunc("POST /auth/sessions", a.signOut)
+	mux.HandleFunc("GET /auth/logged-out", a.loggedOut)
 	return mux
 }
 
@@ -504,7 +504,8 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 
 // sessionState is /auth/session's answer. It never holds a token. Signed in, it
 // always has displayName and groups, empty when the token has no such claim, and
-// connector only when one is configured and the token has it: a fixed shape, never a
+// sessionsRecorded, and it has connector only when one is configured and the token has it:
+// a fixed shape, never a
 // bag of whatever claims the token carries.
 type sessionState struct {
 	Authenticated bool       `json:"authenticated"`
@@ -517,6 +518,8 @@ type sessionState struct {
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
 	CSRFToken     string     `json:"csrfToken,omitempty"`
 	CSRFHeader    string     `json:"csrfHeader,omitempty"`
+	// SessionsRecorded is that /auth/sessions has a list, and /auth/logout/everywhere works.
+	SessionsRecorded *bool `json:"sessionsRecorded,omitempty"`
 }
 
 func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
@@ -541,10 +544,12 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
 			a.logger.Warn("a session's claims do not match sessionClaims")
 			id = identity{Groups: []string{}}
 		}
+		recorded := a.cfg.Sessions.Recorded()
 		writeJSON(w, http.StatusOK, sessionState{
 			Authenticated: true, Issuer: s.Issuer, Subject: s.Subject, Email: s.Email,
 			DisplayName: &id.DisplayName, Groups: &id.Groups, Connector: id.Connector,
 			ExpiresAt: &expires, CSRFToken: s.CSRFToken, CSRFHeader: session.CSRFHeader,
+			SessionsRecorded: &recorded,
 		})
 	}
 }
@@ -618,11 +623,22 @@ func (a *Auth) refusal(err error) *interruption.Interruption {
 			Status: http.StatusForbidden, Reason: "CSRFProofRequired",
 			Message: "this request needs the session's CSRF token in the " + session.CSRFHeader + " header; see /auth/session",
 		}
+	case errors.Is(err, errNotRecorded):
+		return &interruption.Interruption{
+			Status: http.StatusNotImplemented, Reason: "NotImplemented",
+			Message: "this krm-foyer keeps no record of open sessions: it cannot list them, or end them everywhere",
+		}
+	case errors.Is(err, errNotConfirmed):
+		return &interruption.Interruption{
+			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
+			Message:    "krm-foyer could not change its record of who is signed in: whether every session has ended is not confirmed, try again in a moment",
+			RetryAfter: 5,
+		}
 	case errors.Is(err, session.ErrUnavailable):
 		// Not logged here: the store is down for everybody, and that is in the log once.
 		return &interruption.Interruption{
 			Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable",
-			Message:    "krm-foyer cannot reach its record of who is signed in; you are not signed out, try again in a moment",
+			Message:    "krm-foyer cannot reach its record of who is signed in; try again in a moment",
 			RetryAfter: 5,
 		}
 	default:

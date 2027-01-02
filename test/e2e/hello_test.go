@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,7 +234,7 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	}, SpecTimeout(2*time.Minute))
 
 	// Signing in again starts a new session with a new CSRF token, and a page loaded before
-	// still holds the old one. Its changes and its logout must still work.
+	// still holds the old one. Its changes must still work, and its way out.
 	It("keeps saving and signs out after alice signs in again in another tab", func() {
 		other, closeOther := chromedp.NewContext(tab)
 		DeferCleanup(closeOther)
@@ -257,10 +258,10 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 	})
 
 	It("signs alice out", func() {
-		run(tab, chromedp.Click(chromedp.ID("logout")))
-		Eventually(func() string {
-			return read(tab, chromedp.Location())
-		}).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + "/auth/logged-out"))
+		// To krm-foyer's own page, which asks where: see foyer_own_sessions_test.go.
+		run(tab, chromedp.Click(chromedp.ID("logout")), chromedp.WaitVisible(chromedp.ID("here")), chromedp.Click(chromedp.ID("here")),
+			chromedp.WaitVisible(chromedp.CSS(`a[href="/auth/login"]`)))
+		Expect(read(tab, chromedp.Text(chromedp.CSS("h1")))).To(Equal("You are signed out"))
 
 		run(tab, chromedp.Navigate(fx.foyerURL+"/?namespace="+ns), chromedp.WaitVisible(chromedp.ID("sign-in")))
 	})
@@ -292,9 +293,56 @@ var _ = Describe("The hello example", Label("browser"), Ordered, func() {
 			chromedp.Navigate(fx.foyerURL+"/?namespace="+ns),
 			chromedp.WaitVisible(chromedp.ID("logout")),
 			chromedp.Click(chromedp.ID("logout")),
+			chromedp.WaitVisible(chromedp.ID("here")),
+			chromedp.Click(chromedp.ID("here")),
 		)
 		expectStatus(tab, "signed-out", "signed out")
 		run(tab, chromedp.WaitVisible(chromedp.ID("sign-in")))
+	})
+
+	// A page is for one person (docs/frontend.md). Bob may do all that alice may, so only krm-foyer's
+	// helper and the page itself keep apart what they see and do.
+	It("does nothing as bob, and shows nothing of his, when he signs in under alice's open page", func() {
+		ns := fx.namespace()
+		for _, who := range []string{aliceK8sName, bobK8sName} {
+			fx.grant(ns, who, "notes.hello.krm-foyer.example", "get", "list", "watch", "create", "patch")
+		}
+		tabs := make([]context.Context, 2)
+		for i := range tabs {
+			var closeTab context.CancelFunc
+			tabs[i], closeTab = chromedp.NewContext(tab)
+			DeferCleanup(closeTab)
+			Expect(chromedp.Do(tabs[i])).To(Succeed()) // opens the tab: see startBrowser
+		}
+		environments, bobs := tabs[0], tabs[1]
+		run(tab, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to="+url.QueryEscape("/?namespace="+ns)))
+		signInAtDex(tab, alice)
+		run(tab, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		expectLive(tab, "live")
+		run(tab, chromedp.SetValue(chromedp.ID("new-name"), "alices"), chromedp.SetValue(chromedp.ID("new-text"), "hers"), chromedp.Click(chromedp.ID("create")))
+		expectEditor(tab, "alices", "hers")
+		run(environments, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("signed-in")))
+		expectLive(environments, "live")
+
+		run(bobs, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to="+url.QueryEscape("/?namespace="+ns)))
+		signInAtDex(bobs, bob)
+		run(bobs, chromedp.WaitVisible(chromedp.ID("signed-in")))
+		Expect(read(bobs, chromedp.Text(chromedp.ID("who")))).To(Equal(bob))
+
+		const says = "Somebody else has signed in in this browser since. Reload the page."
+		for _, page := range []context.Context{tab, environments} {
+			expectStatus(page, "refused", says)
+			expectLive(page, "terminal")
+		}
+		run(bobs, chromedp.SetValue(chromedp.ID("new-name"), "bobs"), chromedp.SetValue(chromedp.ID("new-text"), "his"), chromedp.Click(chromedp.ID("create")))
+		expectEditor(bobs, "bobs", "his")
+		shown := chromedp.Evaluate[[]string](`[...document.querySelectorAll('#notes li')].map((li) => li.dataset.name)`)
+		Expect(read(tab, shown)).To(Equal([]string{"alices"}), "alice's page shows what bob made")
+
+		run(tab, typeInto(`li[data-name="alices"] textarea`, "hers, changed"), chromedp.Click(chromedp.CSS(`li[data-name="alices"] .save`)))
+		expectStatus(tab, "refused", "Saving alices failed with 403. "+says)
+		Expect(fx.kubectl("-n", ns, "get", "notes.hello.krm-foyer.example", "alices", "-o", "jsonpath={.spec.text}")).To(Equal("hers"))
+		Expect(read(tab, chromedp.Value(chromedp.CSS(`li[data-name="alices"] textarea`)))).To(Equal("hers, changed"), "what alice typed is gone")
 	})
 })
 
@@ -379,6 +427,16 @@ func read[T any](tab context.Context, action chromedp.Action[T]) T {
 	v, err := chromedp.Run(ctx, action)
 	Expect(err).NotTo(HaveOccurred())
 	return v
+}
+
+// shown is what action reads from the tab, for Eventually, while the tab is on its way to another
+// page. One that is replaced while it is read is an error, and then Eventually asks again.
+func shown[T any](tab context.Context, action chromedp.Action[T]) func() (T, error) {
+	return func() (T, error) {
+		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
+		defer cancel()
+		return chromedp.Run(ctx, action)
+	}
 }
 
 // inPage evaluates script in the tab's page and returns its string result, or the one its

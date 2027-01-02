@@ -17,8 +17,18 @@
     </p>
   </header>
 
+  <dialog id="sign-out" aria-labelledby="sign-out-title">
+    <h2 id="sign-out-title">Sign out</h2>
+    <p id="elsewhere"></p>
+    <p>Everywhere is every browser where you are signed in on this site.</p>
+    <button type="button" id="sign-out-here">Sign out here</button>
+    <button type="button" id="sign-out-everywhere">Sign out everywhere</button>
+    <button type="button" id="stay">Stay signed in</button>
+  </dialog>
+
   <main>
     <p id="status" role="status" data-outcome=""></p>
+    <p id="way-out" hidden><a href="/auth/sessions">Sign out</a> works all the same.</p>
 
     <section id="signed-out" hidden>
       <p>

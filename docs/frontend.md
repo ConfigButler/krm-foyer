@@ -29,7 +29,8 @@ browser is on a krm-foyer URL and no application page exists yet:
 | `/` | Start page, for requests that reach krm-foyer itself: a port-forward, or before routing is set up | Confirms the deployment works and shows what to route next. It links to the docs and to the session page. Behind an ingress, `/` belongs to the application and this page is never seen. |
 | `/auth/login?return_to=/path` | No page: a redirect to the OIDC provider | The return path is validated as a local path before it is stored in the login transaction. |
 | `/auth/callback` | A redirect to the stored return path on success. On failure, an error page with a stable reason and a "try again" link | An application cannot render this: its code is not loaded yet. |
-| `/auth/logged-out` | Plain confirmation with a "sign in again" link, and a note that the issuer may still have the user signed in | Where logout lands when the application does not supply its own destination. `POST /auth/logout` answers `204`, and the caller navigates here or to its own page. With `?confirmed=false`, which the helper adds after a `202`, it says that the sign-out [is not confirmed everywhere yet](design.md#sessions-in-valkey). |
+| `/auth/sessions` | [Where you are signed in](design.md#your-own-sessions): a list of your open sessions with the browser, when you signed in, when it was last used and when it ends. Under it are two buttons, "Sign out here" and "Sign out everywhere", with a sentence each on what they do. Without [Valkey](design.md#sessions-in-valkey) it says that there is no list, and has the first button only. While Valkey cannot be reached it says so, and "Sign out here" still works | Every application needs it, and none has to build it: link to it. The same list as JSON is there for an application's own page. |
+| `/auth/logged-out` | Plain confirmation with a "sign in again" link, and a note that the issuer may still have the user signed in | Where logout lands when the application does not supply its own destination. `POST /auth/logout` answers `204`, and the caller navigates here or to its own page. With `?confirmed=false`, which the helper adds when krm-foyer does not confirm it, it says that the sign-out [is not confirmed everywhere](design.md#sessions-in-valkey). Anybody can link to this page, so to a browser that is signed in it says that instead, and to one with a cookie that krm-foyer cannot open, that it cannot say. |
 | `/auth/whoami` | Who Kubernetes takes you to be (username, groups and extra, from a SelfSubjectReview), with the session's issuer and expiry, as JSON. With several clusters, on the one `?cluster=` names. Never tokens | A way to investigate a 403, and to see the [attribution](design.md#attribution) extras. `/auth/session` shows the issuer's claims; this shows what Kubernetes made of them. |
 | `/_foyer/access` | What you may do in a namespace, from a SelfSubjectRulesReview, and a "can I?" form answered by a SelfSubjectAccessReview | `kubectl auth can-i` for someone with only a browser. Code asks the same reviews natively. See [what may I do](design.md#what-may-i-do). |
 | `/k8s/...`, `/stream` when krm-foyer interrupts | For a browser navigation only: sign in, redirect notice, held-back content, store unavailable. Same status code as the JSON form | The proxy is explorable in a tab. These say what krm-foyer decided, as opposed to what Kubernetes answered. See [interruptions](design.md#interruptions). |
@@ -44,10 +45,13 @@ Rules for these pages:
   add an npm dependency tree to a security-sensitive binary.
 - **No inline script and a strict Content-Security-Policy.** The service that holds session
   cookies should be the easiest one to audit.
+- **A button that changes something is a plain form,** with the session's CSRF token in it. Only
+  `/auth/sessions` has such forms, and only there does a token in a body
+  [count](design.md#sessions).
 - **The application chooses where to go after logout.** The helper's `logout(next)`
-  accepts a destination, and resolves to `{confirmed}`: `false` when krm-foyer could not reach
-  [Valkey](design.md#sessions-in-valkey), and the sign-out holds in this browser only so far. Without a
-  destination, the built-in page says so; a page of your own should too. Callback failures currently use the built-in error page;
+  accepts a destination, and resolves to `{confirmed}`: `false` when krm-foyer
+  [cannot say](design.md#sessions-in-valkey) that the session has ended for every copy of its cookie.
+  This browser is signed out then too. Without a destination, the built-in page says so; a page of your own should too. Callback failures currently use the built-in error page;
   configurable error destinations and page replacement are not implemented.
 - **Nothing reveals configuration to anonymous visitors.** The start page says which features
   are switched on, never issuer secrets or cluster addresses.
@@ -70,9 +74,9 @@ separate:
    a Vite dev-server proxy that put the application and krm-foyer on one origin. These are
    documentation and examples, not code in krm-foyer.
 2. **A tiny browser helper** at `/_foyer/foyer.js`, served by krm-foyer as a plain ES
-   module ([source](../internal/pages/assets/foyer.js)). It has six calls: `session()`,
-   `login(returnTo, params)`, `loginURL(returnTo, params)`, `logout(next)`,
-   `requireSession()` and `k8s(path, options)`. `params` are
+   module ([source](../internal/pages/assets/foyer.js)). Its calls are `session()`,
+   `sessions()`, `login(returnTo, params)`, `loginURL(returnTo, params)`,
+   `logout(next)`, `logoutEverywhere(next)`, `requireSession()`, `apiURL(path, options)` and `k8s(path, options)`. `params` are
    [login parameters](design.md#login-parameters) for the issuer, sent as `oidc.<name>`;
    `loginURL` is the same link for an `<a>` or a QR code, which works without the
    helper. The
@@ -83,6 +87,23 @@ separate:
    a change krm-foyer refused for a stale CSRF token, which never reached Kubernetes. It
    knows that refusal by the `Krm-Foyer-Interruption` header, never by the body, which an
    aggregated API could copy (see [interruptions](design.md#interruptions)).
+
+   **A page is for one person:** the one that `session()` names first. When the same person has
+   signed in again in another tab, the resend makes the change go through. When somebody else
+   has, nothing is sent again: what one person asked for is not done as another. The page then
+   gets krm-foyer's refusal, a 403 with the reason `CSRFProofRequired`, for every change until it is
+   loaded again, also if it stays after a sign-out. Say so to the user. This is about changes. A read needs no proof, and is answered as
+   whoever is signed in. So is a live view that opens itself again, as it does when a session ends. Ask
+   `session()` before and after each answer to it, and use the answer only if both name the page's
+   person, with the same `csrfToken`: `asMe` in both examples does this. Only `logout()` is sent again for whoever is signed in now, as it
+   is about this browser.
+
+   `sessions()` gives the [list of sessions](design.md#your-own-sessions) as `{sessions, more}`, and
+   `logoutEverywhere(next)` ends them all. Both work where `session()` says
+   `sessionsRecorded: true`. When krm-foyer cannot say that every session has ended,
+   `logoutEverywhere` is an error and the page stays, so that the user can try again. If this browser
+   turns out to have no session, it goes to `next`, with `{confirmed: false}`. While krm-foyer cannot
+   say who is signed in, `logout` goes to `/auth/sessions`, where signing out works.
    `requireSession()` sends a signed-out page to login, for deployments whose ingress
    cannot run the [login gate](auth-check.md).
    Every application needs these, and they are easy to get subtly wrong. Its tests run

@@ -187,6 +187,22 @@ everything the page held in memory. So:
 
 `/auth/session` has the end of the session in `expiresAt`, for a page that wants to warn first.
 
+## Signing out
+
+`logout()` of the helper ends the session in this browser. Where `session()` says
+`sessionsRecorded: true`, people can also sign out everywhere. There are two ways to offer that:
+
+- **Link to `/auth/sessions`,** krm-foyer's own page. It lists where the user is signed in, and
+  has both buttons. The hello example does this.
+- **Build it into your page** with `sessions()` and `logoutEverywhere()`. The environments example
+  does this. Catch the error. With the `reason` `CSRFProofRequired` nothing was ended: somebody else
+  has signed in in this browser since. Any other means that it is not confirmed: say that, and neither
+  that it is done nor that it is not. A krm-foyer from before this call does not export it, and a page
+  that imports it does not start there. So upgrade krm-foyer first.
+
+`session()` is an error with the `status` 503 while krm-foyer cannot say who is signed in. Show a link
+to `/auth/sessions` then: people can sign out there all the same. Both examples do this.
+
 ## During development: a dev-server proxy
 
 A frontend's development loop is its dev server, with hot reload. The dev server takes the

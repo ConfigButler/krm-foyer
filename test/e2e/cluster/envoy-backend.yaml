@@ -47,7 +47,7 @@ spec:
       labels:
         app: BACKEND
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       automountServiceAccountToken: false
       securityContext:
