@@ -489,8 +489,8 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 		mayUseChannels(false)
 		eventually(ctx, func() map[string]float64 { return fx.metricEach(c.release, callsListening) }).Should(HaveEach(0.0))
 
-		c.revoke()
 		stillOpen(mine, 0, "before the call")
+		c.revoke()
 		called := time.Now()
 		Expect(c.checkNow(ctx, bobK8sName)).To(Equal(said{Code: 503, ThisPod: "checking", OtherPods: "not told"}))
 		ended(mine, called, soon)
@@ -511,8 +511,8 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 		others := []*fate{fateOf("bob's stream at the other pod", c.stream(ctx, c.bob)), fateOf("bob's native watch at the other pod", c.watch(ctx, c.bob))}
 		staying := c.stream(ctx, c.alice)
 		fx.stopValkey(ctx)
-		c.revoke()
 		stillOpen(mine, 0, "before the call")
+		c.revoke()
 		called := time.Now()
 		Expect(c.checkNow(ctx, bobK8sName)).To(Equal(said{Code: 503, ThisPod: "checking", OtherPods: "not told"}))
 		ended(mine, called, soon)
