@@ -32,8 +32,9 @@ const (
 	writeTimeout = 2 * time.Second
 	// patience is how long a request waits for an answer, also when others have to be asked about
 	// first. It is far longer than askTimeout: who waits for a store that hangs hears that it is
-	// down, so this is only for a queue that moves. A process that is short of CPU, with hundreds
-	// of sessions that come at once, needs seconds for it, and its store is well.
+	// down, so this is for a queue that moves, and to ask again after a lost answer. A process
+	// that is short of CPU, with hundreds of sessions that come at once, needs seconds for it, and
+	// its store is well.
 	patience = 5 * time.Second
 	// shareFor is how old an answer may be that one open response takes from another of
 	// the same session.
@@ -221,7 +222,8 @@ func (rs *records) requestOnce(ctx context.Context, s Session, patience time.Dur
 	q := rs.ask(s)
 	rs.mu.Unlock()
 	if !q.wait(patience) {
-		// The store is well, and too many want to know at once. Not even a session that was open
+		// The store is well, and too many want to know at once, or its answers about this
+		// session keep coming too late. Not even a session that was open
 		// a moment ago gets a request through: a crowd would otherwise keep one open that ended
 		// elsewhere.
 		rs.metrics.StoreQuestion(metrics.StoreBusy, 0)
