@@ -153,12 +153,14 @@ tls:
 # tls.secretName), from must name the ingress's pods, as NetworkPolicyPeers: that hop
 # carries session cookies (docs/ingress.md). With TLS, empty admits the origin from
 # anywhere. metricsFrom limits who may scrape; empty admits anyone. webhookFrom limits who may
-# reach the token webhook; empty admits anyone, who still needs a client certificate.
+# reach the token webhook, and recheckFrom who may reach recheck.calls; empty admits anyone, who
+# still needs a client certificate.
 networkPolicy:
   enabled: true
   from: []
   metricsFrom: []
   webhookFrom: []
+  recheckFrom: []
 
 # Bounds on what one session, and one pod, may use (docs/bounds.md). Each one left
 # out keeps krm-foyer's own default, which `krm-foyer -h` prints.
@@ -173,7 +175,23 @@ bounds: {}
 # log may still read it (docs/bounds.md, "The recheck"). Left out keeps the default.
 #   interval: a Go duration, 30s by default; 0s never asks, and is refused with shared watches
 #   decisionTTL: how long an answer is reused, 10s by default; no longer than interval
-recheck: {}
+recheck:
+  # A listener for a program that changes access, such as an operator: it says whose, and every
+  # pod then asks about what they have open at once, and not when the interval is over. It can
+  # have the API server asked, and nothing else (docs/live-access.md, "A call to check now").
+  # With valkey.address, krm-foyer's user there needs one channel more: docs/session-store.md.
+  calls:
+    enabled: false
+    # A kubernetes.io/tls Secret with the certificate it serves, for <fullname>-recheck, its
+    # Service on port 443. Required. A renewed one is served without a restart.
+    tls:
+      secretName: ""
+    # A ConfigMap with the CA certificates (PEM) that sign the callers' client certificates.
+    # Required. Whoever has a certificate of theirs may call, so use a CA for nothing else, and
+    # not the token webhook's.
+    clientCAConfigMap:
+      name: ""
+      key: ca.crt
 
 # Resources whose streams share one watch per scope (docs/watches.md), as kubectl names
 # them: notes.hello.krm-foyer.example, configmaps. Empty opens every watch as its user.

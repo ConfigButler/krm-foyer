@@ -211,6 +211,11 @@
           "type": "array",
           "items": { "type": "object" },
           "description": "NetworkPolicyPeers admitted to the token webhook's port."
+        },
+        "recheckFrom": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "NetworkPolicyPeers admitted to the port of recheck.calls."
         }
       }
     },
@@ -246,7 +251,25 @@
       "additionalProperties": false,
       "properties": {
         "interval": { "$ref": "#/$defs/duration" },
-        "decisionTTL": { "$ref": "#/$defs/duration" }
+        "decisionTTL": { "$ref": "#/$defs/duration" },
+        "calls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The listener for programs that have open answers checked now. See docs/live-access.md.",
+          "required": ["enabled", "tls", "clientCAConfigMap"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["secretName"],
+              "properties": {
+                "secretName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] }
+              }
+            },
+            "clientCAConfigMap": { "$ref": "#/$defs/configMapRef" }
+          }
+        }
       }
     },
 

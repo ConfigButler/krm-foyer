@@ -43,6 +43,15 @@
 {{- fail (printf "tokenWebhook.tokenLifetime must be a minute at least, got %s: it is how long the issuer's ID tokens last" $webhook.tokenLifetime) }}
 {{- end }}
 {{- end }}
+{{- $calls := (.Values.recheck | default dict).calls | default dict }}
+{{- if $calls.enabled }}
+{{- if not (and $calls.tls.secretName $calls.clientCAConfigMap.name) }}
+{{- fail "recheck.calls.enabled needs recheck.calls.tls.secretName, the certificate it serves with, and recheck.calls.clientCAConfigMap.name, the CA of the callers' client certificates (docs/live-access.md)" }}
+{{- end }}
+{{- if and $webhook.enabled (eq $calls.clientCAConfigMap.name $webhook.clientCAConfigMap.name) (eq $calls.clientCAConfigMap.key $webhook.clientCAConfigMap.key) }}
+{{- fail "recheck.calls.clientCAConfigMap and tokenWebhook.clientCAConfigMap are the same: then a certificate for the one also opens the other" }}
+{{- end }}
+{{- end }}
 {{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
 {{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}
 {{- end }}
@@ -138,6 +147,12 @@ spec:
             - {{ printf "-webhook-token-lifetime=%s" .tokenLifetime | quote }}
             {{- end }}
             {{- end }}
+            {{- if $calls.enabled }}
+            - -recheck-listen=:8445
+            - -recheck-tls-cert-file=/etc/krm-foyer/recheck-tls/tls.crt
+            - -recheck-tls-key-file=/etc/krm-foyer/recheck-tls/tls.key
+            - -recheck-client-ca-file=/etc/krm-foyer/recheck-client-ca/ca.crt
+            {{- end }}
             {{- if $login }}
             - -login-config-file=/etc/krm-foyer/login/login.json
             {{- end }}
@@ -204,6 +219,10 @@ spec:
             - name: webhook
               containerPort: 8444
             {{- end }}
+            {{- if $calls.enabled }}
+            - name: recheck
+              containerPort: 8445
+            {{- end }}
           {{- if $valkey.address }}
           lifecycle:
             # Serves on while the cluster stops sending this pod connections.
@@ -259,6 +278,14 @@ spec:
               readOnly: true
             - name: webhook-client-ca
               mountPath: /etc/krm-foyer/webhook-client-ca
+              readOnly: true
+            {{- end }}
+            {{- if $calls.enabled }}
+            - name: recheck-tls
+              mountPath: /etc/krm-foyer/recheck-tls
+              readOnly: true
+            - name: recheck-client-ca
+              mountPath: /etc/krm-foyer/recheck-client-ca
               readOnly: true
             {{- end }}
             {{- if $login }}
@@ -323,6 +350,19 @@ spec:
           secret:
             secretName: {{ .tls.secretName | quote }}
         - name: webhook-client-ca
+          configMap:
+            name: {{ .clientCAConfigMap.name | quote }}
+            items:
+              - key: {{ .clientCAConfigMap.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+        {{- with $calls }}
+        {{- if .enabled }}
+        - name: recheck-tls
+          secret:
+            secretName: {{ .tls.secretName | quote }}
+        - name: recheck-client-ca
           configMap:
             name: {{ .clientCAConfigMap.name | quote }}
             items:
