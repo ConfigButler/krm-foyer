@@ -13,10 +13,14 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
 // user is someone signed in to krm-foyer, who also holds their own Dex token for
@@ -120,7 +124,7 @@ func jsonValues(body []byte) []any {
 //     creationTimestamp, resourceVersion and each managedFields time are new, and so is
 //     the name when the request asked for a generateName.
 //   - A SelfSubjectReview names the token it was asked with, and the suite's token and
-//     the session's come from two logins; see setAsideCredentialID.
+//     the session's come from two logins. Its spec sets that aside itself; see reviewOf.
 //
 // Nothing else is set aside: every other field, in every item of a list and every
 // event of a watch, must be equal.
@@ -141,10 +145,6 @@ func generated(v any, write bool) {
 	}
 	if !write {
 		return
-	}
-	if obj["kind"] == "SelfSubjectReview" {
-		status, _ := obj["status"].(map[string]any)
-		setAsideCredentialID(status["userInfo"])
 	}
 	set("uid")
 	set("creationTimestamp")
@@ -168,20 +168,69 @@ const credentialIDKey = "authentication.kubernetes.io/credential-id"
 
 var credentialID = regexp.MustCompile(`^JTI=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
-// setAsideCredentialID replaces the credential ID in a decoded userInfo, so the answers
-// to two tokens of one user can be compared. Only a single, well-formed ID is replaced:
-// one that is missing, repeated or changed in shape still shows as a difference. That it
-// is the right one is for assertAuditedCredential to say.
-func setAsideCredentialID(userInfo any) {
+// issuedAtKey is the extra in which the fixture's API server and its kcp say when that token was
+// issued (docs/token-webhook.md), in whole seconds.
+const issuedAtKey = "configbutler.ai/token/issued-at"
+
+// setAsideToken expects a decoded userInfo to name token, and no other: its ID, and when it was
+// issued. Then it replaces both, so that the answers to two tokens of one user can be compared.
+// Nothing else there differs from one sign-in to the next.
+func setAsideToken(userInfo any, token string) {
+	GinkgoHelper()
+	claims := tokenClaims(token)
+	jti, _ := claims["jti"].(string)
+	iat, _ := claims["iat"].(float64)
+	Expect("JTI=" + jti).To(MatchRegexp(credentialID.String()))
+	Expect(iat).To(BeNumerically(">", 0))
 	info, _ := userInfo.(map[string]any)
 	extra, _ := info["extra"].(map[string]any)
-	ids, _ := extra[credentialIDKey].([]any)
-	if len(ids) != 1 {
-		return
+	for key, want := range map[string]string{credentialIDKey: "JTI=" + jti, issuedAtKey: strconv.FormatInt(int64(iat), 10)} {
+		Expect(extra[key]).To(Equal([]any{want}), "%s is not that of the token that was sent", key)
+		extra[key] = "<this token's>"
 	}
-	if id, _ := ids[0].(string); credentialID.MatchString(id) {
-		extra[credentialIDKey] = "<this token's>"
-	}
+}
+
+// reviewOf is an answer to a SelfSubjectReview that was asked with token, with what it says of
+// that token alone set aside (setAsideToken).
+func (a answer) reviewOf(token string) answer {
+	GinkgoHelper()
+	values := jsonValues(a.Body)
+	Expect(values).To(HaveLen(1), "%s", a.Body)
+	review, _ := values[0].(map[string]any)
+	status, _ := review["status"].(map[string]any)
+	setAsideToken(status["userInfo"], token)
+	body, err := json.Marshal(review)
+	Expect(err).NotTo(HaveOccurred())
+	a.Body = body
+	return a
+}
+
+// later is u with a token of their own that was issued in another second than their session's.
+func (u user) later(ctx context.Context) user {
+	GinkgoHelper()
+	time.Sleep(time.Second)
+	u.token = fx.login(ctx, u.name, foyerClient, foyerSecret)
+	return u
+}
+
+// sessionToken is the token that u's session at release holds. No browser gets to see it: the
+// suite opens the cookie with the deployment's own key.
+func (u user) sessionToken(ctx context.Context, release string) string {
+	GinkgoHelper()
+	raw, err := base64.StdEncoding.DecodeString(fx.kubectl("-n", fx.foyerNamespace, "get", "secret", release+"-session-keys",
+		"-o", "jsonpath={.data.session-keys}"))
+	Expect(err).NotTo(HaveOccurred())
+	keys, err := session.ParseKeys(raw)
+	Expect(err).NotTo(HaveOccurred())
+	m, err := session.New(session.Config{Keys: keys, Origin: fx.foyerURL, AbsoluteTimeout: 24 * time.Hour})
+	Expect(err).NotTo(HaveOccurred())
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, fx.foyerURL, nil)
+	Expect(err).NotTo(HaveOccurred())
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: u.b.cookie(sessionCookie)}) //nolint:gosec // a request cookie has no attributes
+	s, err := m.Claimed(r)
+	Expect(err).NotTo(HaveOccurred())
+	fx.remember(s.IDToken)
+	return s.IDToken
 }
 
 // assertAuditedCredential checks that the credential ID in userInfo, as the browser got

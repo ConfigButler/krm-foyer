@@ -343,7 +343,11 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 
 			By("asking Kubernetes who the user is: the same answer either way, each naming its own token")
 			review := []byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`)
-			_, via = alice.compare(ctx, http.MethodPost, "/apis/authentication.k8s.io/v1/selfsubjectreviews", review, nil)
+			const reviews = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
+			alice = alice.later(ctx)
+			direct = fx.direct(ctx, alice.token, http.MethodPost, reviews, review)
+			via = alice.viaFoyer(ctx, http.MethodPost, reviews, review, nil)
+			expectSame(http.MethodPost, reviews, direct.reviewOf(alice.token), via.reviewOf(alice.sessionToken(ctx, "krm-foyer")))
 			Expect(string(via.Body)).To(ContainSubstring(`"username":"` + aliceK8sName + `"`))
 			var reviewed struct {
 				Status struct {

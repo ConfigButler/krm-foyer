@@ -136,6 +136,7 @@ chmod 600 "$stage"/*.kubeconfig
 
 # Without krm-foyer's webhook, if webhook.sh ran here before.
 "$here/kcp-authorization.sh" null
+kubectl -n krm-foyer delete service krm-foyer-kcp-webhook-for-specs --ignore-not-found >/dev/null
 
 echo "== krm-foyer in front of kcp"
 kubectl -n krm-foyer create configmap krm-foyer-kcp-ca --from-file=ca.crt="$stage/ca.crt" --dry-run=client -o yaml \

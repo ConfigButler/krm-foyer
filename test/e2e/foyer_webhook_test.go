@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,8 +20,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
 // refusedWithin is how soon after a sign-out an API server refuses a token: it keeps an answer
@@ -151,28 +148,8 @@ func (j judge) refuses(ctx context.Context, ns string, since time.Time, tokens m
 func (j judge) signIn(ctx context.Context, email, agent string) user {
 	GinkgoHelper()
 	u := signInAs(ctx, fx.browserVia(j.transport), email, agent)
-	u.token = j.tokenOf(ctx, u)
+	u.token = u.sessionToken(ctx, j.release)
 	return u
-}
-
-// tokenOf is the token that u's session holds. No browser gets to see it: the suite opens the
-// cookie with the deployment's own key.
-func (j judge) tokenOf(ctx context.Context, u user) string {
-	GinkgoHelper()
-	raw, err := base64.StdEncoding.DecodeString(fx.kubectl("-n", fx.foyerNamespace, "get", "secret", j.release+"-session-keys",
-		"-o", "jsonpath={.data.session-keys}"))
-	Expect(err).NotTo(HaveOccurred())
-	keys, err := session.ParseKeys(raw)
-	Expect(err).NotTo(HaveOccurred())
-	m, err := session.New(session.Config{Keys: keys, Origin: fx.foyerURL, AbsoluteTimeout: 24 * time.Hour})
-	Expect(err).NotTo(HaveOccurred())
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, fx.foyerURL, nil)
-	Expect(err).NotTo(HaveOccurred())
-	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: u.b.cookie(sessionCookie)}) //nolint:gosec // a request cookie has no attributes
-	s, err := m.Claimed(r)
-	Expect(err).NotTo(HaveOccurred())
-	fx.remember(s.IDToken)
-	return s.IDToken
 }
 
 // signedOut is when each person last signed out everywhere. For some seconds after it the API
