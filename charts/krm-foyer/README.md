@@ -182,6 +182,25 @@ networkPolicy:
 The Service `<release>-webhook` has port 443. For kcp, set `service.clusterIP: None`, and use port 8444
 ([why](../../docs/token-webhook.md#3-kcp-asks-krm-foyer)). Both certificates can be renewed without a restart.
 
+## Calls to check what is open
+
+What somebody has open ends within a minute after they lost access. With `recheck.calls.enabled`, a program that
+changes access can [call krm-foyer](../../docs/live-access.md#a-call-to-check-now), and then it is two seconds. Any pod takes the call,
+at the Service `<release>-recheck`, port 443.
+
+```yaml
+recheck:
+  calls:
+    enabled: true
+    tls: {secretName: krm-foyer-recheck-tls}   # for <release>-recheck.<namespace>.svc
+    clientCAConfigMap: {name: krm-foyer-recheck-client-ca}   # a CA for the callers alone
+networkPolicy:
+  recheckFrom: []   # the callers' pods; empty admits everybody, and the certificate decides
+```
+
+With `valkey.address`, give krm-foyer's user in Valkey
+[one channel more](../../docs/session-store.md#calls-to-check-what-is-open) first. Both certificates can be renewed without a restart.
+
 ## Several replicas
 
 `replicaCount` is 1 by default. More than one needs [`valkey.address`](#sessions-in-valkey), and the

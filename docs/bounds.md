@@ -301,6 +301,10 @@ adds whatever time the API server caches that webhook's answers
 (`--authorization-webhook-cache-authorized-ttl`, 5 minutes unless set): krm-foyer asks the
 API server, and cannot see past its cache.
 
+A program that changes access can have what is open [asked about at once](live-access.md#a-call-to-check-now). Such a
+call forgets the answers that are reused, and brings nothing but this same question sooner. A pod asks about
+at most 500 open answers a second because of calls.
+
 `-recheck-interval=0` turns the recheck off, and an open answer then outlives lost access for
 up to the response duration. krm-foyer refuses to start with that setting and
 [shared watches](watches.md) together: nothing else would check a shared stream.
@@ -629,6 +633,11 @@ Names as scraped:
 | `krm_foyer_shared_overflows_total` | counter | | Streams that fell behind their shared watch and got a fresh snapshot from its cache |
 | `krm_foyer_access_checks_total` | counter | `identity`, `source`, `result` | Decisions whether a user may still read what they have open: asked as the `user`, or by the `shared` watch identity; from the `api_server` or the `cache`; and `allowed`, `denied` or `error` |
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
+| `krm_foyer_recheck_calls_total` | counter | `result` | [Calls to check what is open now](live-access.md#a-call-to-check-now): `told` to the other pods, `not_told`, `alone` without Valkey, or `invalid`. Also 0 without that listener, as are the next four |
+| `krm_foyer_recheck_messages_total` | counter | `result` | Messages about such calls from other pods: `taken`, or `refused` because no pod of this krm-foyer sent it, or it came again. Refused ones rise when pods do not have the same session keys |
+| `krm_foyer_recheck_called_checks_total` | counter | `result` | Checks of an open answer because of a call: `allowed`, `denied` or `error` |
+| `krm_foyer_recheck_listening` | gauge | | 1 while this pod hears of calls to other pods, 0 while it does not. Absent without Valkey |
+| `krm_foyer_recheck_certificate_expiry_timestamp_seconds` | gauge | | When the certificate for calls expires, in seconds since 1970. Absent without that listener |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
 | `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` for a request or an open answer that did not get one in time, because too many others were asked first |

@@ -122,7 +122,6 @@ Each has a reason to wait, and what would bring it back.
 | Proxy subresources, exec and port-forward | Refused as unsupported. Every request through a proxy subresource will need CSRF proof, whatever its method, with a test that a cross-site `GET` navigation never reaches the backend ([why](design.md#api-contract)) |
 | The ingress runs the login | For an adopter with an auth proxy they cannot give up ([design B](ingress-decisions.md#b-the-ingress-runs-the-oidc-login-and-passes-the-users-token-to-krm-foyer)) |
 | One shared watch behind many native ones | Measure first whether native watches hurt the API server ([investigation](investigations/stream-investigate.md)) |
-| Rechecking a shared watch at once when RBAC changes | The [interval](watches.md#revocation) is enough until someone finds a minute too slow |
 | Pinia and TanStack DB adapters | An idea for krm-stream, not for this service ([investigation](investigations/frontend-integrations-pinia-tanstack-db.md)) |
 
 ## Versions

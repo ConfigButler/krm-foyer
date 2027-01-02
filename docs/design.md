@@ -80,7 +80,8 @@ its own terms (no session, not from this origin, no CSRF proof), with no HTTP an
 place a session error becomes an answer. `internal/gate` asks that interface for a token
 or an answer, holds every request to the [bounds](bounds.md), and cuts an open response
 short when its session or its user's access ends; `/k8s` and `/stream` share it.
-`internal/recheck` asks the API server whether a user may still read what they have open. `internal/proxy` takes a
+`internal/recheck` asks the API server whether a user may still read what they have open, and
+`internal/checknow` takes [calls to ask now](#calls-to-check-what-is-open). `internal/proxy` takes a
 request the gate let through, with its token, and knows nothing of sessions.
 `internal/interruption` writes what
 krm-foyer answers instead of the API server, as a `Status` or a page. `cmd/krm-foyer`
@@ -376,6 +377,39 @@ If a migration narrows raw reads, coordinate the replacement read path: an old r
 using the user's token will also lose those permissions. Admission cannot filter ordinary
 resource reads. If a product instead adopts asynchronous acceptance, explicitly redefine
 what may be stored and what may be processed before exposing creates.
+
+### Calls to check what is open
+
+What is open is [asked about again](bounds.md#the-recheck) every `-recheck-interval`. A program that changes
+access can have it asked at once ([how to use it](live-access.md#a-call-to-check-now)). It is off unless
+`-recheck-listen` is set, and then:
+
+- **It is not a way in.** It has a listener of its own, apart from the origin, from metrics and from the
+  [token webhook](#ended-tokens-at-the-api-server). A caller needs a client certificate of a CA that is for this listener alone. krm-foyer
+  refuses to start if that file and the webhook's have a CA in common.
+- **It decides nothing.** A call has the usual question asked, with the token of the person whose answer is
+  open. Only the API server's answer ends anything.
+- **It tells nothing.** The answer says whether the call was understood and whether the other pods were told. It is
+  the same whether somebody has something open or not. No name is logged, or is in a metric.
+- **A call is about a username and a cluster, a cluster, or everybody.** The username is the one the
+  API server gives, asked with the person's own token once an answer has been open for a second, and compared
+  exactly. Until krm-foyer knows it, or if nobody can say, every call about that cluster is about that answer.
+- **No answer from before the call counts.** First the reused answers are forgotten, those under way too. Then
+  every matching open answer is asked about, an answer that is just being opened among them. If one is being asked
+  about already, it is asked once more after that.
+- **Twice: at once, and a second later,** for an API server that hears of a change later than the caller.
+- **Every pod hears it,** through a channel in Valkey. Messages are sealed with a key derived from the
+  [session keys](#rotating-the-session-keys) for nothing else, and for the name of the channel. Each has its
+  sender, a number that rises, and the time. A pod takes none with a number that it has had from that sender,
+  or that is more than a minute off. So nobody else makes one, or has one taken twice. A pod that has just
+  started can take one again that is less than a minute old, which costs a check and no more.
+- **A pod that listens again checks everything it has open,** since it does not know what it missed. It notices
+  a connection that has gone silent within 4 seconds.
+- **The caller hears what is known.** If Valkey did not take the message, the pod that was called still does its part,
+  and says that the others were not told.
+- **It is bounded.** One answer is checked once a second at most, and a pod checks at most 500 a second, whoever is
+  named first. [Shared streams](#shared-watches) take at most half of `-shared-watch-qps`. Calls that come
+  together are one message.
 
 ## Login and sessions
 
@@ -992,7 +1026,7 @@ tracks the rest.
 | A key removed early | Every session and login in progress it sealed ends at once, for everyone |
 | Token or session expiry | API requests get 401; open responses and streams are cut short within the session-check interval of the token's expiry or the session's, whichever comes first, whether or not krm-foyer ran in between |
 | Logout during a refresh | Planned with refresh: logout wins, and a refreshed token never becomes a cookie the logout cleared |
-| RBAC change | Kubernetes applies it on the next request. Everything open, streams, native watches and followed logs alike, is [checked again](bounds.md#the-recheck) and ends within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write |
+| RBAC change | Kubernetes applies it on the next request. Everything open, streams, native watches and followed logs alike, is [checked again](bounds.md#the-recheck) and ends within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write. After [a call](#calls-to-check-what-is-open) it is two seconds |
 | Issuer refuses a refresh | Planned with refresh: the session ends at once, API requests get 401 and its streams close. krm-foyer never retries a refusal into a success or keeps using the old token past its expiry |
 | User disabled at the issuer | Provider-dependent; see below. The only bound krm-foyer itself guarantees is the session's absolute expiry |
 

@@ -105,7 +105,8 @@ away, and an open page sees a difference:
 | Access to the workspace | `UPSTREAM_UNAVAILABLE`, may be retried | Cut short | 403, and `FORBIDDEN` for the stream |
 | The workspace itself | `RESYNC_REQUIRED` or `UPSTREAM_UNAVAILABLE`, may be retried | Ends | The same |
 
-An open answer ends within a minute at the default settings. The second row is less direct because kcp
+An open answer ends within a minute at the default settings, and within two seconds if whoever takes the
+access away [calls krm-foyer](live-access.md#a-call-to-check-now) about that workspace. The second row is less direct because kcp
 refuses the question itself, as it refuses everything in that workspace. krm-foyer takes that
 for no answer rather than for a no, ends the stream, and lets kcp refuse the retry.
 krm-stream's client retries by itself, so the page ends up at `FORBIDDEN` in every case.

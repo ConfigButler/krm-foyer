@@ -328,6 +328,9 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 
 			revoke()
 			ofBob := fates(bobs)
+			// Who an answer is for is asked once it is open for a second. Until then any call about the
+			// cluster is about it.
+			time.Sleep(2 * time.Second)
 			if about != "" {
 				By("nothing ending by itself, nor by a call about somebody with almost his name")
 				for _, like := range []string{"bob", "OIDC:BOB@EXAMPLE.COM", "oidc:bob@example.com ", "oidc:bob@example.co", "oidc:bob*", "*", "oidc:", aliceK8sName} {
@@ -358,7 +361,7 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 	It("ends an answer that is being opened as the grant goes and the call comes", func(ctx SpecContext) {
 		c := checkedAt(ctx, "Kubernetes")
 		c.revoke()
-		refusedOnes, endedOnes := 0, 0
+		refusedOnes, endedOnes, last := 0, 0, time.Duration(0)
 		for round := range 16 {
 			revoke := c.grant(c.ns, bobK8sName, "configmaps", "get", "list", "watch")
 			c.answers(ctx, c.bob.token, configMapsOf(c.ns), http.StatusOK)
@@ -366,7 +369,7 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 			go func() {
 				defer GinkgoRecover()
 				defer close(opened)
-				time.Sleep(time.Duration(round) * 20 * time.Millisecond) // kubectl takes some 100 ms
+				time.Sleep(time.Duration(round) * 4 * time.Millisecond) // kubectl takes some 30 ms
 				opened <- c.bob.watch(ctx, configMapsOf(c.ns)+"?watch=1")
 			}()
 			revoke()
@@ -379,10 +382,10 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 				continue
 			}
 			Expect(s.resp.StatusCode).To(Equal(http.StatusOK))
-			ended([]*fate{fateOf(fmt.Sprintf("the watch of round %d", round), s)}, called, soon)
+			last = max(last, ended([]*fate{fateOf(fmt.Sprintf("the watch of round %d", round), s)}, called, soon))
 			endedOnes++
 		}
-		GinkgoWriter.Printf("%d watches ended, and %d were refused\n", endedOnes, refusedOnes)
+		GinkgoWriter.Printf("%d watches ended, within %v of the call, and %d were refused\n", endedOnes, last, refusedOnes)
 		Expect(endedOnes).To(BeNumerically(">", 0), "each was refused, so this shows nothing")
 	}, SpecTimeout(3*time.Minute))
 
@@ -446,14 +449,14 @@ var _ = Describe("A call to check what is open now", Label("recheck"), func() {
 			heard[channel][0], heard[channel][1], heard[channelOfKcp][0], // again, and in another deployment
 			heard[channel][0][:len(heard[channel][0])-1], heard[channel][0] + "x",
 			"", "{}", `{"from":"x","n":99,"at":` + strconv.FormatInt(time.Now().Unix(), 10) + `,"check":[{"cluster":"","user":""}]}`,
-			strings.Repeat("x", 300<<10),
 		}
 		for _, m := range forged {
 			publish(channel, m)
 		}
+		fx.valkey("EVAL", "return redis.call('PUBLISH', ARGV[1], string.rep('x', 1024 * 1024))", "0", channel)
 		stillOpen(bobs, 3*time.Second, "after a message that no pod sent")
 		Expect(fx.metricOn(c.there, messagesTaken)).To(Equal(taken))
-		Expect(fx.metricOn(c.there, messagesLost)).To(BeNumerically(">=", refused+float64(len(forged)-1)))
+		Expect(fx.metricOn(c.there, messagesLost)).To(BeNumerically(">=", refused+float64(len(forged))))
 
 		By("a real call being heard all the same")
 		eventually(ctx, func() map[string]float64 { return fx.metricEach(c.release, callsListening) }).Should(HaveEach(1.0))

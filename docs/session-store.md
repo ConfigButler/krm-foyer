@@ -87,6 +87,20 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
 3. Remove the old user from Valkey's values and Secret, and see that Valkey has restarted. Until then it
    still takes the old password.
 
+## Calls to check what is open
+
+With [`recheck.calls`](live-access.md#a-call-to-check-now), the pods tell each other about calls through one
+channel, `<keyPrefix>:recheck`. krm-foyer's user needs these besides what it has. This is for the prefix
+`krm-foyer`; two krm-foyers that share a Valkey each have a channel of their own:
+
+```text
+&krm-foyer:recheck +publish +subscribe +ping
+```
+
+They go after `resetchannels`, and `+…` after `-@all`. Without that setting krm-foyer uses none of them, so leave them out. Nothing is stored
+for it. If Valkey passes a message on and a pod does not get it, that pod checks everything it has open once it
+listens again.
+
 ## When it is down
 
 [The design has the table](design.md#sessions-in-valkey). For whoever is on duty:
