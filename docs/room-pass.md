@@ -147,9 +147,9 @@ and be reachable from the control plane and from pods, not only from browsers.
   to `/logout`, clears Room Pass's `__Host-rp-session` and returns to `/join`, now asking
   for a code.
 
-Neither revokes anything. A copy of krm-foyer's cookie taken before its logout is still
-a session until it expires ([Sessions](design.md#sessions)), and the e2e spec checks
-exactly that. Room Pass's session cookie is sealed the same way, and the participant
+Without [Valkey](session-store.md), krm-foyer's logout does not reach a copy of its cookie: one
+taken before is still a session until it expires ([Sessions](design.md#sessions)). The e2e spec
+runs without, and checks exactly that. Room Pass's session cookie is sealed the same way, and the participant
 stays enrolled, so the name they chose stays taken: signing in again means joining
 under another name. An ID token already issued stays valid at the API server until it
 expires. To shut a participant out, revoke the Participant in Room Pass and let the
@@ -178,7 +178,7 @@ above ([foyer-room-values.yaml](../test/e2e/cluster/foyer-room-values.yaml)).
 | Display metadata | `/auth/session` has `connector: room-pass`, the folded display name, the made-up email and the Room's audience group |
 | A write attributed through both extras | `/auth/whoami` shows `demo:<Dex subject>`, never the typed name, the audience group and both extras. A ConfigMap created from the page with the session's CSRF proof, under a grant to the audience group, has both extras in its audit event, and no impersonation. A Secret, not granted, is the API server's 403 naming that user |
 | A pod replacement keeps the session | krm-foyer-room is restarted; the browser's session, its claims and a write still work, with no new login |
-| Logout | krm-foyer's `POST /auth/logout`, then Room Pass's sign-out form on `/join`; each cookie is gone, and a new scan asks for a display name again. A copy of krm-foyer's cookie taken before logout still answers `/auth/session`: logout revokes nothing |
+| Logout | krm-foyer's `POST /auth/logout`, then Room Pass's sign-out form on `/join`; each cookie is gone, and a new scan asks for a display name again. A copy of krm-foyer's cookie taken before logout still answers `/auth/session`, as this krm-foyer has no [Valkey](session-store.md) |
 | No credential leaks | No page script sees a cookie or storage; no response header or URL the browser saw, nor `/auth/session` or `/auth/whoami`, holds a JWT; krm-foyer-room's, Room Pass's and the application's logs hold no JWT, no cookie value and no join code |
 
 A second spec checks the `authproxy` boundary. From a pod labelled as Room Pass in its

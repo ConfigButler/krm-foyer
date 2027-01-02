@@ -4,7 +4,8 @@
 # their own on top krm-foyer-brief (foyer-brief-values.yaml), krm-foyer-path
 # (foyer-path-values.yaml) and krm-foyer-clusters (foyer-clusters-values.yaml).
 # `deploy-foyer.sh demo` deploys the first alone, as a user of the chart would: without the
-# others, the second API server they need, and the bait.
+# others, the second API server they need, the bait, and Valkey (install-valkey.sh), in which
+# the suite's first release records its sessions.
 # Safe to rerun: a Deployment rolls only when the image, the chart, the certificate or a
 # secret changed.
 #
@@ -141,8 +142,12 @@ install() {
   fi
 }
 # The other releases use the main release's service accounts, so it goes first.
-install krm-foyer foyer-values.yaml
-if [ "${1:-}" != demo ]; then
+if [ "${1:-}" = demo ]; then
+  install krm-foyer foyer-values.yaml
+else
+  "$here/install-valkey.sh"
+  echo "== krm-foyer with it"
+  install krm-foyer foyer-values.yaml foyer-valkey-values.yaml
   install krm-foyer-brief foyer-values.yaml foyer-brief-values.yaml
   echo "== a second API server, both at a path of one host, and krm-foyer in front of them there"
   "$here/other-api.sh"

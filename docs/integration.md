@@ -24,7 +24,7 @@ Kubernetes' answers reach you as they are, and nothing Kubernetes answered is re
 | `missing` | 404 | No such object, or no such resource in this cluster | |
 | `conflict` | 409 | The object is not what you thought: it changed since you read it, or the name is taken | [Look, then let the user decide](#saving-an-edit) |
 | `invalid` | 422 | The object breaks the resource's own rules | Show `message`; it names the field |
-| `error` | Any other | See `status`. 429 is a limit, krm-foyer's or Kubernetes': wait. For a change, a 5xx [does not say whether it happened](#when-no-answer-comes) | |
+| `error` | Any other | See `status`. 429 is a limit, krm-foyer's or Kubernetes': wait. A 503 is never a sign-out: keep the page, and try again in a moment. For a change, a 5xx [does not say whether it happened](#when-no-answer-comes) | |
 | It throws | None | The connection failed. For a change, [nobody told you whether it happened](#when-no-answer-comes) | |
 
 **403 and 409 are opposites.** A 403 is about the user and will be the same in a minute. A 409

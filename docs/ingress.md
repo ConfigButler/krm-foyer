@@ -284,7 +284,8 @@ everything on it **one trust boundary**:
 - **The session cookie reaches every service on the host.** The `__Host-` prefix requires
   `Path=/`, so the browser sends the cookie with every request. Its contents are sealed,
   but it is a bearer credential: anyone who holds it can call krm-foyer as the user, from
-  anywhere, until the session expires, logout or not. A co-hosted service that logs
+  anywhere, until the session ends; only with [Valkey](session-store.md) does a logout end it
+  for a copy. A co-hosted service that logs
   `Cookie` headers hands sessions to whoever reads those logs. Co-hosted services must not log or keep it.
 - **Every hop on the origin needs the protection of the hop to krm-foyer**, re-encrypted
   and verified or isolated as [above](#both-tls-models). The cookie

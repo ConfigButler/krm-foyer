@@ -168,7 +168,8 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 
 	It("signs out of krm-foyer, then of Room Pass, each by its own contract", func() {
 		// A copy of the session cookie, taken as anyone who read it could. Logout clears
-		// the browser's cookie; it revokes nothing (docs/design.md, "Sessions").
+		// the browser's cookie, and this krm-foyer has no session store to end the session in
+		// (docs/design.md, "Sessions").
 		copied := cookieNamed(tab, room.url, sessionCookie)
 		Expect(copied).NotTo(BeEmpty())
 
@@ -179,7 +180,7 @@ var _ = Describe("Room Pass's QR login", Label("browser", "room-pass"), Ordered,
 		Expect(inPageStatus(tab, "/auth/session")).To(Equal(http.StatusUnauthorized))
 		Expect(cookieNamed(tab, room.url, sessionCookie)).To(BeEmpty())
 
-		By("which is not a revocation: the copy taken before is still a session until it expires")
+		By("and that is all it can do without a session store: the copy taken before is still a session until it expires")
 		Expect(room.sessionWith(copied)).To(Equal(http.StatusOK))
 
 		By("Room Pass: its sign-out form on /join, a POST with its own CSRF proof")
@@ -237,7 +238,7 @@ var _ = Describe("Room Pass's Dex", Label("room-pass"), func() {
 		dex := "http://dex." + room.namespace + ".svc:5556/.well-known/openid-configuration"
 
 		By("from a pod labelled as Room Pass, in its namespace: the policy's one way in")
-		out, err := fx.probe(ctx, room.namespace, "app=room-pass", "wget", "-q", "-T", "5", "-O", "-", dex)
+		out, err := fx.probe(ctx, room.namespace, "app=room-pass", "sh", "-c", oncePolicyKnows("wget -q -T 5 -O - "+dex))
 		Expect(err).NotTo(HaveOccurred(), "%s", out)
 		Expect(out).To(MatchRegexp(`"issuer":\s*"` + regexp.QuoteMeta(room.issuer) + `"`))
 

@@ -452,8 +452,9 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 			// AfterSuite scans again, once every spec has run.
 		})
 
-		It("clears the cookie on logout, and a copy of it stays the session until it expires", func(ctx SpecContext) {
-			alice := signIn(ctx, alice)
+		// Without a store: the brief krm-foyer has none. With one: foyer_sessions_test.go.
+		It("clears the cookie on logout, and without a session store a copy of it stays the session until it expires", func(ctx SpecContext) {
+			alice := signInBrief(ctx, alice)
 			copied := alice.b.cookie(sessionCookie)
 			Expect(alice.viaFoyer(ctx, http.MethodGet, "/version", nil, nil).Code).To(Equal(http.StatusOK))
 
@@ -464,8 +465,8 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 			Expect(a.Code).To(Equal(http.StatusUnauthorized))
 			assertNeverAudited(ctx, a.Marker)
 
-			By("recording the chosen limit: logout revokes nothing, so a copied cookie still works")
-			replay := user{b: fx.browser(), name: alice.name, k8sName: alice.k8sName}
+			By("recording the limit: nothing else knows of the logout, so a copied cookie still works")
+			replay := user{b: fx.briefBrowser(), name: alice.name, k8sName: alice.k8sName}
 			replay.b.setCookie(sessionCookie, copied)
 			a = replay.viaFoyer(ctx, http.MethodGet, "/version", nil, nil)
 			Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
@@ -560,6 +561,11 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 				Expect(alice.b.do(ctx, http.MethodPost, "/auth/logout", nil, header).Code).To(Equal(http.StatusForbidden))
 				Expect(alice.b.session(ctx).Authenticated).To(BeTrue())
 			}
+
+			By("refusing one from another site whose browser kept the cookie back, and clearing nothing")
+			out := fx.browser().do(ctx, http.MethodPost, "/auth/logout", nil, http.Header{"Origin": {"https://evil.example"}})
+			Expect(out.Code).To(Equal(http.StatusForbidden))
+			Expect(out.Header.Values("Set-Cookie")).To(BeEmpty())
 		})
 	})
 })

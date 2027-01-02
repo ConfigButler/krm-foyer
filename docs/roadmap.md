@@ -7,7 +7,7 @@ documents say what krm-foyer does today; git has what was done when.
 get past it against a real API server and Dex: the token never reaches the page, Kubernetes alone
 decides access, and nothing falls back to krm-foyer's service account. [Testing](testing.md)
 describes them. The chart installs one replica unless told otherwise, a session lasts no longer than
-its ID token, and logout does not revoke a copied cookie.
+its ID token, and a logout ends a copied cookie only with [Valkey](session-store.md).
 
 **An item leaves this page when its test exists and passes**, not when its code does. A security
 item needs a test that tries to get past the boundary. A design or a pending spec is not evidence.
@@ -77,6 +77,11 @@ With [several replicas](several-replicas.md#the-order-of-work):
 
 - [ ] A rolling upgrade and a lost pod, measured under load: nobody signed out, no request refused or
       left unanswered
+
+With [sessions in Valkey](session-store.md):
+
+- [ ] A failover of a replicated Valkey, measured: how long krm-foyer notices it, and whether a logout
+      just before it can be lost
 
 ### Seeing what happened
 

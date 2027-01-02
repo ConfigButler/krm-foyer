@@ -62,14 +62,21 @@ export async function requireSession() {
   return s;
 }
 
-/** Ends the session, then sends the browser to next. */
+/**
+ * Ends the session, then sends the browser to next. It answers {confirmed}: false when
+ * krm-foyer could not reach its record of who is signed in. This browser is signed out then
+ * too, and krm-foyer goes on trying, but a copy of its cookie may work until that succeeds.
+ * The default page says so.
+ */
 export async function logout(next = '/auth/logged-out') {
   const res = await change('/auth/logout', { method: 'POST' });
-  if (res.status !== 204) {
+  if (res.status !== 204 && res.status !== 202) {
     throw new Error(`/auth/logout answered ${res.status}`);
   }
   csrf = null;
-  location.assign(next);
+  const confirmed = res.status === 204;
+  location.assign(next === '/auth/logged-out' && !confirmed ? next + '?confirmed=false' : next);
+  return { confirmed };
 }
 
 async function proof() {

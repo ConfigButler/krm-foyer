@@ -43,7 +43,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 type bySession struct{}
 
 func (bySession) Token(r *http.Request) (Credential, *interruption.Interruption) {
-	return Credential{Token: "t", Session: r.Header.Get("Test-Session"), Live: func(context.Context) bool { return true }}, nil
+	return Credential{Token: "t", Session: r.Header.Get("Test-Session"), Live: func(context.Context) Cause { return "" }}, nil
 }
 
 // admitAs asks g to let a request of session through, as a stream or not, and

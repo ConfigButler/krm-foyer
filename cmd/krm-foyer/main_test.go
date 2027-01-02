@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -17,12 +20,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
 
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/peers"
 	"github.com/ConfigButler/krm-foyer/internal/session"
+	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 )
 
 // files is a fake file system for parseConfig.
@@ -98,15 +105,52 @@ func TestParseConfigNotices(t *testing.T) {
 	if err != nil || cfg.notices != (noticeConfig{}) {
 		t.Fatalf("without the flags: %+v, %v", cfg.notices, err)
 	}
-	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others != nil {
-		t.Errorf("without the flags: %+v, %v; want nobody to tell", others, err)
+	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others != nil {
+		t.Errorf("without the flags: %+v, %v; want nobody to tell", s, err)
 	}
 	cfg, err = parseConfig(append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "krm-foyer-pods.krm-foyer.svc:9091"), secret, io.Discard)
 	if want := (noticeConfig{":9091", peers.Service{Host: "krm-foyer-pods.krm-foyer.svc", Port: 9091}}); err != nil || cfg.notices != want {
 		t.Fatalf("%+v, %v; want %+v", cfg.notices, err, want)
 	}
-	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others == nil {
-		t.Errorf("with the flags: %+v, %v; want the other pods told", others, err)
+	if s, err := build(cfg, slog.New(slog.DiscardHandler), nil); err != nil || s.others == nil {
+		t.Errorf("with the flags: %+v, %v; want the other pods told", s, err)
+	}
+}
+
+// The flags that name a Valkey, in files that are as good as real.
+var valkeyArgs = append(slices.Clone(loginArgs), "-valkey-address", "valkey.test:6379", "-valkey-password-file", "/password")
+
+// Without an address there is no session store. With one, TLS is on, and checks the name
+// that was given, unless it is turned off by name.
+func TestParseConfigValkey(t *testing.T) {
+	srv := httptest.NewTLSServer(nil)
+	srv.Close()
+	secret := files(map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "right-secret\n",
+		"/ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))})
+	parse := func(args ...string) *sessionstore.Config {
+		t.Helper()
+		cfg, err := parseConfig(args, secret, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.login.store
+	}
+	if s := parse(loginArgs...); s != nil {
+		t.Fatalf("without the flags: a store at %s", s.Address)
+	}
+	s := parse(valkeyArgs...)
+	if s == nil || s.Address != "valkey.test:6379" || s.Username != "" || s.Password != "right-secret" || s.KeyPrefix != "krm-foyer" {
+		t.Fatal("not the store that the flags name")
+	}
+	if c := s.TLS; c == nil || c.ServerName != "valkey.test" || c.InsecureSkipVerify || c.RootCAs != nil || c.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("TLS %+v, want the name checked, by the system's CAs", c)
+	}
+	s = parse(append(slices.Clone(valkeyArgs), "-valkey-username", "foyer", "-valkey-key-prefix", "app", "-valkey-ca-file", "/ca")...)
+	if s.Username != "foyer" || s.KeyPrefix != "app" || s.TLS.RootCAs == nil || s.TLS.InsecureSkipVerify {
+		t.Fatal("not the store that the flags name")
+	}
+	if s = parse(append(slices.Clone(valkeyArgs), "-valkey-tls=false")...); s.TLS != nil {
+		t.Fatal("TLS, though it was turned off")
 	}
 }
 
@@ -203,6 +247,7 @@ func TestParseConfigRefuses(t *testing.T) {
 		return out
 	}
 	secret := map[string]string{"/secret": "s3cret", "/keys": testSessionKeys}
+	withPassword := map[string]string{"/secret": "s3cret", "/keys": testSessionKeys, "/password": "x"}
 	for name, tc := range map[string]struct {
 		args  []string
 		files map[string]string
@@ -271,13 +316,26 @@ func TestParseConfigRefuses(t *testing.T) {
 		"no stream write timeout":    {append(loginArgs, "-stream-write-timeout", "0s"), secret, "-stream-write-timeout"},
 		"no shared QPS": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
 			"-shared-watch-qps", "0"), secret, "-shared-watch-qps"},
-		"shared without login":     {[]string{"-shared-watch-resources", "configmaps"}, nil, "need the sign-in flags"},
-		"no byte limit":            {append(loginArgs, "-max-response-bytes", "0"), secret, "-max-response-bytes"},
-		"notices without peers":    {append(loginArgs, "-notice-listen", ":9091"), secret, "go together"},
-		"notices without listener": {append(loginArgs, "-notice-peers", "pods.test:9091"), secret, "go together"},
-		"notices without login":    {[]string{"-notice-listen", ":9091", "-notice-peers", "pods.test:9091"}, nil, "need the sign-in flags"},
-		"notice peers, no port":    {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "pods.test"), secret, "-notice-peers"},
-		"notice peers, a URL":      {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "http://pods.test:9091"), secret, "-notice-peers"},
+		"shared without login":        {[]string{"-shared-watch-resources", "configmaps"}, nil, "need the sign-in flags"},
+		"no byte limit":               {append(loginArgs, "-max-response-bytes", "0"), secret, "-max-response-bytes"},
+		"Valkey without a password":   {append(loginArgs, "-valkey-address", "valkey.test:6379"), secret, "needs -valkey-password-file"},
+		"Valkey's password missing":   {valkeyArgs, secret, "reading the Valkey password"},
+		"Valkey's password empty":     {valkeyArgs, map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "\n"}, "password file is empty"},
+		"Valkey without a port":       {append(loginArgs, "-valkey-address", "valkey.test", "-valkey-password-file", "/password"), secret, "a host and a port"},
+		"Valkey at no such port":      {append(loginArgs, "-valkey-address", "valkey.test:99999", "-valkey-password-file", "/password"), secret, "a host and a port"},
+		"Valkey without a host":       {append(loginArgs, "-valkey-address", ":6379", "-valkey-password-file", "/password"), secret, "a host and a port"},
+		"a password without Valkey":   {append(loginArgs, "-valkey-password-file", "/password"), secret, "need -valkey-address"},
+		"a user without Valkey":       {append(loginArgs, "-valkey-username", "foyer"), secret, "need -valkey-address"},
+		"a CA without Valkey":         {append(loginArgs, "-valkey-ca-file", "/ca"), secret, "need -valkey-address"},
+		"Valkey's CA missing":         {append(valkeyArgs, "-valkey-ca-file", "/ca"), withPassword, "reading CA certificates"},
+		"Valkey's CA without TLS":     {append(valkeyArgs, "-valkey-ca-file", "/ca", "-valkey-tls=false"), withPassword, "of no use"},
+		"Valkey without login":        {[]string{"-valkey-address", "valkey.test:6379", "-valkey-password-file", "/password"}, withPassword, "sign-in flags"},
+		"Valkey's password in a flag": {append(loginArgs, "-valkey-password", "x"), secret, "valkey-password"},
+		"notices without peers":       {append(loginArgs, "-notice-listen", ":9091"), secret, "go together"},
+		"notices without listener":    {append(loginArgs, "-notice-peers", "pods.test:9091"), secret, "go together"},
+		"notices without login":       {[]string{"-notice-listen", ":9091", "-notice-peers", "pods.test:9091"}, nil, "need the sign-in flags"},
+		"notice peers, no port":       {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "pods.test"), secret, "-notice-peers"},
+		"notice peers, a URL":         {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "http://pods.test:9091"), secret, "-notice-peers"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseConfig(tc.args, files(tc.files), io.Discard)
@@ -290,13 +348,13 @@ func TestParseConfigRefuses(t *testing.T) {
 
 // Without login there is no /k8s and no /auth: the start page and probes only.
 func TestHandlerWithoutLogin(t *testing.T) {
-	h, _, _, err := handler(config{}, slog.New(slog.DiscardHandler), nil)
+	s, err := build(config{}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]int{"/": 200, "/healthz": 200, "/readyz": 200, "/auth/login": 404, "/k8s/api": 404} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if w.Code != want {
 			t.Errorf("GET %s = %d, want %d", path, w.Code, want)
 		}
@@ -318,7 +376,7 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +393,7 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 			r.Header = http.Header{}
 		}
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		s.handler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("with %v: %d, want 401", header, w.Code)
 		}
@@ -345,12 +403,12 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("/readyz = %d before the issuer was discovered", w.Code)
 	}
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/login", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("/auth/login = %d before the issuer was discovered", w.Code)
 	}
@@ -363,7 +421,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +434,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Sec-Fetch-Dest", "document")
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		s.handler.ServeHTTP(w, r)
 		body := w.Body.String()
 		i := strings.Index(body, `href="/auth/login?`)
 		if w.Code != http.StatusUnauthorized || i < 0 {
@@ -386,12 +444,156 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 		link = strings.ReplaceAll(link[:strings.IndexByte(link, '"')], "&amp;", "&")
 
 		w = httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, link, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, link, nil))
 		// Not yet discovered, so 503; a return path login refused would be 400.
 		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "issuer-unavailable") {
 			t.Errorf("%s: login answered %d to its sign-in link %s", target, w.Code, link)
 		}
 	}
+}
+
+// The whole program with a session store, from start to end: it reaches the store by itself,
+// says what it waits for, and a logout that the store could not be told of while it was down
+// is written in the time that krm-foyer takes to stop.
+func TestRunWithASessionStore(t *testing.T) {
+	valkey := miniredis.RunT(t)
+	addr := freeAddress(t)
+	cfg, err := parseConfig(append(slices.Clone(loginArgs), "-oidc-issuer", "https://"+freeAddress(t), "-listen", addr, "-metrics-listen", "",
+		"-valkey-address", valkey.Addr(), "-valkey-password-file", "/password", "-valkey-tls=false"),
+		files(map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "right-secret"}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valkey.RequireAuth("right-secret")
+
+	// Another pod, where somebody signed in.
+	keys, err := session.ParseKeys([]byte(testSessionKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sessionstore.New(sessionstore.Config{Address: valkey.Addr(), Password: "right-secret", KeyPrefix: "krm-foyer", Sealer: keys.For(session.SessionRecord)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	other, err := session.New(session.Config{Keys: keys, Origin: "https://foyer.example.test", AbsoluteTimeout: time.Hour, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	if err := other.Start(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), session.Session{
+		Issuer: "https://dex.example.test", Subject: "alice", IDToken: "a.b.c", TokenExpiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := w.Result().Cookies()[0]
+	held := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	held.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value}) //nolint:gosec // a request cookie has no attributes
+	s, err := other.Lookup(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &logBuffer{}
+	stopped := make(chan error, 1)
+	go func() { stopped <- run(cfg, slog.New(slog.NewTextHandler(logs, nil))) }()
+	ask := func(method, path string) (int, string) {
+		r, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value}) //nolint:gosec // a request cookie has no attributes
+		r.Header.Set("Origin", "https://foyer.example.test")
+		r.Header.Set("X-Csrf-Token", s.CSRFToken)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for start := time.Now(); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Since(start) > 10*time.Second {
+				t.Fatalf("no %s:\n%s", what, logs)
+			}
+		}
+	}
+	waitFor("session store", func() bool { return strings.Contains(logs.String(), "the session store is usable") })
+	waitFor("session", func() bool { code, _ := ask(http.MethodGet, "/auth/session"); return code == http.StatusOK })
+
+	valkey.SetError("LOADING it is starting")
+	if code, said := ask(http.MethodPost, "/auth/logout"); code != http.StatusAccepted {
+		t.Fatalf("a logout while the store is down = %d %s, want 202", code, said)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil { // run catches it
+		t.Fatal(err)
+	}
+	waitFor("end of the requests", func() bool { return strings.Contains(logs.String(), "shut down cleanly") })
+	valkey.SetError("")
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Lookup(held); !errors.Is(err, session.ErrNoSession) {
+		t.Fatalf("at the other pod, after krm-foyer stopped: %v, want the session ended\n%s", err, logs)
+	}
+}
+
+// What a pod waits for is what /readyz says: first the issuer, then the session store.
+func TestReadinessNamesTheSessionStore(t *testing.T) {
+	issuer := httptest.NewUnstartedServer(nil)
+	issuer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		u := issuer.URL
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"issuer":"`+u+`","authorization_endpoint":"`+u+`/a","token_endpoint":"`+u+`/t","jwks_uri":"`+u+`/k","id_token_signing_alg_values_supported":["RS256"]}`)
+	})
+	issuer.StartTLS()
+	t.Cleanup(issuer.Close)
+	valkey := miniredis.RunT(t)
+	valkey.RequireAuth("right-secret")
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw}))
+	cfg, err := parseConfig(append(slices.Clone(loginArgs), "-oidc-issuer", issuer.URL, "-oidc-ca-file", "/ca",
+		"-valkey-address", valkey.Addr(), "-valkey-password-file", "/password", "-valkey-tls=false"),
+		files(map[string]string{"/secret": "s", "/keys": testSessionKeys, "/password": "right-secret", "/ca": ca}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := build(cfg, slog.New(slog.DiscardHandler), metrics.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := func(want string) {
+		t.Helper()
+		var got string
+		for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(10 * time.Millisecond) {
+			w := httptest.NewRecorder()
+			s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+			if got = fmt.Sprintf("%d %s", w.Code, w.Body); strings.Contains(got, want) {
+				return
+			}
+		}
+		t.Fatalf("/readyz = %q, want %q", got, want)
+	}
+	ready("503 waiting for the OIDC issuer")
+	go s.discover(t.Context())
+	ready("503 waiting for the session store")
+	go s.sessions.Run(t.Context())
+	ready("200 ok")
+	valkey.Close()
+	time.Sleep(50 * time.Millisecond)
+	ready("200 ok") // it never turns back
+}
+
+// freeAddress is one that nothing listened on a moment ago.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
 }
 
 // Metrics are served on their own listener and nowhere on the origin, where any page
@@ -402,18 +604,18 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := metrics.New()
-	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), m)
+	s, err := build(cfg, slog.New(slog.DiscardHandler), m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil))
+	s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("/k8s without a session = %d", w.Code)
 	}
 	for _, path := range []string{"/metrics", "/k8s/metrics", "/_foyer/metrics"} {
 		w = httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		s.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if strings.Contains(w.Body.String(), "krm_foyer_") {
 			t.Errorf("the origin serves metrics at %s", path)
 		}
@@ -440,7 +642,7 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 				r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil)
 			}
 			r.AddCookie(&http.Cookie{Name: name, Value: base64.RawURLEncoding.EncodeToString(keys.For(purpose).Seal([]byte("{}"), name))}) //nolint:gosec // a request cookie has no attributes
-			h.ServeHTTP(httptest.NewRecorder(), r)
+			s.handler.ServeHTTP(httptest.NewRecorder(), r)
 		}
 	}
 

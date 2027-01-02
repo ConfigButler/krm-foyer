@@ -48,7 +48,12 @@ func (c credentials) Token(*http.Request) (gate.Credential, *interruption.Interr
 	if session == "" {
 		session = "s1"
 	}
-	return gate.Credential{Token: c.token, User: testUser, Live: live, Session: session}, c.refused
+	return gate.Credential{Token: c.token, User: testUser, Session: session, Live: func(ctx context.Context) gate.Cause {
+		if !live(ctx) {
+			return gate.CauseSessionEnded
+		}
+		return ""
+	}}, c.refused
 }
 
 // logLines is what krm-foyer logged, a line at a time, for those that match all of

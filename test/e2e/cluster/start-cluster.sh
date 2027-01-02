@@ -89,6 +89,8 @@ server_cert workspaces-frontend workspaces-frontend.krm-foyer.svc
 server_cert workspaces-api workspaces-api.krm-foyer.svc
 # The API server at a path (api-path.sh), by its Service name.
 server_cert api-path api-path.fixture.svc
+# Valkey (install-valkey.sh), by the name krm-foyer calls it.
+server_cert valkey valkey.valkey.svc
 # Kept across runs: a new key is a new JWKS, which the API server only picks up minutes
 # later.
 [ -f "$E2E_DIR/issuer-signing.key" ] \

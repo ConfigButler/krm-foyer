@@ -28,6 +28,7 @@ import (
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/session"
+	"github.com/ConfigButler/krm-foyer/internal/sessionstore"
 )
 
 const alice = "alice@example.com"
@@ -62,8 +63,10 @@ type harness struct {
 	// absolute is the session timeout of the pods started from here on.
 	absolute time.Duration
 	login    LoginConfig
-	handler  atomic.Pointer[http.Handler]
-	foyer    *httptest.Server
+	// store records the sessions of the pods started from here on. Nil records none.
+	store   *sessionstore.Store
+	handler atomic.Pointer[http.Handler]
+	foyer   *httptest.Server
 	// logs is everything krm-foyer logged, for the leak scan.
 	logs syncBuffer
 	mu   sync.Mutex
@@ -166,6 +169,7 @@ func (h *harness) newPod(keys *session.Keys) *pod {
 	var err error
 	p.sessions, err = session.New(session.Config{
 		Keys: keys, Origin: h.foyer.URL, AbsoluteTimeout: h.absolute, Now: h.clock.Now, Metrics: p.metrics,
+		Store: h.store,
 	})
 	if err != nil {
 		h.t.Fatal(err)
@@ -1134,6 +1138,24 @@ func TestLogout(t *testing.T) {
 	h.clock.Advance(time.Hour)
 	if code, _ := replay.session(); code != http.StatusUnauthorized {
 		t.Fatalf("a copy of the cookie answers %d past its expiry", code)
+	}
+	// A browser keeps its Lax cookie back from another site's form, so that request looks
+	// like one without a session. An answer that clears the cookie would sign the user out.
+	for name, header := range map[string]http.Header{
+		"another site's form":     {"Origin": {"https://evil.example"}, "Sec-Fetch-Site": {"cross-site"}},
+		"another subdomain's":     {"Origin": {"https://evil.example"}, "Sec-Fetch-Site": {"same-site"}},
+		"a sandboxed frame":       {"Origin": {"null"}, "Sec-Fetch-Site": {"cross-site"}},
+		"no origin, cross-site":   {"Sec-Fetch-Site": {"cross-site"}},
+		"no origin, nothing else": nil,
+		"two origins":             {"Origin": {h.foyer.URL, "https://evil.example"}},
+	} {
+		resp := h.browser().do(http.MethodPost, "/auth/logout", header)
+		if resp.code != http.StatusForbidden || !hasReason(resp.body, "CrossOriginRequest") {
+			t.Errorf("without a session, %s: %d %s", name, resp.code, resp.body)
+		}
+		if set := resp.header.Values("Set-Cookie"); len(set) != 0 {
+			t.Errorf("without a session, %s: the refusal sets a cookie: %q", name, set)
+		}
 	}
 	// Signing out when not signed in is not an error.
 	if resp := h.browser().do(http.MethodPost, "/auth/logout", http.Header{"Origin": {h.foyer.URL}}); resp.code != http.StatusNoContent {

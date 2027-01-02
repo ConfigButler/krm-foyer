@@ -349,5 +349,5 @@ func (c *switchable) Token(*http.Request) (gate.Credential, *interruption.Interr
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return gate.Credential{Token: c.token, User: "u", Session: c.token, Expires: sessionEnd,
-		Live: func(context.Context) bool { return true }}, nil
+		Live: func(context.Context) gate.Cause { return "" }}, nil
 }

@@ -1,0 +1,49 @@
+# The Valkey that records the sessions of the e2e fixture's main krm-foyer, by the official
+# chart (install-valkey.sh). docs/session-store.md explains what krm-foyer needs of a Valkey;
+# this has all of it.
+image:
+  tag: 9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
+# A restart keeps the sessions, and a logout that was answered is on the disk: without
+# appendfsync always, a crash could bring back the last second's.
+persistence:
+  enabled: true
+  size: 1Gi
+extraConfig: |
+  appendonly yes
+  appendfsync always
+  maxmemory-policy noeviction
+auth:
+  enabled: true
+  usersExistingSecret: valkey-users
+  aclUsers:
+    # Who does not say who they are. The chart's probes use it, and nothing else may.
+    default:
+      permissions: "resetchannels -@all +ping"
+    # krm-foyer's own: its own keys, and the commands it uses (charts/krm-foyer/README.md).
+    krm-foyer:
+      permissions: "~krm-foyer:* resetchannels -@all +hello +watch +unwatch +multi +exec +getrange +set +del +expire +zadd +zrem +zrange +zcount +zscore +zremrangebyscore"
+    # The suite's, to look at everything and to do harm. Not for a Valkey in use.
+    admin:
+      permissions: "~* &* +@all"
+tls:
+  enabled: true
+  existingSecret: valkey-tls
+  serverPublicKey: server.crt
+  serverKey: server.key
+  caPublicKey: ca.crt
+  # krm-foyer signs in with its password, not with a certificate.
+  requireClientCertificate: false
+# Ready within seconds, as the suite stops and starts it, and no restart because a busy
+# machine took more than a second to answer.
+startupProbe: {periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 30}
+readinessProbe: {periodSeconds: 2, timeoutSeconds: 5}
+livenessProbe: {timeoutSeconds: 5}
+# krm-foyer's pods only.
+networkPolicy:
+  enabled: true
+  allowExternal: false
+  allowExternalEgress: false
+  ingressNSMatchLabels:
+    kubernetes.io/metadata.name: krm-foyer
+  ingressNSPodMatchLabels:
+    app.kubernetes.io/name: krm-foyer

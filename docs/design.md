@@ -107,7 +107,7 @@ come from krm-stream, not from a reimplementation here.
 | `/auth/login` | Start OIDC authorization-code login with PKCE, state and nonce; `return_to` names a local path to come back to, and `oidc.<name>` gives a configured [login parameter](#login-parameters) for the issuer |
 | `/auth/callback` | Validate the callback and establish a session, then `303` to the return path |
 | `/auth/session` | Return minimal identity/session state and CSRF information, never bearer tokens: `200` with `authenticated`, `issuer`, `subject`, `email`, `displayName`, `groups`, `connector` when configured, `expiresAt`, `csrfToken` and `csrfHeader`, or `401` with `{"authenticated":false}`. See [session claims](#session-claims) |
-| `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
+| `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses and answers `204`. With [Valkey](#sessions-in-valkey) it ends the session for every copy of the cookie too, or answers `202` with `{"confirmed":false}` when [it cannot say so](#sessions-in-valkey); without, a copy goes on ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
 | `/auth/check` | For an ingress's forward-auth: `200` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `200` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. At `/auth/check/<options><page>`, for an ingress such as Envoy that puts a prefix before the page's path, it takes every method, as the browser's. See [the check](auth-check.md#the-check) |
 | `/k8s/api/...` | Proxy core Kubernetes APIs after stripping the API path: `/k8s`, or [another](clusters.md), which may name a cluster |
 | `/k8s/apis/...` | Proxy grouped APIs, including CRDs and aggregated APIs |
@@ -119,8 +119,9 @@ come from krm-stream, not from a reimplementation here.
 
 The start page (`/`), logout confirmation
 (`/auth/logged-out`), probes (`/healthz`, `/readyz`) and static assets under `/_foyer/`
-also exist. `/readyz` records successful initial issuer discovery; it is not a live
-check of the issuer, API server or shared-watch permissions.
+also exist. `/readyz` records that the issuer was discovered once, and, with
+[Valkey](#sessions-in-valkey), that it was reached once; it is not a live check of either, nor
+of the API server or shared-watch permissions.
 
 Metrics are served on a listener of their own (`-metrics-listen`), never on the origin;
 see [metrics](bounds.md#metrics). So are the notices that pods send each other about a
@@ -213,7 +214,7 @@ answer, it says so in a form the requester can read:
 | No session | 401 | `Status`, reason `Unauthorized` | A page with a **Sign in** link that returns to this URL | No |
 | Upstream redirect | 502 | `Status` with the target in `details` | A notice naming the full target, with a link the user can follow when it is an absolute `http` or `https` URL; any other target is shown as text only | Yes |
 | Upstream content held back | 502 | `Status` with the content type | A page naming the content type. Later: the response as escaped text, truncated at a bound | Yes |
-| Session cannot be checked | 503 | `Status` | A page saying so, with no retry loop | No |
+| Session cannot be checked: [Valkey](#sessions-in-valkey) cannot be reached | 503 | `Status`, with `Retry-After` | A page saying so, with no retry loop | No |
 | Non-canonical path | 400 | `Status` naming the [path rule](#access) | A page saying so | No |
 | An [`Audit-ID`](#audit-id) that is not one plain value | 400 | `Status` | A page saying so | No |
 | Path under `/k8s` that is not an [API route](#api-contract) | 404 | `Status`, reason `NotFound` | A page saying so | No |
@@ -258,7 +259,9 @@ Rules:
   an interruption below 500; the API server's 401, 403, 409 or 422 on `/k8s`; and a
   stream's `FORBIDDEN`, `UNAUTHENTICATED` or `SCOPE_INVALID`, with the scope asked for.
   An interruption from 500 is a failure, not a refusal, and is logged as
-  `"msg":"interruption"`. What the API server wrote is never logged.
+  `"msg":"interruption"`; except when [Valkey](#sessions-in-valkey) cannot be reached, which
+  would be a line for every request: the log says it once. What the API server wrote is never
+  logged.
 - **Permission is a link, never an action.** Following a redirect is a navigation the
   user starts; nothing is re-sent, and no request with a body is ever continued. An
   upstream HTML page is never rendered on the origin, with or without consent: consent
@@ -370,14 +373,18 @@ what may be stored and what may be processed before exposing creates.
 Sessions live in the browser: the session, the user's ID token included, is sealed
 (AES-256-GCM) into a Secure, HttpOnly, host-scoped cookie with keys only krm-foyer
 holds. Page scripts cannot read it and the browser cannot open or change it, so the
-token still never reaches the page in a form it can use; krm-foyer stores nothing per
-session, and a session survives a restart, or a replacement of the pod, with the same
-keys. The price is revocation: krm-foyer keeps no list of sessions, so logout clears
-the browser's cookie and ends what is open in the process, and a copy of the cookie is
-a session until it expires. Refresh is planned, with its own lifecycle requirements below.
+token still never reaches the page in a form it can use. A session survives a restart, or a
+replacement of the pod, with the same keys. Refresh is planned, with its own lifecycle
+requirements below.
+
+**Whether a session can be ended depends on Valkey.** With [Valkey](#sessions-in-valkey),
+krm-foyer records which sessions are open, and a logout ends one everywhere: a copy of its
+cookie is refused from then on. Without it krm-foyer stores nothing per session. Logout then
+clears the browser's cookie and ends what is open, and a copy of the cookie is a session
+until it expires.
 
 **The session cookie is a bearer credential.** Whoever holds it can call krm-foyer as the
-user, from anywhere, until the session expires, logout or not. `HttpOnly` keeps it from
+user, from anywhere, until the session ends. `HttpOnly` keeps it from
 page scripts and `Secure` from plain-HTTP requests; neither keeps it out of a log file, a
 co-hosted service that sees the `Cookie` header, or an unencrypted proxy hop. So
 krm-foyer treats it like a token: it never logs it or puts it in a URL or error page.
@@ -582,10 +589,9 @@ would succeed without the link its sender relies on.
   a cookie names it by. Without the file, with a key that is not 32 bytes, or with a key
   repeated, krm-foyer does not start: it never makes keys of its own, which would end every
   session at the next restart. They are [rotated in three steps](#rotating-the-session-keys).
-- **Login issues a new session**, with a new ID and CSRF token, and ends the responses
-  the browser's previous session has open here. A session an attacker planted in the
-  browser before login never becomes the signed-in one. The previous cookie is not
-  revoked: a copy of it stays the session it was.
+- **Login issues a new session**, with a new ID and CSRF token, and ends the one it replaces
+  in that browser, as a logout does. A session an attacker planted in the browser before
+  login never becomes the signed-in one.
 - **A session ends** at its absolute timeout after login (`-session-absolute-timeout`,
   8 hours by default) or its ID token's expiry, whichever is first, in whole seconds, by
   krm-foyer's clock, on every request. That is fixed at login: no request, restart or
@@ -602,16 +608,17 @@ would succeed without the link its sender relies on.
   `session-too-large` (502) and no cookie: the token is never cut short, split across
   cookies or kept on the server. Ask the issuer for fewer claims, not krm-foyer for a
   larger cookie.
-- **Logout** is a CSRF-protected `POST /auth/logout` that clears the cookie and answers
-  204. It ends the responses the session has open, within the
-  [session-check interval](bounds.md#the-session-check): a registry of open responses
-  that forgets each when it ends, and holds no session or revocation. A new login in the
-  same browser does the same to the session it replaces. Each process has a registry of
-  its own, and [tells the others](#telling-the-other-pods). Logout revokes
-  nothing. A copy of the cookie, taken before, authenticates until the session's end:
-  after logout, after another login, after a restart, and on any process with the key.
-  A request already in flight when the logout arrives may complete. The frontend closes
-  its streams and forgets its session and CSRF token on logout.
+- **Logout** is a CSRF-protected `POST /auth/logout` that clears the cookie. It ends the
+  responses the session has open, within the
+  [session-check interval](bounds.md#the-session-check): each process has a registry of
+  its open responses, and [tells the others](#telling-the-other-pods). Only with
+  [Valkey](#sessions-in-valkey) does it end the session itself. Without, a copy of the cookie,
+  taken before, authenticates until the session's end: after logout, after another login,
+  after a restart, and on any process with the key. A request already in flight when the
+  logout arrives may complete. The frontend closes its streams and forgets its session and
+  CSRF token on logout. Without a session, the same origin is required all the same: a
+  browser keeps its cookie back from another site's form, but would still clear it if the
+  answer said so.
 - **One replica or several.** The chart installs one, and [more](several-replicas.md) when
   asked. Any pod serves any session and finishes any login, so both survive a rollout. The
   per-session [bounds](bounds.md) are each pod's own.
@@ -648,6 +655,144 @@ Authorization, impersonation and untrusted forwarding headers; never forward the
 cookie to Kubernetes. Pin upstream destinations, verify TLS, bound request/stream resources
 and avoid credential/body logging. HttpOnly does not prevent malicious same-origin JavaScript
 from making requests as the user.
+
+### Sessions in Valkey
+
+With `-valkey-address` (chart: `valkey.address`), krm-foyer keeps a record of every open
+session in [Valkey](session-store.md). **A cookie without a record is no session.** So removing
+the record ends the session, on every pod, for every copy of its cookie.
+
+**What is stored.** The cookie still holds the session, the token included. Valkey holds, per
+person, an index of their open sessions, and a record for each:
+
+| Key | Value |
+| --- | --- |
+| `<prefix>:{<person>}:sessions` | The handles of the sessions, sorted by when they end |
+| `<prefix>:{<person>}:session:<handle>` | Sealed: when the session began, ends, and was last used, and the browser and system, such as "Firefox on Linux" |
+
+- **The person** is a SHA-256 hash of the issuer and the subject. Nobody reads a name in it, but
+  somebody who knows both can work out the hash, and then see how many sessions that person has
+  and when they end.
+- **The handle** is a hash of the session's ID. Nobody can sign in with it.
+- **The seal** is AES-256-GCM, with a key derived from the [session keys](#sessions) for these
+  records alone, and is bound to the key's whole name. So nobody without the session keys can
+  make a record, and one that was copied to another session or person does not open.
+- **No token, cookie, session ID, CSRF token, email address or subject is in Valkey**, and no
+  `User-Agent`: the browser and system are names from krm-foyer's own short list.
+- **Both expire by themselves:** a record when its session ends, the index with its last session.
+
+**How it is asked.**
+
+- **Every request with a session asks,** before anything else is done with it: `/k8s`, `/stream`,
+  `/auth/session`, `/auth/check`, `/auth/whoami`. It never takes the answer to a question that was
+  asked before it came: that could be from before a logout.
+- **An open answer asks at every [session check](bounds.md#the-session-check).** An answer that is at
+  most a second old will do for it.
+- **A session is open only if it is in the index and its record opens.** If either is lost, the
+  session has ended.
+- **Logging in records the session before the browser gets its cookie.** If it cannot be
+  recorded, nobody is signed in.
+- **Logout removes both, in one step, and then answers 204.** From then on no pod that reaches
+  Valkey accepts the cookie. Its CSRF proof comes from the cookie itself, so a logout works while
+  Valkey is down.
+- **A 204 confirms only what is known:** every session in the request was removed from Valkey, or
+  had expired. A cookie that does not open gets a 202, as another pod may have its key, and so does
+  the fifth session in one request and any after it: no browser sends those. A request with no
+  session cookie gets a 204 that says no more than that it had none to end. It gets a 202 while
+  this pod knows that Valkey is down, or still has a logout to write, which can be that of another
+  tab of the same browser. Of a logout that waits at another pod it does not know.
+- **When a session was last used** is written at most once in 5 minutes, and only over a record
+  that is still there. If the pod has too much to write, a later request writes it. It never brings a
+  session back, and never makes one last longer.
+- **A pod that has handled the end of a session, or has once heard of it from Valkey,** refuses it
+  from then on, whatever Valkey says later, and even if an answer from before the logout arrives
+  late.
+- **What has no answer after half its time is sent once more,** on a new connection, while the first
+  still waits; the answer that comes first counts. When Valkey's node is lost, connections can lead
+  nowhere, and nothing says so. New ones can too, for a while, [depending on the port they come
+  from](session-store.md#when-it-is-down): so each takes one at random. Of a login, only the
+  permission to write is asked for twice (`WATCH`), and the connection that answers first is the
+  only one that writes. If that one goes silent right then, the login fails: two that may write are
+  how an ended session could come back.
+- **What was sent can reach Valkey late,** minutes after krm-foyer gave up on the connection. If a login
+  was sent again because its connection broke, the late one does nothing: Valkey carries it out only if
+  nobody has written that session's record since it was sent. So it never brings a session back that has
+  ended. A late logout ends what has already ended. A late logout everywhere also ends what that person
+  began after it: they sign in again.
+- **One session has one question under way at a pod,** and one of each kind of write. Whatever else
+  it wants meanwhile waits for the next one, together. So a session that sends thousands of requests
+  or logouts at once takes no more of Valkey than any other, and nobody else notices. This is kept per
+  session, until the session ends; a cookie that does not open leaves nothing behind. A person can have
+  many sessions, and each counts for itself.
+- **A pod has 32 questions and 16 writes under way at most,** and one more of each to see how Valkey
+  is and to write what waits. The others wait in the order they came. A request that has no answer
+  after 5 seconds gets a 503, also for a session that was open a moment ago: a crowd must not let a
+  session in that ended elsewhere. An open answer goes on, as it does when Valkey cannot be reached:
+  until 10 minutes after Valkey last said that its session is open, and no longer, however often it
+  was asked about in vain. Its question stays in the queue, so the next session check knows the
+  answer. None of this counts as a Valkey that is down.
+
+**When Valkey cannot be reached,** or this pod alone cannot reach it:
+
+| | What happens |
+| --- | --- |
+| A session that this pod last saw open in Valkey less than 10 minutes ago | Goes on, streams too |
+| Any other session | 503 `ServiceUnavailable` with `Retry-After`. The cookie stays, so it works again once Valkey is back |
+| Signing in | Refused, with an error page that says why (`session-store-unavailable`) |
+| Logout | The cookie is cleared, this pod refuses the session at once, and keeps trying to remove the record. The answer is `202` with `{"confirmed":false}`, and the helper then shows that it is not confirmed everywhere |
+| A pod that starts | Is not ready until it has reached Valkey once, and done there all that it will have to do. Its log says what fails |
+
+The 10 minutes are a trade. Shorter turns a restart of Valkey into an outage of krm-foyer. Longer
+leaves a session usable for longer at a pod that could not hear that it ended. Once Valkey counts as
+down, requests no longer ask; the pod itself tries again every second, and they ask again once it
+succeeds.
+
+**How long Valkey may take.** A question gets 1 second, a login or a logout 2, the second attempt
+included. An answer that says no is an answer, and is not asked for again. A request waits longer than
+that second only for its turn, and 5 seconds at most. That is for a pod that has more to do than it has
+CPU for. Nobody waits that long for a Valkey that is down: once that is known, the whole queue goes on.
+The one request in 5 minutes that also writes when its session was last used waits for that too, 1 second
+at most.
+
+**Valkey counts as down** once a question fails: at once if the connection is refused, and after that
+second if nothing comes. The one exception is a question without an answer while Valkey has
+answered somebody who asked later. Then only that one answer is lost: its session goes on as in the
+table, and everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
+after that, so it is found out within about a second however many ask, also if answers from before
+still come in; two at worst, if those had every turn.
+
+**When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
+signing in, logout and a pod that starts go as in the table: nobody signs in, and no new pod becomes
+ready. Everybody who is signed in goes on, for as long as it lasts: a write that is refused never
+counts as a Valkey that is down. **A logout then does not reach the other pods for as long as that
+lasts,** and not for 10 minutes only: they ask Valkey, and it still says that the session is open. So a
+copy of the cookie goes on working there, until Valkey takes writes again or the session expires.
+
+**What stays open:**
+
+- **A pod that is cut off from Valkey does not hear of a logout at another pod,** not even of one
+  that was answered with a 204. A session that it last saw open less than 10 minutes ago goes on
+  there until those 10 minutes are over, for a copy of the cookie too. When Valkey itself goes down
+  just after a logout, that is so at every pod that had not asked about the session since.
+- **A logout while Valkey is down, at a pod that stops before Valkey is back.** The pod keeps trying
+  while it stops, for 25 seconds at most. After that the record stays, and a copy of the cookie
+  works again until the session ends. That is why the answer says that it is not confirmed. It is
+  [counted, and logged](bounds.md#what-is-measured).
+- **Somebody who can write to Valkey** can end sessions, by removing records. They can make none,
+  and sign in as nobody. But if they kept any record of a session from before its logout, put it
+  back under its name, give it any place in the index, and have a copy of that cookie, then that
+  session goes on until it expires, except at a pod that has heard that it ended. So Valkey needs a
+  password, TLS and a NetworkPolicy, and krm-foyer needs
+  [a user of its own](../charts/krm-foyer/README.md#sessions-in-valkey).
+- **A Valkey that loses data.** If it loses records, those people sign in again. If it loses the
+  *removal* of one, such as the last second before a crash, that session is back. So it must write
+  to disk at once (`appendfsync always`), and must not make room by removing keys
+  (`maxmemory-policy noeviction`).
+- **A token that somebody took from elsewhere.** krm-foyer ends sessions, not
+  [tokens](#session-lifecycle).
+- **A session that no browser shows.** Two logins that finish at the same moment in one browser both
+  stay open, and a login that Valkey answers too late can leave a record that nobody has a cookie
+  for. Both count as sessions of that person until they are ended or expire.
 
 ### Telling the other pods
 
@@ -717,19 +862,22 @@ its unexpired cookies good again, so a rollback to an old key is a decision, not
 
 ### Session lifecycle
 
-A session is its cookie, so what ends one is its expiry; logout ends what the browser
-holds and what is open here. The table includes future requirements: refresh does not
+A session ends when it expires, and with [Valkey](#sessions-in-valkey) also when its record is
+removed. The table includes future requirements: refresh does not
 exist yet. Logout, expiry, restart and open-response cancellation are tested in unit tests
 and end to end, on two pods. The [roadmap](roadmap.md#login-and-sessions)
 tracks the rest.
 
 | Event | Required behavior |
 | --- | --- |
-| Logout | The browser's cookie is cleared before the 204. Nothing is revoked: a copy of the cookie stays a session until its expiry, on this process and any other with the key |
-| Responses and streams open at logout, or at a new login in the same browser | They are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. With [other pods](#telling-the-other-pods), that holds on every pod the first notice reaches; on one that only the second reaches, about 30 seconds later; on one that neither reaches, at `-max-response-duration` or the session's end. A copy of the cookie may open new ones |
+| Logout, or a new login in the same browser, with Valkey | The session is over once the answer is sent, for every copy of the cookie, on every pod that reaches Valkey; on one that is cut off, [within 10 minutes](#sessions-in-valkey). While Valkey cannot be told, it is over on the pod that handled it, and a logout is answered with a 202 that says so. A login that could be recorded, and could not end the session it replaces, does not say so; the pod goes on trying |
+| The same without Valkey | The browser's cookie is cleared before the 204. A copy of it stays a session until its expiry, on every process with the key |
+| Responses and streams open at logout, or at a new login in the same browser | They are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. With [other pods](#telling-the-other-pods), that holds on every pod the first notice reaches; on one that only the second reaches, about 30 seconds later; on one that neither reaches, at `-max-response-duration` or the session's end. With Valkey, every pod finds out at its own next check, told or not. Without, a copy of the cookie may open new ones |
 | Restart or replacement, same keys | Established sessions go on, with the same CSRF token and end; open responses end with the process and reconnect. A login in progress is finished by the new process |
 | Keys rotated [in three steps](#rotating-the-session-keys) | Every session and every login in progress goes on, on every pod, throughout |
-| A key removed early | Every session and login in progress it sealed ends at once, for everyone; there is no per-user revocation |
+| Valkey turned on | Everybody signs in again once: their cookies have no record |
+| Valkey, or all it holds, lost | Everybody signs in again once it is back. No ended session comes back |
+| A key removed early | Every session and login in progress it sealed ends at once, for everyone |
 | Token or session expiry | API requests get 401; open responses and streams are cut short within the session-check interval of the token's expiry or the session's, whichever comes first, whether or not krm-foyer ran in between |
 | Logout during a refresh | Planned with refresh: logout wins, and a refreshed token never becomes a cookie the logout cleared |
 | RBAC change | Kubernetes applies it on the next request. Everything open, streams, native watches and followed logs alike, is [checked again](bounds.md#the-recheck) and ends within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write |
@@ -754,8 +902,9 @@ refused. Elsewhere the documented bound is the absolute session expiry. Operator
 need a tighter one shorten the token lifetime or the absolute expiry, or choose an issuer
 that checks the account on every refresh.
 
-Ending a session does not revoke tokens the issuer handed to other clients, and does
-not undo writes Kubernetes already accepted.
+Ending a session does not revoke tokens: not the one in the cookie, which nobody but krm-foyer
+can read, and not those the issuer handed to other clients. The API server accepts a token until
+it expires. Nor does it undo writes Kubernetes already accepted.
 
 ## Streams and editing
 

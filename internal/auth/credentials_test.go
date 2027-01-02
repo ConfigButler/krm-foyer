@@ -168,7 +168,7 @@ func TestLiveFollowsTheSession(t *testing.T) {
 	if refused != nil || cred.Token == "" || cred.Live == nil {
 		t.Fatalf("Token = %+v, %v", cred, refused)
 	}
-	if !cred.Live(t.Context()) {
+	if cred.Live(t.Context()) != "" {
 		t.Fatal("a live session's credential is not live")
 	}
 	// Log lines name the user as the issuer did.
@@ -188,28 +188,28 @@ func TestLiveFollowsTheSession(t *testing.T) {
 	id := b.cookie(session.CookieName)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if cred.Live(ctx) {
-		t.Error("live after the check ran out of time")
+	if why := cred.Live(ctx); why != gate.CauseSessionUnknown {
+		t.Errorf("after the check ran out of time: %q", why)
 	}
 
 	if resp := b.do(http.MethodPost, "/auth/logout", http.Header{"Origin": {h.foyer.URL}, session.CSRFHeader: {s.CSRFToken}}); resp.code != http.StatusNoContent {
 		t.Fatalf("logout: %d", resp.code)
 	}
-	if cred.Live(t.Context()) {
-		t.Error("live after logout")
+	if why := cred.Live(t.Context()); why != gate.CauseSessionEnded {
+		t.Errorf("after logout: %q", why)
 	}
-	if !theirs.Live(t.Context()) {
+	if theirs.Live(t.Context()) != "" {
 		t.Error("another session's credential ended with this logout")
 	}
 
 	copied := h.browser()
 	copied.setSession(id)
 	later, refused := h.auth.Token(cookieRequest(copied))
-	if refused != nil || !later.Live(t.Context()) || later.Session != cred.Session {
+	if refused != nil || later.Live(t.Context()) != "" || later.Session != cred.Session {
 		t.Fatalf("a copy of the cookie after logout: %+v, %v; this test records that it is still the session", later, refused)
 	}
 	h.clock.Advance(time.Hour)
-	if later.Live(t.Context()) || theirs.Live(t.Context()) {
+	if later.Live(t.Context()) == "" || theirs.Live(t.Context()) == "" {
 		t.Error("live past the session's expiry")
 	}
 }

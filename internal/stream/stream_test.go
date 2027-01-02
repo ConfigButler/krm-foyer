@@ -31,7 +31,7 @@ const (
 	within = 5 * time.Second
 	// checkEvery is the session-check interval of the tests that end a session: short,
 	// so they are fast. The others keep the gate's default, because a check that does not
-	// answer within an interval counts as an ended session, and on a loaded CI runner
+	// answer within an interval cuts the response, and on a loaded CI runner
 	// 20ms is not always enough for one that would: the stream is then cut short.
 	checkEvery = 20 * time.Millisecond
 )
@@ -49,7 +49,12 @@ type credentials struct {
 }
 
 func (c credentials) Token(*http.Request) (gate.Credential, *interruption.Interruption) {
-	live := func(context.Context) bool { return c.live == nil || c.live.Load() }
+	live := func(context.Context) gate.Cause {
+		if c.live != nil && !c.live.Load() {
+			return gate.CauseSessionEnded
+		}
+		return ""
+	}
 	session := c.session
 	if session == "" {
 		session = "s1"

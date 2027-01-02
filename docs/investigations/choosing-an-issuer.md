@@ -75,9 +75,11 @@ the same boundaries.
 
 ## krm-foyer's own storage
 
-An issuer with no database leaves nothing else to store. krm-foyer keeps no session store: a
-session is sealed in the browser's own cookie ([sessions](../design.md#sessions)), and the
-[design for refresh](../live-access.md#still-no-session-store) keeps it that way.
+An issuer with no database leaves nothing else that must be stored. A krm-foyer session is sealed
+in the browser's own cookie ([sessions](../design.md#sessions)), and the
+[design for refresh](../live-access.md#still-no-session-store) needs no store either. krm-foyer can
+record which sessions are open in [Valkey](../session-store.md), so that a logout ends them
+everywhere.
 
 ## Notes per issuer
 

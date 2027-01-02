@@ -120,7 +120,8 @@ An issuer that gives no refresh token leaves the session as it is today.
 
 ### Still no session store
 
-krm-foyer keeps sessions only in the browser, and refresh does not change that. There are two
+The session itself is only in the browser, and refresh does not change that: what
+[Valkey](design.md#sessions-in-valkey) holds is whether it is still open. There are two
 new cookies, both `Secure` and `HttpOnly`:
 
 | Cookie | Holds | Sent to |
@@ -158,8 +159,8 @@ cookie.
   again. The *ended* cookie stops that: sign-out writes the session's hash into it, and
   krm-foyer refuses a session named there, whatever order the answers arrive in. It needs no
   store and works after a restart. A new login does the same to the session it replaces. It
-  protects this browser; a stolen copy of a cookie still works until its end, as
-  [today](design.md#sessions).
+  protects this browser; a stolen copy of a cookie still works until its end, unless
+  [Valkey](design.md#sessions-in-valkey) has the sessions.
 - **Two tabs at once.** Many issuers accept a refresh token once. The helper lets one tab at a
   time refresh, with the browser's Web Locks. krm-foyer also joins refreshes of one session
   that arrive together, and gives a late one the same answer for a minute. That minute is in

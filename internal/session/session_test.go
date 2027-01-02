@@ -607,30 +607,30 @@ func TestWatch(t *testing.T) {
 	s, so := h.mustLookup(t, c), h.mustLookup(t, other)
 
 	open, openOther := h.m.Watch(ctx, s), h.m.Watch(ctx, so)
-	if !open() || !openOther() {
+	if open(t.Context()) != nil || openOther(t.Context()) != nil {
 		t.Fatal("a fresh response is not live")
 	}
 	h.m.End(httptest.NewRecorder(), request(http.MethodPost, c))
-	if open() {
+	if open(t.Context()) == nil {
 		t.Error("a response stayed live after its session's logout")
 	}
-	if !openOther() {
+	if openOther(t.Context()) != nil {
 		t.Error("another session's response ended with this logout")
 	}
-	if !h.m.Watch(ctx, s)() {
+	if h.m.Watch(ctx, s)(ctx) != nil {
 		t.Error("a response opened after the logout, by a copy of the cookie, is not live: this test records that it is")
 	}
 
 	// A login in the same browser ends the responses of the session it replaces.
 	h.start(t, h.user(), other)
-	if openOther() {
+	if openOther(t.Context()) == nil {
 		t.Error("a response stayed live after a new login in its browser")
 	}
 
 	// Expiry ends a response by itself.
 	late := h.m.Watch(ctx, h.mustLookup(t, h.start(t, h.user())))
 	h.clock.Advance(maxAge)
-	if late() {
+	if late(t.Context()) == nil {
 		t.Error("a response stayed live past its session's expiry")
 	}
 }
@@ -673,7 +673,7 @@ func TestEndSaysWhoseResponsesEnded(t *testing.T) {
 
 	// A browser holds one. A request made by hand does not become a notice for each.
 	var many []*http.Cookie
-	var open []func() bool
+	var open []func(context.Context) error
 	for range 50 {
 		many = append(many, h.start(t, h.user()))
 		open = append(open, h.m.Watch(t.Context(), h.mustLookup(t, many[len(many)-1])))
@@ -683,7 +683,7 @@ func TestEndSaysWhoseResponsesEnded(t *testing.T) {
 		t.Errorf("a logout with 50 sessions' cookies told of %d, want 4", n)
 	}
 	for i, live := range open {
-		if live() {
+		if live(t.Context()) == nil {
 			t.Errorf("session %d of the 50 has a response open here", i)
 		}
 	}
@@ -707,10 +707,10 @@ func TestEndResponses(t *testing.T) {
 	open, openOther := h.m.Watch(t.Context(), s), h.m.Watch(t.Context(), h.mustLookup(t, other))
 
 	h.m.EndResponses(s.Handle())
-	if open() {
+	if open(t.Context()) == nil {
 		t.Error("the session's response stayed live")
 	}
-	if !openOther() {
+	if openOther(t.Context()) != nil {
 		t.Error("another session's response ended with it")
 	}
 	if len(*heard) != 0 {
@@ -719,11 +719,11 @@ func TestEndResponses(t *testing.T) {
 	if _, err := h.lookup(c); err != nil {
 		t.Errorf("the cookie stopped being a session (%v): this test records that it does not", err)
 	}
-	if !h.m.Watch(t.Context(), s)() {
+	if h.m.Watch(t.Context(), s)(t.Context()) != nil {
 		t.Error("a response opened afterwards, by a copy of the cookie, is not live: this test records that it is")
 	}
 	h.m.EndResponses("nobody's") // ends nothing, and does not panic
-	if !openOther() {
+	if openOther(t.Context()) != nil {
 		t.Error("an unknown handle ended a response")
 	}
 }

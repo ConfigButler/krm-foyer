@@ -37,6 +37,12 @@ type Metrics struct {
 	noticesSent   *prometheus.CounterVec
 	noticesCame   *prometheus.CounterVec
 	unknownKeys   *prometheus.CounterVec
+	storeAsked    *prometheus.CounterVec
+	storeSeconds  prometheus.Histogram
+	storeUp       *prometheus.GaugeVec
+	storeWrites   *prometheus.GaugeVec
+	logoutsWait   *prometheus.GaugeVec
+	logoutsLost   *prometheus.CounterVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -59,6 +65,8 @@ const (
 // short. A bound that cuts responses short is a cause under its own name.
 const (
 	CauseSessionEnded = "session_ended"
+	// CauseSessionUnknown: the session store could not say for too long whether it goes on.
+	CauseSessionUnknown = "session_unknown"
 	// CauseAccessEnded: the API server no longer lets the user read what it holds.
 	CauseAccessEnded = "access_ended"
 	// CauseAccessUnknown: the API server could not say whether they still may.
@@ -110,6 +118,15 @@ const (
 const (
 	CookieSession = "session"
 	CookieLogin   = "login"
+)
+
+// What the session store said about a session: the result label of
+// krm_foyer_session_store_questions_total.
+const (
+	StoreOpen   = "open"
+	StoreEnded  = "ended"
+	StoreFailed = "failed"
+	StoreBusy   = "busy"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -195,6 +212,36 @@ func New() *Metrics {
 			Help: "Cookies that name a key this krm-foyer does not have, by which cookie: a session, or a login in progress. " +
 				"Anyone can send one; a steady rate means pods with different session keys, or a key removed early.",
 		}, []string{"cookie"}),
+		storeAsked: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_session_store_questions_total",
+			Help: "Times krm-foyer asked the session store whether a session is still open, by result: open, ended, " +
+				"failed when there was no answer, or busy when it was not asked because too many others were being.",
+		}, []string{"result"}),
+		storeSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "krm_foyer_session_store_question_duration_seconds",
+			Help:    "How long such a question took, answered or not. Every request waits for one.",
+			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1},
+		}),
+		// Without labels, like the certificate's: no sample without a store.
+		storeUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_session_store_reachable",
+			Help: "1 when the session store answered last, 0 when it did not. Absent without a session store.",
+		}, nil),
+		storeWrites: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_session_store_writable",
+			Help: "1 when the session store takes writes, 0 since it did not take one: then nobody can sign in, and logouts wait. " +
+				"Absent without a session store.",
+		}, nil),
+		logoutsWait: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_logouts_waiting",
+			Help: "Logouts that the session store could not be told of yet. Until it is, other pods accept a copy of those " +
+				"cookies. Absent without a session store.",
+		}, nil),
+		logoutsLost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_logouts_lost_total",
+			Help: "Logouts that were still waiting when krm-foyer stopped: a copy of those cookies works until its session " +
+				"expires. It counts in the last moment of a pod, so a scrape can miss it; the log has it too.",
+		}, nil),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -216,10 +263,16 @@ func New() *Metrics {
 		m.noticesSent,
 		m.noticesCame,
 		m.unknownKeys,
+		m.storeAsked,
+		m.storeSeconds,
+		m.storeUp,
+		m.storeWrites,
+		m.logoutsWait,
+		m.logoutsLost,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
-	for _, cause := range []string{CauseSessionEnded, CauseAccessEnded, CauseAccessUnknown, BoundResponseDuration, BoundResponseBytes} {
+	for _, cause := range []string{CauseSessionEnded, CauseSessionUnknown, CauseAccessEnded, CauseAccessUnknown, BoundResponseDuration, BoundResponseBytes} {
 		m.cutShort.WithLabelValues(cause)
 	}
 	for _, identity := range []string{IdentityUser, IdentityShared} {
@@ -245,6 +298,9 @@ func New() *Metrics {
 	}
 	for _, cookie := range []string{CookieSession, CookieLogin} {
 		m.unknownKeys.WithLabelValues(cookie)
+	}
+	for _, result := range []string{StoreOpen, StoreEnded, StoreFailed, StoreBusy} {
+		m.storeAsked.WithLabelValues(result)
 	}
 	return m
 }
@@ -409,4 +465,56 @@ func (m *Metrics) UnknownKeyCookie(cookie string) {
 		return
 	}
 	m.unknownKeys.WithLabelValues(cookie).Inc()
+}
+
+// StoreQuestion counts one question to the session store, by result, and how long it took.
+// One that was never asked (StoreBusy) took no time.
+func (m *Metrics) StoreQuestion(result string, seconds float64) {
+	if m == nil {
+		return
+	}
+	m.storeAsked.WithLabelValues(result).Inc()
+	if result != StoreBusy {
+		m.storeSeconds.Observe(seconds)
+	}
+}
+
+// StoreReachable records whether the session store answered last.
+func (m *Metrics) StoreReachable(yes bool) {
+	if m == nil {
+		return
+	}
+	m.storeUp.WithLabelValues().Set(oneIf(yes))
+}
+
+// StoreWritable records whether the session store takes writes.
+func (m *Metrics) StoreWritable(yes bool) {
+	if m == nil {
+		return
+	}
+	m.storeWrites.WithLabelValues().Set(oneIf(yes))
+}
+
+func oneIf(yes bool) float64 {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
+// LogoutsWaiting records how many logouts the session store does not have yet.
+func (m *Metrics) LogoutsWaiting(n int) {
+	if m == nil {
+		return
+	}
+	m.logoutsWait.WithLabelValues().Set(float64(n))
+	m.logoutsLost.WithLabelValues()
+}
+
+// LogoutsLost counts the logouts that are given up when krm-foyer stops.
+func (m *Metrics) LogoutsLost(n int) {
+	if m == nil {
+		return
+	}
+	m.logoutsLost.WithLabelValues().Add(float64(n))
 }

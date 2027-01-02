@@ -18,7 +18,7 @@ for applications whose domain is modelled that way.
 > against a real API server and Dex try to get past each security boundary. What to know before
 > you use it: one replica is the default, and [several](docs/several-replicas.md) are not yet
 > measured under load; there is no token refresh, so a session lasts no longer than its
-> ID token; and logout does not revoke a copied cookie. The [roadmap](docs/roadmap.md) says what
+> ID token; and a logout ends a copied cookie only with [Valkey](docs/session-store.md). The [roadmap](docs/roadmap.md) says what
 > comes next.
 
 ## Try it
@@ -57,7 +57,8 @@ becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pas
   [checked again](docs/bounds.md#the-recheck), so lost access ends it within a minute.
 - **Frontend code never receives a token.** The browser holds the session sealed
   (AES-GCM) in a Secure, HttpOnly cookie that only krm-foyer's keys open. The cookie is
-  itself a bearer credential until it expires, logout or not, and is guarded like one.
+  itself a bearer credential until the session ends, and is guarded like one. With
+  [Valkey](docs/session-store.md) a logout ends it everywhere; without, a copy works until it expires.
 - **One domain is one trust boundary.** The application, krm-foyer and any domain backend
   share an origin, routed by path. Everything on that domain can act as the signed-in
   user, so host only what you would trust with that access.
@@ -107,6 +108,7 @@ becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pas
 | [Testing](docs/testing.md) | How the tests prove krm-foyer invents neither authentication nor authorization, and how to run them |
 | [Roadmap](docs/roadmap.md) | What is left to build, and in what order |
 | [Access that ends, sessions that last](docs/live-access.md) | How open answers are checked again, and the design for refresh |
+| [Sessions in Valkey](docs/session-store.md) | Ending a session everywhere at logout: what to install, what it needs, and what happens when it is down |
 | [Several replicas](docs/several-replicas.md) | Running more than one pod: what works on any of them, what each does for itself, what it costs, and what is still to be measured |
 | [Ingress decisions](docs/ingress-decisions.md) | The ingress designs that were weighed, and why these were chosen |
 | [Frontend](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
@@ -136,13 +138,18 @@ documents above explain them: [login parameters and session claims](docs/design.
 [bounds](docs/bounds.md), [shared watches](docs/watches.md#setting-up-shared-watches) and
 [several clusters](docs/clusters.md).
 
+With `-valkey-address` and `-valkey-password-file`, krm-foyer records the open sessions in
+[Valkey](docs/session-store.md), and a logout ends one everywhere, for a copy of its cookie too. Without
+them it stores nothing.
+
 `-notice-listen` and `-notice-peers` are how the pods of one krm-foyer
 [tell each other](docs/design.md#telling-the-other-pods) of a logout. The chart sets them with two or
 more replicas; a single one needs neither.
 
 With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
 [renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the
-session keys and the OIDC client secret are read at startup; restart after changing them.
+session keys, the OIDC client secret and Valkey's password are read at startup; restart after
+changing them.
 
 Or as a container:
 

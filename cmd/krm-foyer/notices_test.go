@@ -126,19 +126,19 @@ func TestALogoutReachesAnotherPod(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := metrics.New()
-		h, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), m)
+		s, err := build(cfg, slog.New(slog.DiscardHandler), m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if others == nil {
+		if s.others == nil {
 			t.Fatal("no notices")
 		}
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			others.out.Close(ctx)
+			s.others.out.Close(ctx)
 		})
-		return h, others, m
+		return s.handler, s.others, m
 	}
 	first, _, _ := pod("127.0.0.2")
 	second, others, m := pod("127.0.0.1")

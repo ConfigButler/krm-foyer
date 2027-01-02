@@ -32,8 +32,9 @@ type Config struct {
 	// Check serves GET /auth/check, and everything under /auth/check/, for an ingress. Nil
 	// leaves both to Auth.
 	Check http.Handler
-	// Ready reports whether krm-foyer can serve logins yet. Nil means always.
-	Ready func() bool
+	// WaitingFor says what krm-foyer waits for before it can serve logins, and nothing when
+	// it can. Nil means that it always can.
+	WaitingFor func() string
 }
 
 // New returns the handler for every route krm-foyer serves.
@@ -44,14 +45,16 @@ func New(cfg Config) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", plain("ok"))
-	// Liveness never depends on the issuer; readiness does, so a pod that cannot
-	// reach it yet gets no traffic, and is not restarted for it either.
+	// Liveness never depends on the issuer or the session store; readiness does, so a pod
+	// that cannot reach them yet gets no traffic, and is not restarted for it either.
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Ready != nil && !cfg.Ready() {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("waiting for the OIDC issuer\n"))
-			return
+		if cfg.WaitingFor != nil {
+			if what := cfg.WaitingFor(); what != "" {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("waiting for " + what + "\n"))
+				return
+			}
 		}
 		plain("ok")(w, r)
 	})

@@ -45,6 +45,33 @@ sessionKeys:
   secretName: ""
   key: session-keys
 
+# A Valkey that records the open sessions. With it, a logout ends a session everywhere, for
+# a copy of its cookie too. Without it (no address), krm-foyer keeps nothing, and a copied
+# cookie works until its session ends. This chart does not install Valkey: how to run one,
+# and the user krm-foyer needs there, are in docs/session-store.md. Turning it on signs
+# everyone out once.
+valkey:
+  # A host and a port, such as valkey.valkey.svc:6379.
+  address: ""
+  auth:
+    # A user of krm-foyer's own, which may touch its own keys only. Empty is Valkey's
+    # default user.
+    username: ""
+    # The Secret with that user's password, in this namespace. Required with an address.
+    secretName: ""
+    key: password
+  # What the name of every key starts with. Give each krm-foyer that shares a Valkey its own.
+  keyPrefix: krm-foyer
+  tls:
+    # false sends the password in the clear, and lets whoever is between the two undo a
+    # logout.
+    enabled: true
+    # A ConfigMap with the CA certificates (PEM) that sign Valkey's certificate. They then
+    # replace the system's. Empty trusts the system's.
+    caConfigMap:
+      name: ""
+      key: ca.crt
+
 # Login options (docs/design.md, "Login parameters"). Empty sends the issuer nothing
 # extra, and /auth/session shows the name and groups claims.
 login:
