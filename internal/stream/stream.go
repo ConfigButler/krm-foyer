@@ -128,12 +128,12 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		targets = []string{scope.Target}
 	}
 	// The stream's own, so that what stands for it in open is asked about, and nothing else. A call
-	// that comes before the gateway knows of the stream needs no check of it: the watch, or the
-	// question about a shared one, is still to come.
+	// that comes before the gateway knows of the stream needs no check of it: the watch is still to
+	// come, or the question about a shared one, which is then for the call (Open.AskShared).
 	rechecks, sharing := new(gateway.Rechecks), scopeErr == nil && s.shared.serves(scope)
-	calls := recheck.OpenOptions{Wake: func(time.Time) { rechecks.Request(nil) }}
+	calls := recheck.OpenOptions{Wake: func() { rechecks.Request(nil) }}
 	if sharing {
-		calls = s.shared.calls(rechecks)
+		calls.May = s.shared.called.TryAccept
 	}
 	open := s.recheck.Opened(cluster, a.Credential, calls)
 	defer open.Close()
@@ -178,11 +178,7 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is served from it, at each new snapshot, and every recheck interval. That is all
 		// of it: WhileOpen asks with a credential, which this principal is not.
 		opts.Authorizer, opts.WhileOpen = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-			err := sh.authorize.Authorize(ctx, p, scope)
-			if ctx.Err() == nil {
-				open.Checked(resultOf(err))
-			}
-			return signedOut(ctx, a.Credential, err)
+			return signedOut(ctx, a.Credential, sh.authorize(ctx, open, p, scope))
 		}), nil
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch

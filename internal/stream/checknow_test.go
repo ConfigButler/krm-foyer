@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,6 +180,114 @@ func TestACallReachesSharedStreams(t *testing.T) {
 	}
 	if got := gauge(t, m, `krm_foyer_recheck_called_checks_total{result="denied"}`); got != "1" {
 		t.Errorf("%s checks because of a call say denied, want 1", got)
+	}
+}
+
+// crowd opens n streams of notes for each of some users, and ends the test if one of them ends by
+// itself.
+func crowd(t *testing.T, f foyer, api *sharedAPI, users []string, n int) {
+	t.Helper()
+	go func() { // more requests end than it has room for
+		for {
+			select {
+			case <-api.ended:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	for range n {
+		for _, token := range users {
+			f.open(t.Context(), t, notes, as(token)).until(t, "synced")
+		}
+	}
+}
+
+// Calls that are wrong, or far too many, end nothing that may stay open. One identity asks about
+// all shared streams, at a limited rate, and a question that waits too long ends its stream. So a
+// call about somebody else costs no question, and calls about everybody cost no more than their share,
+// whatever is opened or checked by the timer meanwhile.
+func TestTooManyCallsAboutSharedStreams(t *testing.T) {
+	const qps = 20
+	for name, tc := range map[string]struct {
+		call string
+		most func(time.Duration) int
+	}{
+		"about nobody":    {"nobody at all", func(time.Duration) int { return 0 }},
+		"about everybody": {"", func(d time.Duration) int { return qps + 2 + int(qps/2*d.Seconds()) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api, m := newSharedAPI(t), metrics.New()
+			users := make([]string, 10)
+			for i := range users {
+				users[i] = "token-" + strconv.Itoa(i)
+				api.users[users[i]] = "user-" + strconv.Itoa(i)
+				api.allowed["user-"+strconv.Itoa(i)] = true
+			}
+			c, connect := calling(t, api.apiServer, m)
+			f := sharedFoyer(t, api, byHeader{}, m, time.Hour, func(cfg *Config) { cfg.Recheck, cfg.Shared.QPS = c, qps })
+			connect(f)
+			crowd(t, f, api, users, 1)
+			before, start := len(api.subjectReviews()), time.Now()
+			stop := make(chan struct{})
+			var calls sync.WaitGroup
+			calls.Go(func() {
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(20 * time.Millisecond):
+						c.CheckNow("", tc.call)
+					}
+				}
+			})
+			crowd(t, f, api, users, 9)
+			time.Sleep(2*time.Second - time.Since(start))
+			close(stop)
+			calls.Wait()
+			if n, most := len(api.subjectReviews())-before, tc.most(time.Since(start)); n > most {
+				t.Errorf("%d reviews, want at most %d", n, most)
+			}
+			if got := gauge(t, m, "krm_foyer_streams_open"); got != "100" {
+				t.Errorf("%s streams are open, want all 100", got)
+			}
+		})
+	}
+}
+
+// Somebody who has nothing open loses access, and a call says so. Then they open a stream, and an
+// answer from before the call lets them in. That is not for longer than the two seconds of a call.
+func TestACallAboutASharedStreamThatIsOpenedAfterIt(t *testing.T) {
+	for name, after := range map[string]time.Duration{"at once": 0, "a while later": 1500 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api, m := newSharedAPI(t), metrics.New()
+			c, connect := calling(t, api.apiServer, m)
+			f := sharedFoyer(t, api, byHeader{}, m, time.Hour, func(cfg *Config) { cfg.Recheck = c })
+			connect(f)
+			ctx, leave := context.WithCancel(t.Context())
+			f.open(ctx, t, notes, as(otherToken)).until(t, "synced")
+			leave()
+			eventuallyEqual(t, "streams open", func() string { return gauge(t, m, "krm_foyer_streams_open") }, "0")
+			api.allow("oidc:bob@example.com", false)
+			c.CheckNow("", "oidc:bob@example.com")
+			time.Sleep(after)
+			start := time.Now()
+			s := f.open(t.Context(), t, notes, as(otherToken))
+			for {
+				e, err := s.next()
+				if err != nil {
+					t.Fatalf("it ended in %v", err)
+				}
+				if e.Code == "FORBIDDEN" {
+					break
+				}
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("it took %v", took)
+			}
+		})
 	}
 }
 

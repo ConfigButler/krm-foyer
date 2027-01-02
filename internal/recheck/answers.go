@@ -19,6 +19,8 @@ type answers struct {
 	ttl     time.Duration
 	now     func() time.Time
 	metrics *metrics.Metrics
+	// identity is whose token asks, for the metrics: the user's, or the shared watches'.
+	identity string
 
 	mu      sync.Mutex
 	entries map[string]*answer
@@ -32,9 +34,25 @@ type answer struct {
 	at time.Time
 }
 
-// newAnswers returns answers that are reused for ttl.
-func newAnswers(ttl time.Duration, now func() time.Time, m *metrics.Metrics) *answers {
-	return &answers{ttl: ttl, now: now, metrics: m, entries: map[string]*answer{}}
+// newAnswers returns answers that identity asks for, and that are reused for ttl.
+func newAnswers(ttl time.Duration, now func() time.Time, m *metrics.Metrics, identity string) *answers {
+	return &answers{ttl: ttl, now: now, metrics: m, identity: identity, entries: map[string]*answer{}}
+}
+
+// has reports whether get would give an answer without asking.
+func (a *answers) has(question string, since time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.find(question, since) != nil
+}
+
+// find returns the answer to question that stands in for asking, or nil. a.mu is held.
+func (a *answers) find(question string, since time.Time) *answer {
+	e := a.entries[question]
+	if e == nil || e.isDone() && a.now().Sub(e.at) >= a.ttl || !e.at.After(since) {
+		return nil
+	}
+	return e
 }
 
 // get answers question: with a recent answer to it, or with what ask, given timeout,
@@ -53,10 +71,8 @@ func (a *answers) get(ctx context.Context, question string, since time.Time, tim
 		}
 		a.swept = now
 	}
-	e, reused := a.entries[question]
-	if reused && (e.isDone() && now.Sub(e.at) >= a.ttl || !e.at.After(since)) {
-		reused = false
-	}
+	e := a.find(question, since)
+	reused := e != nil
 	if !reused {
 		e = &answer{done: make(chan struct{}), at: now}
 		a.entries[question] = e
@@ -72,7 +88,7 @@ func (a *answers) get(ctx context.Context, question string, since time.Time, tim
 		return ctx.Err()
 	}
 	if reused && (e.err == nil || IsNo(e.err)) {
-		a.metrics.AccessCheck(metrics.IdentityUser, metrics.SourceCache, result(e.err), 0)
+		a.metrics.AccessCheck(a.identity, metrics.SourceCache, result(e.err), 0)
 	}
 	return e.err
 }
@@ -82,7 +98,7 @@ func (a *answers) ask(ctx context.Context, question string, e *answer, timeout t
 	defer cancel()
 	start := time.Now()
 	err := ask(ctx)
-	a.metrics.AccessCheck(metrics.IdentityUser, metrics.SourceAPIServer, result(err), time.Since(start).Seconds())
+	a.metrics.AccessCheck(a.identity, metrics.SourceAPIServer, result(err), time.Since(start).Seconds())
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

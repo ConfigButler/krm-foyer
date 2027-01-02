@@ -51,7 +51,7 @@ func (w *woken) times() []time.Duration {
 
 func open(c *Checker, cluster, token string) *woken {
 	w := &woken{start: time.Now()}
-	w.Open = c.Opened(kubeapi.Cluster{Name: cluster}, gate.Credential{Token: token, User: token + "@example.test"}, OpenOptions{Wake: func(time.Time) {
+	w.Open = c.Opened(kubeapi.Cluster{Name: cluster}, gate.Credential{Token: token, User: token + "@example.test"}, OpenOptions{Wake: func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.at = append(w.at, time.Since(w.start))
@@ -266,6 +266,195 @@ func TestTheFirstCheckGoesBeforeAnySecond(t *testing.T) {
 	})
 }
 
+// A call does not wait for what an earlier one still has to do.
+func TestACallWhileOthersRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		alice, bob := open(c, "", "alice"), open(c, "", "bob")
+		defer alice.Close()
+		defer bob.Close()
+		time.Sleep(time.Minute)
+		c.CheckNow("", ":alice")
+		time.Sleep(50 * time.Millisecond)
+		called := time.Since(bob.start)
+		c.CheckNow("", ":bob")
+		time.Sleep(time.Minute)
+		if got := bob.times(); len(got) != 2 || got[0]-called > round || got[1]-called > pause+2*round {
+			t.Errorf("called at %v, and checked at %v", called, got)
+		}
+	})
+}
+
+// Every name is about an answer whose user is not known yet. A crowd of those does not go before
+// who was named.
+func TestACrowdOfUnknownDoesNotGoFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		alice := open(c, "", "alice")
+		defer alice.Close()
+		time.Sleep(time.Minute)
+		for range 2 * PerSecond {
+			defer open(c, "", "nobody-knows").Close()
+		}
+		called := time.Since(alice.start)
+		c.CheckNow("", ":alice")
+		time.Sleep(time.Minute)
+		if got := alice.times(); len(got) != 2 || got[0]-called > round || got[1]-called > pause+2*round {
+			t.Errorf("called at %v, and checked at %v", called, got)
+		}
+	})
+}
+
+// What is opened right after a call was perhaps let in by an API server that had not heard of the
+// change. So it is checked too, once its user is known. What is opened later was let in since.
+func TestACallAboutWhatIsOpenedAfterIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		for _, tc := range []struct {
+			after time.Duration
+			call  string
+			user  string
+			want  bool
+		}{
+			{pause / 2, ":alice", "alice", true}, {pause / 2, "", "alice", true}, {pause / 2, ":bob", "alice", false},
+			{pause / 2, ":bob", "nobody-knows", true}, {2 * pause, ":alice", "alice", false},
+		} {
+			time.Sleep(time.Hour + time.Minute)
+			c.CheckNow("", tc.call)
+			time.Sleep(tc.after)
+			w := open(c, "", tc.user)
+			time.Sleep(time.Minute)
+			if got := w.times(); len(got) > 0 != tc.want || len(got) > 1 {
+				t.Errorf("a call about %q, and %s opens something %v later: checked at %v, want it: %v", tc.call, tc.user, tc.after, got, tc.want)
+			}
+			w.Close()
+		}
+	})
+}
+
+// What is remembered of calls has a bound. Past it, they are taken to have been about everybody.
+func TestCallsAreForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		for i := range maxRecent + 1 {
+			c.CheckNow("", fmt.Sprint(":user ", i))
+		}
+		w := open(c, "", "alice")
+		defer w.Close()
+		time.Sleep(time.Minute)
+		if n := len(c.calls.recent); n > maxRecent || len(w.times()) == 0 {
+			t.Errorf("%d calls are remembered, and somebody was checked %d times", n, len(w.times()))
+		}
+		time.Sleep(2 * time.Hour)
+		c.CheckNow("", ":somebody")
+		if n := len(c.calls.recent); n != 1 {
+			t.Errorf("%d calls are remembered after two hours, want the last one", n)
+		}
+	})
+}
+
+// One identity asks about all shared streams. A call has it ask only for the checks that it leads
+// to, as far as there is room: whoever else asks goes on with the answer from before, as long as that
+// may be reused, and then with the new one, which costs nothing.
+func TestACallAboutSharedAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		var mu sync.Mutex // room and the answers' woken are written by who wakes them
+		asked, room, answer := 0, 1, error(nil)
+		type shared struct {
+			*Open
+			woken int
+		}
+		want := func(what string, o *shared, err error, n int) {
+			t.Helper()
+			got := o.AskShared(t.Context(), "may alice?", func(context.Context) error { asked++; return answer })
+			if !errors.Is(got, err) || asked != n {
+				t.Errorf("%s: %v, and asked %d times; want %v and %d", what, got, asked, err, n)
+			}
+		}
+		opened := func() *shared {
+			o := &shared{}
+			o.Open = c.Opened(kubeapi.Cluster{}, gate.Credential{Token: "alice"}, OpenOptions{
+				Wake: func() { mu.Lock(); defer mu.Unlock(); o.woken++ },
+				May:  func() bool { mu.Lock(); defer mu.Unlock(); room--; return room >= 0 },
+			})
+			o.IsOf(":alice")
+			return o
+		}
+		one, two := opened(), opened()
+		want("the first", one, nil, 1)
+		want("another", two, nil, 1)
+		time.Sleep(time.Minute)
+
+		answer = ErrDenied
+		c.CheckNow("", ":alice")
+		time.Sleep(round / 2)
+		mu.Lock()
+		if one.woken+two.woken != 1 {
+			t.Errorf("%d and %d were woken, and there is room for one question", one.woken, two.woken)
+		}
+		if two.woken == 1 {
+			one, two = two, one
+		}
+		mu.Unlock()
+		want("who waits for room", two, nil, 1)
+		want("who was woken", one, ErrDenied, 2)
+		time.Sleep(round)
+		mu.Lock()
+		if one.woken != 1 || two.woken != 1 {
+			t.Errorf("woken %d and %d times: the new answer needs no room", one.woken, two.woken)
+		}
+		mu.Unlock()
+		want("the other", two, ErrDenied, 2)
+		one.Close()
+		two.Close()
+		time.Sleep(time.Minute)
+	})
+}
+
+// Until its user is known, every name is about an answer. Once it is, a check for the name of
+// somebody else is not needed any more: not one that waits for room, nor one that it was woken for.
+func TestACallBeforeTheNameIsKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := calling(t, names)
+		for _, tc := range []struct {
+			call string
+			room bool
+			want bool
+		}{{":alice", true, true}, {":alice", false, true}, {"", false, true}, {":bob", true, false}, {":bob", false, false}} {
+			var mu sync.Mutex
+			room, asked := tc.room, 0
+			ask := func(o *Open) {
+				_ = o.AskShared(t.Context(), "may alice?", func(context.Context) error { asked++; return nil })
+			}
+			before := c.Opened(kubeapi.Cluster{}, gate.Credential{}, OpenOptions{Wake: func() {}})
+			ask(before)
+			before.Close()
+			time.Sleep(time.Millisecond)
+
+			woken := make(chan struct{}, 9)
+			o := c.Opened(kubeapi.Cluster{}, gate.Credential{}, OpenOptions{
+				Wake: func() { woken <- struct{}{} },
+				May:  func() bool { mu.Lock(); defer mu.Unlock(); return room },
+			})
+			c.CheckNow("", tc.call)
+			time.Sleep(round / 2)
+			o.IsOf(":alice")
+			mu.Lock()
+			room = true
+			mu.Unlock()
+			time.Sleep(round)
+			ask(o)
+			if got := asked == 2; got != tc.want || !tc.room && len(woken) > 0 != tc.want {
+				t.Errorf("a call about %q, room before the name was known: %v: asked for it: %v, woken %d times, want it: %v",
+					tc.call, tc.room, got, len(woken), tc.want)
+			}
+			o.Close()
+			time.Sleep(3 * time.Hour)
+		}
+	})
+}
+
 // An answer that has ended is not asked about any more.
 func TestACheckThatIsNoLongerNeeded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -306,7 +495,7 @@ func TestACallForgetsWhatWasAnswered(t *testing.T) {
 		return cred.Token, nil
 	}
 	opened := func(token string) *Open {
-		o := f.Opened(f.server, gate.Credential{Token: token}, OpenOptions{Wake: func(time.Time) {}})
+		o := f.Opened(f.server, gate.Credential{Token: token}, OpenOptions{Wake: func() {}})
 		o.user = token
 		t.Cleanup(o.Close)
 		return o
@@ -377,7 +566,7 @@ func TestTheSecondCheckAsksAgain(t *testing.T) {
 	errs := make(chan error, 10)
 	opened := make([]*Open, 2) // two tabs with one question
 	for i := range opened {
-		opened[i] = f.Opened(f.server, gate.Credential{Token: aliceToken}, OpenOptions{Wake: func(time.Time) {
+		opened[i] = f.Opened(f.server, gate.Credential{Token: aliceToken}, OpenOptions{Wake: func() {
 			go func() {
 				errs <- opened[i].Ask(t.Context(), Question{Verbs: []string{"list"}, Attributes: pods().Attributes})
 			}()

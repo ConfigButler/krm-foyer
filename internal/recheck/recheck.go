@@ -79,7 +79,8 @@ type Checker struct {
 	interval, ttl, timeout time.Duration
 	transport              http.RoundTripper
 	logger                 *slog.Logger
-	answers                *answers
+	answers                *answers // that the users' own tokens ask for
+	shared                 *answers // that the shared watches' identity asks for (Open.AskShared)
 	metrics                *metrics.Metrics
 	now                    func() time.Time
 	whoIs                  WhoIs
@@ -106,9 +107,10 @@ func New(cfg Config) (*Checker, error) {
 	return &Checker{
 		interval: cfg.Interval, ttl: cfg.DecisionTTL, timeout: Timeout,
 		transport: upstream.Transport(cfg.RootCAs), logger: logger,
-		answers: newAnswers(cfg.DecisionTTL, now, cfg.Metrics),
+		answers: newAnswers(cfg.DecisionTTL, now, cfg.Metrics, metrics.IdentityUser),
+		shared:  newAnswers(cfg.DecisionTTL, now, cfg.Metrics, metrics.IdentityShared),
 		metrics: cfg.Metrics, now: now, whoIs: cfg.WhoIs,
-		calls: calls{open: map[*Open]struct{}{}, queue: map[*Open]struct{}{}},
+		calls: calls{open: map[*Open]struct{}{}, queue: map[*Open]struct{}{}, recent: map[about]time.Time{}},
 	}, nil
 }
 

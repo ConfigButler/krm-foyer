@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
@@ -146,13 +145,11 @@ type shared struct {
 	resources []gateway.GroupResource
 	// confined holds the namespaces a namespaced resource is shared in; a resource
 	// without an entry is shared in every namespace.
-	confined  map[gateway.GroupResource][]string
-	authorize *kube.CachedAuthorizer
-	// called is how many checks there may be because of calls.
+	confined map[gateway.GroupResource][]string
+	// review asks the API server whether a subscriber may list and watch a scope.
+	review gateway.Authorizer
+	// called is how many questions there may be because of calls.
 	called flowcontrol.RateLimiter
-
-	forgetting sync.Mutex
-	forgot     time.Time // when authorize last forgot everything
 }
 
 func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
@@ -233,9 +230,8 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := s.gate.Metrics()
-	observe := observer{m, metrics.IdentityShared}
-	sh := &shared{
+	observe := observer{s.gate.Metrics(), metrics.IdentityShared}
+	return &shared{
 		// The backend inside is observed, not the shared one: what is counted is the watches
 		// at the API server. krm-stream sends the browser a terminal INTERNAL when this
 		// identity itself is refused, without the text, which would name it.
@@ -243,17 +239,41 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 			gateway.SharedOptions{Observer: observe}),
 		resources: resources,
 		confined:  confined,
-		// A user's streams of one scope (a page opened in several tabs) and their rechecks
-		// would each send two SubjectAccessReviews. A decision is reused for the question it
-		// answered: the whole subject, and the scope but for its label selector.
-		authorize: kube.NewCachedAuthorizer(clientset, subjectOf, kube.CachedAuthorizerOptions{
-			TTL:        s.recheck.DecisionTTL(),
-			OnDecision: func(d kube.Decision) { countDecision(m, d) },
-		}),
+		review:    kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
+		// Each is two reviews of the one identity that asks about everybody, and a question that
+		// waits too long for its turn ends the stream it is about. So they take half of the turns.
 		called: flowcontrol.NewTokenBucketRateLimiter(qps/4, max(1, int(qps/2))),
+	}, nil
+}
+
+// authorize asks the API server whether the user of the stream that is open may list and watch
+// scope. A user's streams of one scope (a page opened in several tabs) and their rechecks would each
+// send two SubjectAccessReviews, so an answer is reused for the same question.
+func (sh *shared) authorize(ctx context.Context, open *recheck.Open, p gateway.Principal, scope gateway.Scope) error {
+	sub, ok := p.(subscriber)
+	if !ok {
+		return gateway.Unauthenticated("not authenticated")
 	}
-	s.recheck.AlsoForget(sh.forget)
-	return sh, nil
+	return open.AskShared(ctx, questionAbout(sub.subject, scope), func(ctx context.Context) error {
+		err := sh.review.Authorize(ctx, p, scope)
+		var se *gateway.StreamError
+		if errors.As(err, &se) && se.Code == gateway.CodeForbidden {
+			err = errors.Join(err, recheck.ErrDenied)
+		}
+		return err
+	})
+}
+
+// questionAbout spells out everything that a review says (kube.SubjectAccessReviewAuthorizer has the
+// list): all there is of the subject, and the scope but for its label selector. Each string is
+// quoted, so that no two questions are written alike.
+func questionAbout(s kube.Subject, scope gateway.Scope) string {
+	extra := make(map[string][]string, len(s.Extra)) // ExtraValue prints itself, unquoted
+	for k, v := range s.Extra {
+		extra[k] = v
+	}
+	return fmt.Sprintf("%q %q %q %q %q", s.User, s.UID, s.Groups, extra,
+		[]string{scope.Group, scope.Version, scope.Resource, scope.Namespace, scope.Name})
 }
 
 // sharedTransport charges every request by the shared identity to one budget:
@@ -272,42 +292,6 @@ func (t sharedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	return t.next.RoundTrip(r)
-}
-
-// forget has no answer stand in any more that was asked for at since or before.
-func (sh *shared) forget(since time.Time) {
-	sh.forgetting.Lock()
-	defer sh.forgetting.Unlock()
-	if !sh.forgot.After(since) {
-		sh.forgot = time.Now()
-		sh.authorize.Invalidate()
-	}
-}
-
-// calls is how a shared stream is checked because of a call (docs/live-access.md). Each check is
-// two requests of the one identity that asks about everybody, and a question that has to wait too
-// long for its turn ends the stream it is about. So these checks take half of the turns at most.
-func (sh *shared) calls(rechecks *gateway.Rechecks) recheck.OpenOptions {
-	return recheck.OpenOptions{
-		Wake: func(since time.Time) {
-			sh.forget(since)
-			rechecks.Request(nil)
-		},
-		May: sh.called.TryAccept,
-	}
-}
-
-// resultOf is what a check of a shared stream's user came to, for the metrics.
-func resultOf(err error) string {
-	var se *gateway.StreamError
-	switch {
-	case err == nil:
-		return metrics.ResultAllowed
-	case errors.As(err, &se) && (se.Code == gateway.CodeForbidden || se.Code == gateway.CodeUnauthenticated):
-		return metrics.ResultDenied
-	default:
-		return metrics.ResultError
-	}
 }
 
 // serves reports whether streams of scope share a watch. A namespaced resource's do
@@ -382,6 +366,7 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 		return nil, unknownSubject(err)
 	}
 	m.SubjectReview(metrics.SubjectResolved)
+	u.open.IsOf(info.Username)
 	sub := subscriber{subject: kube.Subject{User: info.Username, UID: info.UID, Groups: slices.Clone(info.Groups)}}
 	if len(info.Extra) > 0 {
 		sub.subject.Extra = make(map[string]authorizationv1.ExtraValue, len(info.Extra))
@@ -427,24 +412,4 @@ func retryable(err error) bool {
 		return api.Status().Code >= http.StatusInternalServerError
 	}
 	return !errors.Is(err, kube.ErrRedirectRefused) // no answer at all: the connection failed
-}
-
-// countDecision counts a decision about a shared stream's user. A review that failed is
-// counted once, not again for every check that waited for it.
-func countDecision(m *metrics.Metrics, d kube.Decision) {
-	source, result := metrics.SourceAPIServer, metrics.ResultError
-	switch d.Outcome {
-	case kube.DecisionAllowed:
-		result = metrics.ResultAllowed
-	case kube.DecisionDenied:
-		result = metrics.ResultDenied
-	case kube.DecisionFailed:
-		if d.Reused {
-			return
-		}
-	}
-	if d.Reused {
-		source = metrics.SourceCache
-	}
-	m.AccessCheck(metrics.IdentityShared, source, result, d.Took.Seconds())
 }

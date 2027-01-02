@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/api/validate/content"
@@ -31,7 +30,7 @@ func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string) *gate
 	return &gate.Recheck{
 		Every: every,
 		Opened: func(cred gate.Credential, askNow func()) func() {
-			open = p.recheck.Opened(cluster, cred, recheck.OpenOptions{Wake: func(time.Time) { askNow() }})
+			open = p.recheck.Opened(cluster, cred, recheck.OpenOptions{Wake: askNow})
 			return open.Close
 		},
 		Ask: func(ctx context.Context, _ gate.Credential) gate.Cause { return cause(open.Ask(ctx, q)) },
