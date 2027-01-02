@@ -550,7 +550,7 @@ ones: 3 to 10 ms. The pod used 0.3 to 0.8 seconds of CPU for each row.
 
 | Shared streams, and calls about everybody | Reviews a second while held | Ended | Somebody who lost access and was named |
 | --- | --- | --- | --- |
-| 1200 people with one each, no calls | 80 | none | 10 ms at most |
+| 1200 people with one each, no calls | 80 | none | under 10 ms |
 | The same, a call every second | 81 | none | 40 ms |
 | The same, a call every 0.1 seconds | 85 | none | 10 ms |
 | 1450 people with one each, a call every second | 98 | none | 30 ms |
