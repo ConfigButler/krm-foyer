@@ -155,8 +155,10 @@ claimValidationRules:
 - **Who can make these up:** whoever may impersonate `userextras`, and whoever may create
   `SubjectAccessReviews`. Neither gets any access with it, as the API server first asks about the token that
   they came with. But they can put programs in somebody's list, and they can learn whether a token was ended
-  if they know its details: whose it is, when it was issued, and its ID or its client. So give nobody these
-  two rights who should not have them.
+  if they know its details: whose it is, when it was issued, and its ID or its client. And they can
+  fill Valkey, by naming a new person each time: krm-foyer keeps about 470 bytes of each for a day, and its
+  [bound of 1000 names](bounds.md#the-token-webhook) is for one person. Once Valkey is full, nobody signs in,
+  and logouts wait. So give nobody these two rights who should not have them.
 
 For kcp, the same lines go into the `WorkspaceAuthenticationConfiguration` of each workspace type
 ([the fixture's](../test/e2e/cluster/kcp/workspaces.yaml)). In a workspace without them no token ends.

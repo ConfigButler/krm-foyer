@@ -193,9 +193,9 @@ func TestEverywhereLastsAsLongAsTokensFromAhead(t *testing.T) {
 	wantToken(t, "one from further ahead than a token lasts", s, jane, "x", f.now.Add(lifetime+time.Second).Unix(), unaccounted)
 }
 
-// Nobody makes the store keep more than so much of a person, or for longer than a token can matter:
-// whoever may ask the API server what somebody may do can make tokens up. What no longer fits is
-// the longest ago, and T ends that.
+// Nobody makes the store keep more than so many names of one person: whoever may ask the API server
+// what somebody may do can make tokens up. What no longer fits is the longest ago, and T ends that.
+// It is no bound on how many persons they make up (docs/token-webhook.md).
 func TestSoManyTokensOfAPerson(t *testing.T) {
 	f := newFixture(t)
 	s := f.tokens()
@@ -290,6 +290,29 @@ func TestEverywhereLastsAsLongAsTokens(t *testing.T) {
 	// Too old for the store to know, also of somebody who never signed out.
 	wantToken(t, "a token older than any lasts", s, joe, "x", f.now.Add(-lifetime-margin).Unix(), unaccounted)
 	wantToken(t, "one that is not", s, joe, "x", f.now.Add(-lifetime).Unix(), open)
+}
+
+// T is kept for longer than a lifetime: a token that the issuer's clock dated a margin ahead lasts
+// that much longer, and then only T says that it ended.
+func TestEverywhereAtTheEndOfATokensLife(t *testing.T) {
+	f := newFixture(t)
+	s := f.tokens()
+	last := token("last", "kubectl", f.now.Add(margin))
+	if _, err := s.EndAll(t.Context(), jane); err != nil {
+		t.Fatal(err)
+	}
+	f.wait(lifetime - time.Second)
+	for range 7 { // the last of these is when it expires
+		both(t, f.now.Format(time.TimeOnly), s, jane, last, ended)
+		f.wait(time.Second)
+	}
+	for range 10 {
+		got, err := s.AskToken(t.Context(), jane, last.ByID, time.Unix(last.Issued, 0))
+		if err != nil || (got != ended && got != unaccounted) {
+			t.Errorf("%s: %+v, %v", f.now.Format(time.TimeOnly), got, err)
+		}
+		f.wait(time.Second)
+	}
 }
 
 // An older sign-out that arrives late takes nothing back of a newer one.
@@ -681,15 +704,20 @@ func TestCheckOfTokens(t *testing.T) {
 	if left := f.server.Keys(); len(left) != 1 || left[0] != prefix+":tokens-since" {
 		t.Errorf("Check leaves %q", left)
 	}
-	f.server.Server().SetPreHook(func(c *server.Peer, command string, _ ...string) bool {
-		if command == "ZUNIONSTORE" {
-			c.WriteError("NOPERM this user has no permissions to run the 'zunionstore' command")
+	// The first is for signing out everywhere. The second is for what Check does beside the rest,
+	// and the answer comes when the rest is long done.
+	for refused, step := range map[string]string{"ZUNIONSTORE": "remove all sessions", "ZREMRANGEBYRANK": "record who uses a token"} {
+		f.server.Server().SetPreHook(func(c *server.Peer, command string, _ ...string) bool {
+			if command != refused {
+				return false
+			}
+			time.Sleep(200 * time.Millisecond)
+			c.WriteError("NOPERM this user has no permissions to run the '" + strings.ToLower(refused) + "' command")
 			return true
+		})
+		if err := s.Check(t.Context()); err == nil || !strings.Contains(err.Error(), step) {
+			t.Errorf("Check says of a user without %s: %v", refused, err)
 		}
-		return false
-	})
-	if err := s.Check(t.Context()); err == nil {
-		t.Error("Check finds nothing wrong with a user without zunionstore")
 	}
 }
 
