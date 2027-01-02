@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/peers"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
@@ -87,6 +88,25 @@ func TestParseConfigLogin(t *testing.T) {
 	if l := cfg.login.auth.Login; l.AuthorizationParameters["connector_id"].Default != "audience" ||
 		l.SessionClaims.Connector != "/federated_claims/connector_id" {
 		t.Fatalf("%+v", l)
+	}
+}
+
+// With neither flag there are no other pods: nothing listens, and nothing is sent.
+func TestParseConfigNotices(t *testing.T) {
+	secret := files(map[string]string{"/secret": "s", "/keys": testSessionKeys})
+	cfg, err := parseConfig(loginArgs, secret, io.Discard)
+	if err != nil || cfg.notices != (noticeConfig{}) {
+		t.Fatalf("without the flags: %+v, %v", cfg.notices, err)
+	}
+	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others != nil {
+		t.Errorf("without the flags: %+v, %v; want nobody to tell", others, err)
+	}
+	cfg, err = parseConfig(append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "krm-foyer-pods.krm-foyer.svc:9091"), secret, io.Discard)
+	if want := (noticeConfig{":9091", peers.Service{Host: "krm-foyer-pods.krm-foyer.svc", Port: 9091}}); err != nil || cfg.notices != want {
+		t.Fatalf("%+v, %v; want %+v", cfg.notices, err, want)
+	}
+	if _, _, others, err := handler(cfg, slog.New(slog.DiscardHandler), nil); err != nil || others == nil {
+		t.Errorf("with the flags: %+v, %v; want the other pods told", others, err)
 	}
 }
 
@@ -251,8 +271,13 @@ func TestParseConfigRefuses(t *testing.T) {
 		"no stream write timeout":    {append(loginArgs, "-stream-write-timeout", "0s"), secret, "-stream-write-timeout"},
 		"no shared QPS": {append(loginArgs, "-shared-watch-resources", "configmaps", "-shared-watch-token-file", "/token",
 			"-shared-watch-qps", "0"), secret, "-shared-watch-qps"},
-		"shared without login": {[]string{"-shared-watch-resources", "configmaps"}, nil, "need the sign-in flags"},
-		"no byte limit":        {append(loginArgs, "-max-response-bytes", "0"), secret, "-max-response-bytes"},
+		"shared without login":     {[]string{"-shared-watch-resources", "configmaps"}, nil, "need the sign-in flags"},
+		"no byte limit":            {append(loginArgs, "-max-response-bytes", "0"), secret, "-max-response-bytes"},
+		"notices without peers":    {append(loginArgs, "-notice-listen", ":9091"), secret, "go together"},
+		"notices without listener": {append(loginArgs, "-notice-peers", "pods.test:9091"), secret, "go together"},
+		"notices without login":    {[]string{"-notice-listen", ":9091", "-notice-peers", "pods.test:9091"}, nil, "need the sign-in flags"},
+		"notice peers, no port":    {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "pods.test"), secret, "-notice-peers"},
+		"notice peers, a URL":      {append(loginArgs, "-notice-listen", ":9091", "-notice-peers", "http://pods.test:9091"), secret, "-notice-peers"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseConfig(tc.args, files(tc.files), io.Discard)
@@ -265,7 +290,7 @@ func TestParseConfigRefuses(t *testing.T) {
 
 // Without login there is no /k8s and no /auth: the start page and probes only.
 func TestHandlerWithoutLogin(t *testing.T) {
-	h, _, err := handler(config{}, slog.New(slog.DiscardHandler), nil)
+	h, _, _, err := handler(config{}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +318,7 @@ func TestHandlerWithLoginNeedsASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +363,7 @@ func TestSignInLinkIsAcceptedByLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
+	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +402,7 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := metrics.New()
-	h, _, err := handler(cfg, slog.New(slog.DiscardHandler), m)
+	h, _, _, err := handler(cfg, slog.New(slog.DiscardHandler), m)
 	if err != nil {
 		t.Fatal(err)
 	}

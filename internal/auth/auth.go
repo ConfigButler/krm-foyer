@@ -542,9 +542,9 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// logout clears the session cookie, ends the responses the session has open in this
-// process, and answers 204. It needs the same proof as any mutation, so another site
-// cannot sign the user out. Without a session there is nothing to protect: the
+// logout clears the session cookie, ends the responses the session has open, here and on
+// the other pods it tells, and answers 204 without waiting for those. It needs the same
+// proof as any mutation, so another site cannot sign the user out. Without a session there is nothing to protect: the
 // cookie is cleared and the answer is the same. It revokes nothing: a copy of the
 // cookie is a session until it expires (docs/design.md, "Sessions").
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {

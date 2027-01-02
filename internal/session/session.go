@@ -2,7 +2,8 @@
 // token included, is sealed (AES-GCM) into an HttpOnly cookie with keys only krm-foyer
 // holds, so a session survives a restart and krm-foyer stores none. It also decides
 // which requests carry enough proof that the user's own page sent them (CSRF and
-// same-origin checks), and ends the responses a logout leaves open in this process.
+// same-origin checks), and ends the responses a logout leaves open: in this process, and
+// through Config.Ended and EndResponses in the others.
 // docs/design.md, "Login and sessions", is the contract.
 package session
 
@@ -74,6 +75,13 @@ func (s Session) Handle() string {
 	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
+// IsHandle reports whether handle has the shape of a session's Handle.
+func IsHandle(handle string) bool {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(handle)
+	// The length as well: the decoder skips line breaks.
+	return err == nil && len(raw) == sha256.Size && len(handle) == base64.RawURLEncoding.EncodedLen(sha256.Size)
+}
+
 // Config is what a Manager needs.
 type Config struct {
 	// Keys seal and open session cookies.
@@ -86,6 +94,10 @@ type Config struct {
 	AbsoluteTimeout time.Duration
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Ended hears the handle of every live session whose responses a logout, or a login
+	// in the same browser, ended in this process, so that other processes can be told. It
+	// must not block: the user is waiting. Nil tells nobody.
+	Ended func(handle string)
 	// Metrics counts the cookies that name a key not in Keys. Nil leaves it out.
 	Metrics *metrics.Metrics
 }
@@ -96,6 +108,7 @@ type Manager struct {
 	origin   string
 	absolute time.Duration
 	now      func() time.Time
+	ended    func(handle string)
 	metrics  *metrics.Metrics
 	open     openResponses
 }
@@ -116,7 +129,8 @@ func New(cfg Config) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now, metrics: cfg.Metrics}, nil
+	return &Manager{sealer: cfg.Keys.For(SessionCookie), origin: origin, absolute: cfg.AbsoluteTimeout, now: now,
+		ended: cfg.Ended, metrics: cfg.Metrics}, nil
 }
 
 // serializeOrigin turns the configured public URL into the string a browser sends
@@ -140,7 +154,7 @@ func serializeOrigin(raw string) (string, error) {
 // Start begins a session for s after a login, and sets its cookie on w. It always
 // issues a new ID and CSRF token, so a cookie the browser held before login, its own
 // or one planted in it, never becomes the signed-in one; the responses that cookie's
-// session has open in this process are ended. It answers ErrTooLarge, and sets no
+// session has open are ended, as End does. It answers ErrTooLarge, and sets no
 // cookie, when the session does not fit in one.
 func (m *Manager) Start(w http.ResponseWriter, r *http.Request, s Session) error {
 	now := m.now().Truncate(time.Second)
@@ -199,29 +213,47 @@ func (m *Manager) Use(r *http.Request) (Session, error) {
 }
 
 // End clears the browser's session cookie, and ends the responses that r's session
-// has open in this process. It revokes nothing: a copy of the cookie stays a session
-// until it expires, here or on any process with its key.
+// has open in this process; Config.Ended hears of it. It revokes nothing: a copy of the
+// cookie stays a session until it expires, here or on any process with its key.
 func (m *Manager) End(w http.ResponseWriter, r *http.Request) {
 	m.endOpen(r)
 	http.SetCookie(w, cookie("", -1))
 }
 
 // Watch registers a response to s as open until ctx ends, and returns whether s may
-// still be used for it: false once s has expired, or once s has been ended in this
-// process since, by a logout or a login in the same browser. An open response asks
-// it, and is cut short when it says no.
+// still be used for it: false once s has expired, or once its responses have been ended
+// since, by a logout or a login in the same browser, or by EndResponses. An open response
+// asks it, and is cut short when it says no.
 func (m *Manager) Watch(ctx context.Context, s Session) (live func() bool) {
 	ended := m.open.add(ctx, s.Handle())
 	return func() bool { return !ended.Load() && m.now().Before(s.Expires) }
 }
 
-// endOpen ends the open responses of every session r's cookies hold.
+// maxTold is how many sessions of one request Ended hears of. A browser holds one cookie of
+// this name; a request with hundreds is made by hand, and must not become hundreds of notices
+// to every pod.
+const maxTold = 4
+
+// endOpen ends the open responses of every session r's cookies hold, and tells Ended of
+// those that are live, up to maxTold. An expired one has nothing open, here or anywhere.
 func (m *Manager) endOpen(r *http.Request) {
+	told := 0
 	for _, c := range r.CookiesNamed(CookieName) {
 		if s, err := m.unseal(c.Value); err == nil {
 			m.open.end(s.Handle())
+			if m.ended != nil && told < maxTold && m.now().Before(s.Expires) {
+				told++
+				m.ended(s.Handle())
+			}
 		}
 	}
+}
+
+// EndResponses ends the responses open in this process of the session handle names,
+// because another process ended that session's. It does not call Ended: what came from
+// another process is not passed on.
+func (m *Manager) EndResponses(handle string) {
+	m.open.end(handle)
 }
 
 // payload is a session as its cookie holds it. Times are Unix seconds.

@@ -107,7 +107,7 @@ come from krm-stream, not from a reimplementation here.
 | `/auth/login` | Start OIDC authorization-code login with PKCE, state and nonce; `return_to` names a local path to come back to, and `oidc.<name>` gives a configured [login parameter](#login-parameters) for the issuer |
 | `/auth/callback` | Validate the callback and establish a session, then `303` to the return path |
 | `/auth/session` | Return minimal identity/session state and CSRF information, never bearer tokens: `200` with `authenticated`, `issuer`, `subject`, `email`, `displayName`, `groups`, `connector` when configured, `expiresAt`, `csrfToken` and `csrfHeader`, or `401` with `{"authenticated":false}`. See [session claims](#session-claims) |
-| `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses in this process and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
+| `/auth/logout` | CSRF-protected POST that clears the session cookie, ends the session's open responses and answers `204`; it revokes no copy of the cookie ([sessions](#sessions)). The caller then goes where it likes, `/auth/logged-out` by default |
 | `/auth/check` | For an ingress's forward-auth: `200` when the browser is signed in and may make the request the ingress forwards (`X-Forwarded-Method`, with the CSRF rules of `/k8s` for a write), the `401` or `403` `/k8s` would give otherwise, or with `?redirect=true` a `302` to the login for a page load. With `?identity=true` the `200` carries `Krm-Foyer-Identity`, the API server's `userInfo` with the session's `displayName` and `connector`, for a domain backend. With several clusters it names one, `&cluster=<name>`. Never a token. At `/auth/check/<options><page>`, for an ingress such as Envoy that puts a prefix before the page's path, it takes every method, as the browser's. See [the check](auth-check.md#the-check) |
 | `/k8s/api/...` | Proxy core Kubernetes APIs after stripping the API path: `/k8s`, or [another](clusters.md), which may name a cluster |
 | `/k8s/apis/...` | Proxy grouped APIs, including CRDs and aggregated APIs |
@@ -123,7 +123,8 @@ also exist. `/readyz` records successful initial issuer discovery; it is not a l
 check of the issuer, API server or shared-watch permissions.
 
 Metrics are served on a listener of their own (`-metrics-listen`), never on the origin;
-see [metrics](bounds.md#metrics).
+see [metrics](bounds.md#metrics). So are the notices that pods send each other about a
+[logout](#sessions) (`-notice-listen`).
 
 For example, POSTing to
 `/k8s/apis/workspaces.example.com/v1/namespaces/team-a/workspacerequests` creates a
@@ -602,16 +603,18 @@ would succeed without the link its sender relies on.
   cookies or kept on the server. Ask the issuer for fewer claims, not krm-foyer for a
   larger cookie.
 - **Logout** is a CSRF-protected `POST /auth/logout` that clears the cookie and answers
-  204. It ends the responses the session has open in this process, within the
+  204. It ends the responses the session has open, within the
   [session-check interval](bounds.md#the-session-check): a registry of open responses
-  that forgets each when it ends, and holds no session or revocation. It revokes
+  that forgets each when it ends, and holds no session or revocation. A new login in the
+  same browser does the same to the session it replaces. Each process has a registry of
+  its own, and [tells the others](#telling-the-other-pods). Logout revokes
   nothing. A copy of the cookie, taken before, authenticates until the session's end:
   after logout, after another login, after a restart, and on any process with the key.
   A request already in flight when the logout arrives may complete. The frontend closes
   its streams and forgets its session and CSRF token on logout.
 - **One replica**, replaced on update. Sessions and logins in progress survive it; the
-  per-session [bounds](bounds.md) and logout's reach are each process's own. What more
-  replicas take is in [several replicas](several-replicas.md).
+  per-session [bounds](bounds.md) are each process's own. What more replicas still need is
+  [planned](several-replicas.md).
 
 Use a maintained OIDC library. Bind login transactions to the browser; validate issuer,
 audience and callback state; accept only validated local return paths. Issue a new
@@ -646,6 +649,49 @@ cookie to Kubernetes. Pin upstream destinations, verify TLS, bound request/strea
 and avoid credential/body logging. HttpOnly does not prevent malicious same-origin JavaScript
 from making requests as the user.
 
+### Telling the other pods
+
+With `-notice-listen` and `-notice-peers`, the pod that handles a logout, or a new login in
+the same browser, sends a notice to every other pod, which ends what it has open of that
+session. Both flags go together. With neither, which is how the chart installs its one
+replica, nothing listens and nothing is sent.
+
+- **What is sent** is the session's handle and the time. The handle is a hash of the
+  session's ID: nobody can sign in with it. The notice is sealed with a key derived from the
+  session keys for this purpose alone, so only a krm-foyer with the same keys can write or
+  read one, and a session cookie is no notice, nor the other way round. The pods need no
+  certificates for each other, and no permissions in Kubernetes.
+- **Where:** each pod listens on an address of its own for this (`-notice-listen`), never on
+  the origin. It takes `POST /notice` and nothing else, at most 512 bytes, within 5 seconds.
+  A notice that does not open, or is more than a minute old or ahead, ends nothing. Every
+  well-formed request that is refused gets the same empty 404; the log says why.
+- **To whom:** every address that DNS gives for the host in `-notice-peers`, a headless
+  Service that lists the pods, except the pod's own. Plain HTTP.
+- **When:** at once, and again after 30 seconds with a new lookup and a new notice, for a pod
+  that DNS did not list yet or that did not answer. The user does not wait for either. A
+  lookup gets 2 seconds and each pod 3, all at the same time, so one that does not answer
+  delays no other.
+- **A pod that gets a notice does not pass it on.** A repeated or replayed notice ends what
+  that session has open by then, which a copy of the cookie may have opened since the logout.
+  It ends nothing of another session's.
+- **If a notice never arrives,** that pod's responses go on until the session ends, or
+  `-max-response-duration` cuts them. Each failure is
+  [counted](bounds.md#what-is-measured), and the log has a line about them every 10 seconds at most.
+- **It is bounded.** An expired session has nothing open, and its logout sends nothing. However
+  often one session's logout is repeated, it causes one round of notices a second at most, and
+  one second notice. One request tells of 4 sessions; a browser holds one. A pod tells of 1000
+  sessions at once, 500 of them waiting for their second notice, and tells 15 other addresses.
+  What is past that is not sent, and is counted as failed.
+- **Those bounds are not shared out fairly.** Somebody who signs in a thousand times, and keeps
+  signing out of all of those sessions, can keep others' notices from being sent meanwhile. The
+  streams of those others then go on as when a notice never arrives. Their own pod still ends
+  what it has open at once.
+- **A pod that stops** sends the second notices that wait right away, since a pod that starts in
+  the same rollout is one they are for. It listens until its own last stream has ended. All of
+  that fits in the 25 seconds it takes to stop at most.
+- **Pods of two releases tell each other** during a rollout, so a change to the format of a
+  notice takes two releases, as one to a cookie does.
+
 ### Rotating the session keys
 
 krm-foyer reads the keys when it starts, so each step is a change to the Secret and a
@@ -672,13 +718,14 @@ its unexpired cookies good again, so a rollback to an old key is a decision, not
 A session is its cookie, so what ends one is its expiry; logout ends what the browser
 holds and what is open here. The table includes future requirements: refresh does not
 exist yet. Logout, expiry, restart and open-response cancellation are tested on one
-replica, in unit tests and end to end. The [roadmap](roadmap.md#login-and-sessions)
+replica, in unit tests and end to end, and a logout that reaches another process in unit
+tests. The [roadmap](roadmap.md#login-and-sessions)
 tracks the rest.
 
 | Event | Required behavior |
 | --- | --- |
 | Logout | The browser's cookie is cleared before the 204. Nothing is revoked: a copy of the cookie stays a session until its expiry, on this process and any other with the key |
-| Responses and streams open at logout | Those in this process are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. A copy of the cookie may open new ones |
+| Responses and streams open at logout, or at a new login in the same browser | They are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. With [other pods](#telling-the-other-pods), that holds on every pod the first notice reaches; on one that only the second reaches, about 30 seconds later; on one that neither reaches, at `-max-response-duration` or the session's end. A copy of the cookie may open new ones |
 | Restart or replacement, same keys | Established sessions go on, with the same CSRF token and end; open responses end with the process and reconnect. A login in progress is finished by the new process |
 | Keys rotated [in three steps](#rotating-the-session-keys) | Every session and every login in progress goes on, on every pod, throughout |
 | A key removed early | Every session and login in progress it sealed ends at once, for everyone; there is no per-user revocation |

@@ -110,8 +110,25 @@ bugs are here, where they are cheap to find:
   whole session. A restart with the same keys keeps the session, its CSRF token and its
   end; rotation keeps it in every step and ends it when its key goes. Logout and a
   new login end the open responses of that session, and of no other, while a copy of
-  the cookie stays a session: the tests record that limit rather than hide it. A session
+  the cookie stays a session: the tests record that limit rather than hide it. With two
+  processes, real listeners between them and a stand-in for DNS, either one does that for
+  both. A session
   too large for its cookie is refused before a cookie is set.
+- **What pods tell each other** ([internal/peers](../internal/peers)): over real connections,
+  nothing but a genuine notice ends anything. Tried are one that is not sealed, sealed with
+  another deployment's key or for a cookie, a real session cookie, an old one, one from the
+  future, one too large, one changed at every byte, a sealed payload that is not a whole
+  notice, every other method and path, and a body that comes slowly; each gets the same empty
+  answer. A fuzz target states the same from the attacker's side. A replay ends that session's
+  responses alone. For the sender the clock is the test's, so the 30 seconds are checked
+  exactly: a pod the first lookup missed gets the second notice; one that is gone, one that
+  never answers and DNS that fails are counted and logged, and delay neither the logout nor the
+  other pods. 200 logouts at once all arrive, a storm stays within its bounds, and nothing is
+  left running. No notice, log line or metric holds the token, the cookie, the session's ID or
+  handle, or the key. The binary's own wiring ([cmd/krm-foyer](../cmd/krm-foyer)) is tested
+  with two of them: a logout at one aborts a native watch at the other and cancels it at the
+  API server, and the origin has no route for notices. There is no end-to-end spec: the chart
+  runs one pod.
 - **Login parameters and identity** ([internal/auth](../internal/auth),
   [internal/stream](../internal/stream)): the same code forwards two issuers'
   differently named parameters, defaults and values with spaces, `&`, `=`, `%` and
