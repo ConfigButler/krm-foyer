@@ -810,8 +810,8 @@ succeeds.
 included. An answer that says no is an answer, and is not asked for again. A request waits longer than
 that second only for its turn, or because it has to have an answer and there was none (below), and 5
 seconds at most. That is for a pod that has more to do than it has CPU for. Once Valkey is known to be
-down, the whole queue goes on. The one request in 5 minutes that also writes when its session was last used waits for that too, 1 second
-at most.
+down, nobody waits for a turn any more. The one request in 5 minutes that also writes when its session
+was last used waits for that too, 1 second at most.
 
 **Valkey counts as down** once a question fails: at once if the connection is refused, and after that
 second if nothing comes. The one exception is a question without an answer while Valkey has
@@ -825,9 +825,10 @@ still come in; two at worst, if those had every turn.
 **Silence is not taken for an outage at once** by a request that cannot go on without an answer, as its
 session is new to this pod. A pod that just started, and gets hundreds of people at once on a node with
 little CPU, can go without any answer for a second or two while Valkey is well. So in the first 5
-seconds after Valkey went silent, such a request waits until the pod hears from it again, and then asks.
-It gets its 503 when those seconds are over, or its own 5. Whoever comes later gets it at once, and so
-does everybody when Valkey refuses: that is an answer. Nobody gets in by waiting.
+seconds after a silent Valkey counts as down, such a request waits until the pod hears from it again, and
+then asks. It gets its 503 when those seconds are over, or its own 5. Whoever comes later gets it at once,
+and so does everybody who comes when Valkey refuses, as that is an answer: whoever waits by then hears of
+it when the pod tries again, a second or so later. Nobody gets in by waiting.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
 signing in, signing out, here or everywhere, and a pod that starts go as in the table: nobody signs

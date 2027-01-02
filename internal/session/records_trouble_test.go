@@ -533,6 +533,7 @@ func TestAStoreThatIsSilentForAMoment(t *testing.T) {
 			f := newRecorded(t)
 			s := pods{f.running(), f.running()}
 			seen, unseen := s.p.start(t, s.p.user()), s.other.start(t, s.other.bob())
+			newcomer := s.other.start(t, s.other.user())
 			s.p.way.hold()
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()
@@ -548,6 +549,17 @@ func TestAStoreThatIsSilentForAMoment(t *testing.T) {
 			case <-time.After(200 * time.Millisecond):
 			}
 			wantSession(t, "a session it saw, meanwhile", s.p, seen, nil)
+			// Somebody who comes only now has not asked, and waits all the same.
+			comes := make(chan error, 1)
+			go func() {
+				_, err := s.p.m.Lookup(request(http.MethodGet, newcomer).WithContext(ctx))
+				comes <- err
+			}()
+			select {
+			case err := <-comes:
+				t.Fatalf("who came during the silence did not wait: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
 			then := time.Now()
 			test.next(s, unseen, leave)
 			if err := <-answer; !errors.Is(err, test.want) {
@@ -558,6 +570,13 @@ func TestAStoreThatIsSilentForAMoment(t *testing.T) {
 			}
 			if took := time.Since(start); took > patience+500*time.Millisecond {
 				t.Errorf("it waited %v in all", took)
+			}
+			want := test.want
+			if errors.Is(want, ErrNoSession) {
+				want = nil // that was the other's session
+			}
+			if err := <-comes; !errors.Is(err, want) {
+				t.Errorf("who came during the silence got %v, want %v", err, want)
 			}
 			if name != "it stays away" {
 				return
@@ -570,6 +589,38 @@ func TestAStoreThatIsSilentForAMoment(t *testing.T) {
 				t.Errorf("who comes later waits %v", took)
 			}
 		})
+	}
+}
+
+// The store comes back at any moment of a request, over and over: that is no reason to refuse it.
+func TestTheMomentTheStoreIsBack(t *testing.T) {
+	f := newRecorded(t)
+	p, other := f.running(), f.pod()
+	s := other.mustLookup(t, other.start(t, other.user()))
+	rs, until := p.m.records, time.Now().Add(time.Second)
+	var refused, rounds atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for time.Now().Before(until) {
+				if _, err := rs.withoutAskingYet(t.Context(), s, until.Add(patience)); err != nil {
+					refused.Add(1)
+				}
+			}
+		})
+	}
+	for time.Now().Before(until) {
+		rs.mu.Lock()
+		rs.failed(context.DeadlineExceeded, time.Now())
+		rs.mu.Unlock()
+		if !rs.probe(t.Context()) {
+			t.Fatal("the store is not back")
+		}
+		rounds.Add(1)
+	}
+	wg.Wait()
+	if n := refused.Load(); n != 0 {
+		t.Errorf("%d requests were refused in %d returns of the store", n, rounds.Load())
 	}
 }
 

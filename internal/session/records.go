@@ -81,9 +81,9 @@ type records struct {
 	// everywhere is when this process last ended every session of a person, in real time as well.
 	// What was asked before that says nothing any more.
 	everywhere map[sessionstore.Person]time.Time
-	// down is that the store does not answer questions. Requests then do not ask, so they do
-	// not wait for it either: run finds out when it is back. A write that fails never sets it:
-	// a store that takes no writes can still say who is signed in.
+	// down is that the store does not answer questions. Requests then do not ask, so they do not
+	// wait for an answer, but at most for the end of silence: run finds out when it is back. A
+	// write that fails never sets it: a store that takes no writes can still say who is signed in.
 	down bool
 	// silence is set while down, if nothing but silence says so: no answer came in time. A process
 	// that is short of CPU, or a store that is, looks the same for a moment.
@@ -286,7 +286,11 @@ func (rs *records) stream(ctx context.Context, s Session) error {
 func (rs *records) withoutAsking(s Session) (decided bool, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	k := rs.known(s)
+	return rs.withoutQuestion(rs.known(s))
+}
+
+// withoutQuestion is withoutAsking for what is known. rs.mu is held.
+func (rs *records) withoutQuestion(k *known) (decided bool, err error) {
 	if k.ended {
 		return true, ErrNoSession
 	}
@@ -300,14 +304,12 @@ func (rs *records) withoutAsking(s Session) (decided bool, err error) {
 // store's first silence for an answer.
 func (rs *records) withoutAskingYet(ctx context.Context, s Session, until time.Time) (decided bool, err error) {
 	for {
-		decided, err = rs.withoutAsking(s)
-		if !errors.Is(err, ErrUnavailable) {
-			return decided, err
-		}
+		// In one look: the store can be back at any moment, and then the silence is over too.
 		rs.mu.Lock()
+		decided, err = rs.withoutQuestion(rs.known(s))
 		quiet := rs.silence
 		rs.mu.Unlock()
-		if quiet == nil || !quiet.ends(ctx, until) {
+		if !errors.Is(err, ErrUnavailable) || quiet == nil || !quiet.ends(ctx, until) {
 			return decided, err
 		}
 	}

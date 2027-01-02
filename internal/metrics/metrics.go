@@ -239,7 +239,7 @@ func New() *Metrics {
 		storeAsked: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "krm_foyer_session_store_questions_total",
 			Help: "Times krm-foyer asked the session store whether a session is still open, by result: open, ended, " +
-				"failed when there was no answer, or busy when a request or an open answer gave up waiting.",
+				"failed when there was no answer, or busy when a request or an open answer gave up waiting while it was up.",
 		}, []string{"result"}),
 		storeSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "krm_foyer_session_store_question_duration_seconds",
