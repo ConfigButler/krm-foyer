@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.7.0](https://github.com/ConfigButler/krm-foyer/compare/v0.6.0...v0.7.0) (2027-01-02)
+
+
+### Features
+
+* a login that any replica can finish ([#84](https://github.com/ConfigButler/krm-foyer/issues/84)) ([35ce34e](https://github.com/ConfigButler/krm-foyer/commit/35ce34ef0abcbacf2fc3b3e4a419a38a64f557c5))
+* a logout that ends the session, copied cookies too ([#89](https://github.com/ConfigButler/krm-foyer/issues/89)) ([7b1370c](https://github.com/ConfigButler/krm-foyer/commit/7b1370cf77ed56c8c2ebc4bf8ee9a8098cc53db7))
+* a logout that reaches every replica ([#85](https://github.com/ConfigButler/krm-foyer/issues/85)) ([55f9115](https://github.com/ConfigButler/krm-foyer/commit/55f9115c92a0d2eb9f4a86196f59b1558ae0ed7b))
+* an Accept of the page's choice, a change to its own backend, and types for the browser helper ([#94](https://github.com/ConfigButler/krm-foyer/issues/94)) ([330665b](https://github.com/ConfigButler/krm-foyer/commit/330665be75f7f0f080e9a4f8bc5bca01e1a240f6))
+* check what somebody has open as soon as their access changes ([#96](https://github.com/ConfigButler/krm-foyer/issues/96)) ([cc0540a](https://github.com/ConfigButler/krm-foyer/commit/cc0540afd7139ab6e29830d74b58ce768b82ad01))
+* see where you are signed in, and sign out everywhere ([#99](https://github.com/ConfigButler/krm-foyer/issues/99)) ([b33ea27](https://github.com/ConfigButler/krm-foyer/commit/b33ea279c7570d234b28bb46e515d6e401ffe2d0))
+* several replicas in the chart ([#86](https://github.com/ConfigButler/krm-foyer/issues/86)) ([6f5c08f](https://github.com/ConfigButler/krm-foyer/commit/6f5c08fc55ca670f09d1487f2824b2663d8737bc))
+* signing out also ends the token at the API server ([#95](https://github.com/ConfigButler/krm-foyer/issues/95)) ([1a94548](https://github.com/ConfigButler/krm-foyer/commit/1a94548c9386b30f054aecfce24c535858be2a98))
+
+
+### Bug Fixes
+
+* a call to check now ends no shared stream at a very low rate ([#101](https://github.com/ConfigButler/krm-foyer/issues/101)) ([7b69642](https://github.com/ConfigButler/krm-foyer/commit/7b6964290daf1599ec1eff3bf9b6d0425b0e7b41))
+* a rollout leaves no port that leads to a gone pod ([#93](https://github.com/ConfigButler/krm-foyer/issues/93)) ([f5218f6](https://github.com/ConfigButler/krm-foyer/commit/f5218f69529a31d13b6f33c0cddcf233f38a2765))
+* collect garbage before the container's memory limit is reached ([#77](https://github.com/ConfigButler/krm-foyer/issues/77)) ([e826084](https://github.com/ConfigButler/krm-foyer/commit/e826084459b984858c3db637c31cf2871933ff7f))
+
+
+### Documentation
+
+* a plan for running several replicas ([#83](https://github.com/ConfigButler/krm-foyer/issues/83)) ([5621da4](https://github.com/ConfigButler/krm-foyer/commit/5621da4b8f70015e4955f82fd3f2c7cee51f4c93))
+* what 90 rollouts and a lost pod measured, and two replicas recommended ([#103](https://github.com/ConfigButler/krm-foyer/issues/103)) ([1da7b84](https://github.com/ConfigButler/krm-foyer/commit/1da7b849ec1720c6254d341f594e667465c09bd2))
+* what sessions need, and why they go in Valkey ([#88](https://github.com/ConfigButler/krm-foyer/issues/88)) ([8033655](https://github.com/ConfigButler/krm-foyer/commit/8033655201b661b99a87fda43b44755166de9196))
+
+
+### Code Refactoring
+
+* remove the notices between pods ([#92](https://github.com/ConfigButler/krm-foyer/issues/92)) ([f7a0f77](https://github.com/ConfigButler/krm-foyer/commit/f7a0f77d68d10f3d26cd0846b808e6e2389cc033))
+
 ## [0.6.0](https://github.com/ConfigButler/krm-foyer/compare/v0.5.0...v0.6.0) (2027-01-01)
 
 
