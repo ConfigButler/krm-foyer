@@ -158,8 +158,9 @@ func status(code int, reason, message string) http.HandlerFunc {
 }
 
 type foyer struct {
-	url  string
-	logs *lockedLog
+	url     string
+	logs    *lockedLog
+	streams *Streams
 }
 
 // lockedLog keeps what krm-foyer logs, for a test to read while it may still be
@@ -208,7 +209,7 @@ func newFoyer(t *testing.T, api *apiServer, creds gate.Credentials, adjust func(
 	}
 	front := httptest.NewServer(s)
 	t.Cleanup(front.Close)
-	return foyer{url: front.URL, logs: logs}
+	return foyer{url: front.URL, logs: logs, streams: s}
 }
 
 // checkSessionsOften is the newFoyer adjustment of a test that ends a session.

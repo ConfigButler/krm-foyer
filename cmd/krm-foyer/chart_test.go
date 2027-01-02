@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -519,18 +520,7 @@ func TestChartWithATokenWebhook(t *testing.T) {
 	if cfg.webhook == nil || cfg.webhook.listen != ":8444" || cfg.login.store.TokenLifetime != 90*time.Minute {
 		t.Fatalf("arguments %q", r.container(t).Args)
 	}
-	files := map[string]string{} // by the path that is mounted, where it comes from
-	for _, v := range r.deployment.Spec.Template.Spec.Volumes {
-		for _, m := range r.container(t).VolumeMounts {
-			switch {
-			case m.Name != v.Name:
-			case v.Secret != nil && len(v.Secret.Items) == 0:
-				files[m.MountPath+"/tls.crt"], files[m.MountPath+"/tls.key"] = v.Secret.SecretName, v.Secret.SecretName
-			case v.ConfigMap != nil && len(v.ConfigMap.Items) == 1:
-				files[m.MountPath+"/"+v.ConfigMap.Items[0].Path] = v.ConfigMap.Name + "/" + v.ConfigMap.Items[0].Key
-			}
-		}
-	}
+	files := r.files(t)
 	if files[cfg.webhook.tlsCert] != "webhook-tls" || files[cfg.webhook.tlsKey] != "webhook-tls" || files[cfg.webhook.clientCA] != "api-servers/clients.pem" {
 		t.Errorf("the files are %v, and the arguments %+v", files, *cfg.webhook)
 	}
@@ -565,6 +555,62 @@ func TestChartTakesALifetime(t *testing.T) {
 			t.Errorf("%s is %v, want %v", lifetime, got, want)
 		}
 	}
+}
+
+// withCalls are the values that taking calls to check what is open needs.
+var withCalls = []string{"recheck.calls.enabled=true", "recheck.calls.tls.secretName=calls-tls", "recheck.calls.clientCAConfigMap.name=operators"}
+
+// Calls to check what is open are taken only where that is turned on, on a port and a Service of
+// their own. It needs no Valkey.
+func TestChartWithCalls(t *testing.T) {
+	for name, set := range map[string][]string{"off": nil, "in an older release": {"recheck=null"}, "in one that had settings": {"recheck.calls=null", "recheck.interval=40s"}} {
+		r := render(t, nil, set...)
+		if got := parseRendered(t, r).calls; got != nil || len(r.services) != 2 || len(r.container(t).Ports) != 2 {
+			t.Errorf("%s: %+v, %d Services", name, got, len(r.services))
+		}
+	}
+	r := render(t, nil, append(slices.Clone(withCalls), "recheck.calls.clientCAConfigMap.key=clients.pem")...)
+	cfg := parseRendered(t, r)
+	if cfg.calls == nil || cfg.calls.listen != fmt.Sprintf(":%d", containerPort(t, r, "recheck")) {
+		t.Fatalf("arguments %q", r.container(t).Args)
+	}
+	files := r.files(t)
+	if files[cfg.calls.tlsCert] != "calls-tls" || files[cfg.calls.tlsKey] != "calls-tls" || files[cfg.calls.clientCA] != "operators/clients.pem" {
+		t.Errorf("the files are %v, and the arguments %+v", files, *cfg.calls)
+	}
+	leads := 0
+	for _, s := range r.services {
+		for _, p := range s.Spec.Ports {
+			if p.TargetPort.StrVal != "recheck" && p.TargetPort.IntVal != 8445 {
+				continue
+			}
+			leads++
+			if s.Name != "krm-foyer-recheck" || p.Port != 443 || s.Spec.Type != "" && s.Spec.Type != corev1.ServiceTypeClusterIP {
+				t.Errorf("the Service %s is %+v", s.Name, s.Spec)
+			}
+		}
+	}
+	if leads != 1 {
+		t.Errorf("%d Services lead to it", leads)
+	}
+}
+
+// files says for the path of each mounted file what it comes from.
+func (r rendered) files(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{} // by the path that is mounted, where it comes from
+	for _, v := range r.deployment.Spec.Template.Spec.Volumes {
+		for _, m := range r.container(t).VolumeMounts {
+			switch {
+			case m.Name != v.Name:
+			case v.Secret != nil && len(v.Secret.Items) == 0:
+				files[m.MountPath+"/tls.crt"], files[m.MountPath+"/tls.key"] = v.Secret.SecretName, v.Secret.SecretName
+			case v.ConfigMap != nil && len(v.ConfigMap.Items) == 1:
+				files[m.MountPath+"/"+v.ConfigMap.Items[0].Path] = v.ConfigMap.Name + "/" + v.ConfigMap.Items[0].Key
+			}
+		}
+	}
+	return files
 }
 
 // containerPort is the port of the pod that has name.
@@ -661,6 +707,10 @@ func TestChartRefusesValues(t *testing.T) {
 		"a lifetime of nothing":             {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0s"), "tokenLifetime must be a minute at least"},
 		"a lifetime under a minute":         {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=59s"), "tokenLifetime must be a minute at least"},
 		"a lifetime in milliseconds":        {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0h0m900ms"), "tokenLifetime must be a minute at least"},
+		"calls without a certificate":       {append(slices.Clone(withCalls), "recheck.calls.tls.secretName="), "recheck.calls.tls.secretName"},
+		"calls without a client CA":         {append(slices.Clone(withCalls), "recheck.calls.clientCAConfigMap.name="), "recheck.calls.clientCAConfigMap.name"},
+		"calls with the webhook's CA":       {slices.Concat(withWebhook, withCalls, []string{"recheck.calls.clientCAConfigMap.name=api-servers"}), "recheck.calls.clientCAConfigMap"},
+		"calls' misspelt key":               {append(slices.Clone(withCalls), "recheck.calls.clientCA=x"), "clientCA"},
 		"a webhook's misspelt key":          {append(slices.Clone(withWebhook), "tokenWebhook.clientCA=x"), "clientCA"},
 		"no replicas":                       {[]string{"replicaCount=0"}, "/replicaCount"},
 		"fewer than no replicas":            {[]string{"replicaCount=-1"}, "/replicaCount"},
@@ -903,6 +953,8 @@ func TestChartAdmitsOnlyTheIngress(t *testing.T) {
 		"metrics off":          {[]string{"metrics.enabled=false"}, []rule{{8080, ingress}}},
 		"a token webhook":      {withWebhook, []rule{{8080, ingress}, {9090, "null"}, {8444, "null"}}},
 		"a limited webhook":    {append(slices.Clone(withWebhook), "networkPolicy.webhookFrom[0].ipBlock.cidr=10.0.0.0/24"), []rule{{8080, ingress}, {9090, "null"}, {8444, `[{"ipBlock":{"cidr":"10.0.0.0/24"}}]`}}},
+		"calls":                {withCalls, []rule{{8080, ingress}, {9090, "null"}, {8445, "null"}}},
+		"limited calls":        {append(slices.Clone(withCalls), "networkPolicy.recheckFrom[0].podSelector.matchLabels.app=operator"), []rule{{8080, ingress}, {9090, "null"}, {8445, `[{"podSelector":{"matchLabels":{"app":"operator"}}}]`}}},
 		"two replicas":         {append(slices.Clone(withValkey), "replicaCount=2"), []rule{{8080, ingress}, {9090, "null"}}},
 		"other names":          {[]string{"nameOverride=gate", "fullnameOverride=edge"}, []rule{{8080, ingress}, {9090, "null"}}},
 		"turned off with TLS":  {[]string{"tls.secretName=tls", "networkPolicy.enabled=false"}, nil},

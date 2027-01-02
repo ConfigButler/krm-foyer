@@ -40,13 +40,26 @@ func TestNamesAsScraped(t *testing.T) {
 		`krm_foyer_session_store_questions_total{result="open"} 0`,
 		`krm_foyer_session_store_questions_total{result="ended"} 0`,
 		`krm_foyer_session_store_questions_total{result="failed"} 0`,
+		"# TYPE krm_foyer_recheck_calls_total counter",
+		`krm_foyer_recheck_calls_total{result="told"} 0`,
+		`krm_foyer_recheck_calls_total{result="not_told"} 0`,
+		`krm_foyer_recheck_calls_total{result="alone"} 0`,
+		`krm_foyer_recheck_calls_total{result="invalid"} 0`,
+		"# TYPE krm_foyer_recheck_messages_total counter",
+		`krm_foyer_recheck_messages_total{result="taken"} 0`,
+		`krm_foyer_recheck_messages_total{result="refused"} 0`,
+		"# TYPE krm_foyer_recheck_called_checks_total counter",
+		`krm_foyer_recheck_called_checks_total{result="allowed"} 0`,
+		`krm_foyer_recheck_called_checks_total{result="denied"} 0`,
+		`krm_foyer_recheck_called_checks_total{result="error"} 0`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("scrape lacks %q", want)
 		}
 	}
 	// A 0 would say that it is down, or that nothing waits, where there is none.
-	for _, absent := range []string{"krm_foyer_session_store_reachable", "krm_foyer_logouts_waiting", "krm_foyer_logouts_lost_total"} {
+	for _, absent := range []string{"krm_foyer_session_store_reachable", "krm_foyer_logouts_waiting", "krm_foyer_logouts_lost_total",
+		"krm_foyer_recheck_listening", "krm_foyer_recheck_certificate_expiry_timestamp_seconds"} {
 		if strings.Contains(got, absent) {
 			t.Errorf("%s is there without a session store", absent)
 		}
@@ -94,6 +107,11 @@ func TestNamesAsScraped(t *testing.T) {
 	}
 	m.TLSCertificateExpiry(time.Unix(1_800_000_000, 0))
 	m.WebhookCertificateExpiry(time.Unix(1_900_000_000, 0))
+	m.RecheckCall(CallTold)
+	m.RecheckMessage(MessageTaken)
+	m.CalledCheck(ResultDenied)
+	m.RecheckListening(true)
+	m.RecheckCertificateExpiry(time.Unix(1_700_000_000, 0))
 	got = scrape(t, m)
 	for _, want := range []string{
 		"# TYPE krm_foyer_interruptions_total counter",
@@ -157,6 +175,13 @@ func TestNamesAsScraped(t *testing.T) {
 		`krm_foyer_token_webhook_answer_duration_seconds_bucket{le="0.001"} 1`,
 		"# TYPE krm_foyer_token_webhook_certificate_expiry_timestamp_seconds gauge",
 		"krm_foyer_token_webhook_certificate_expiry_timestamp_seconds 1.9e+09",
+		`krm_foyer_recheck_calls_total{result="told"} 1`,
+		`krm_foyer_recheck_messages_total{result="taken"} 1`,
+		`krm_foyer_recheck_called_checks_total{result="denied"} 1`,
+		"# TYPE krm_foyer_recheck_listening gauge",
+		"krm_foyer_recheck_listening 1",
+		"# TYPE krm_foyer_recheck_certificate_expiry_timestamp_seconds gauge",
+		"krm_foyer_recheck_certificate_expiry_timestamp_seconds 1.7e+09",
 		"# TYPE krm_foyer_tls_certificate_expiry_timestamp_seconds gauge",
 		"krm_foyer_tls_certificate_expiry_timestamp_seconds 1.8e+09",
 		`krm_foyer_unknown_key_cookies_total{cookie="session"} 2`,
@@ -198,4 +223,9 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.LogoutsLost(1)
 	m.TokenAnswer(TokenOpen, 1)
 	m.WebhookCertificateExpiry(time.Unix(1, 0))
+	m.RecheckCall(CallTold)
+	m.RecheckMessage(MessageTaken)
+	m.RecheckListening(true)
+	m.CalledCheck(ResultDenied)
+	m.RecheckCertificateExpiry(time.Unix(1, 0))
 }

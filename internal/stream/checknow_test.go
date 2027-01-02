@@ -1,0 +1,212 @@
+package stream
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/ConfigButler/krm-foyer/internal/gate"
+	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
+	"github.com/ConfigButler/krm-foyer/internal/recheck/rechecktest"
+)
+
+// calling is a Checker that takes calls and by itself asks nothing for an hour. It asks the
+// streams of the foyer that has it who somebody is, as krm-foyer does.
+func calling(t *testing.T, api *apiServer, m *metrics.Metrics) (*recheck.Checker, func(foyer)) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(api.Certificate())
+	var streams *Streams
+	c, err := recheck.New(recheck.Config{RootCAs: roots, Interval: time.Hour, DecisionTTL: time.Hour, Metrics: m,
+		WhoIs: func(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential) (string, error) {
+			return streams.Username(ctx, cluster, cred)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, func(f foyer) { streams = f.streams }
+}
+
+// staysOpen checks that nothing comes on s for a while.
+func staysOpen(t *testing.T, s *sse, d time.Duration) {
+	t.Helper()
+	got := make(chan event, 1)
+	go func() {
+		if e, err := s.next(); err == nil {
+			got <- e
+		} else if !errors.Is(err, context.Canceled) {
+			got <- event{Type: err.Error()}
+		}
+	}()
+	select {
+	case e := <-got:
+		t.Errorf("a stream that should go on got %+v", e)
+	case <-time.After(d):
+	}
+}
+
+func wantForbidden(t *testing.T, s *sse) {
+	t.Helper()
+	start := time.Now()
+	e, err := s.next()
+	if err != nil || e.Type != "error" || e.Code != "FORBIDDEN" || !e.Terminal {
+		t.Errorf("%+v, %v; want a terminal FORBIDDEN", e, err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("it took %v", took)
+	}
+}
+
+// A call about somebody at one cluster ends their streams there, if the API server says so. Their
+// name is what that cluster calls them, and the other cluster is not even asked.
+func TestACallIsAboutOneCluster(t *testing.T) {
+	front := newClusterFront(t)
+	c, connect := calling(t, front.apiServer, nil)
+	f := newFoyer(t, front.apiServer, byHeader{}, func(cfg *Config, _ *gate.Config) { cfg.API, cfg.Recheck = front.api(t), c })
+	connect(f)
+	at := func(cluster, token string) *sse {
+		s := f.open(t.Context(), t, notes+"&target="+cluster, as(token))
+		s.until(t, "synced")
+		return s
+	}
+	leaving, elsewhere, other := at("team-a", userToken), at("team-b", userToken), at("team-a", otherToken)
+	time.Sleep(1500 * time.Millisecond) // until their names are known
+	for _, reviews := range front.reviews {
+		reviews.Allow(func(r rechecktest.Review) bool { return r.Token != userToken })
+	}
+	c.CheckNow("team-a", "team-b:"+userToken) // the other cluster's name for them
+	c.CheckNow("team-a", userToken)
+	time.Sleep(200 * time.Millisecond)
+	if n := len(front.reviews["team-a"].Asked()); n != 0 {
+		t.Errorf("%d reviews because of names that are nobody's there", n)
+	}
+	c.CheckNow("team-a", "team-a:"+userToken)
+	wantForbidden(t, leaving)
+	staysOpen(t, elsewhere, time.Second)
+	for _, r := range front.reviews["team-a"].Asked() {
+		if r.Token != userToken {
+			t.Error("somebody else was asked about")
+		}
+	}
+	if n := len(front.reviews["team-b"].Asked()); n != 0 {
+		t.Errorf("%d reviews at the other cluster", n)
+	}
+
+	// And the cluster alone is about everybody there.
+	front.reviews["team-a"].Allow(func(rechecktest.Review) bool { return false })
+	c.CheckNow("team-a", "")
+	wantForbidden(t, other)
+	front.noStrays(t)
+}
+
+// A call that comes while a stream is being opened is about it: the watch may have been let in
+// before the change.
+func TestACallDuringTheOpeningOfAStream(t *testing.T) {
+	reviews, arrived, release := &rechecktest.Reviews{}, make(chan struct{}), make(chan struct{})
+	api := newAPIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if reviews.Serve(w, r) {
+			return
+		}
+		close(arrived)
+		<-release
+		snapshot(w, r)
+	})
+	c, _ := calling(t, api, nil)
+	f := newFoyer(t, api, credentials{token: userToken}, func(cfg *Config, _ *gate.Config) { cfg.Recheck = c })
+	opened := make(chan *sse, 1)
+	go func() { opened <- f.open(t.Context(), t, notes, nil) }()
+	<-arrived
+	reviews.Allow(func(rechecktest.Review) bool { return false })
+	c.CheckNow("", "alice")
+	close(release)
+	s := <-opened
+	start := time.Now()
+	for {
+		e, err := s.next()
+		if err != nil {
+			t.Fatalf("the stream ended in %v", err)
+		}
+		if e.Code == "FORBIDDEN" {
+			break
+		}
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("it took %v", took)
+	}
+}
+
+// A shared stream is asked about in its own way, by the identity that holds its watch, and a call
+// reaches it all the same: nothing that was answered before the call lets it go on, or lets
+// another one be opened.
+func TestACallReachesSharedStreams(t *testing.T) {
+	api, m := newSharedAPI(t), metrics.New()
+	c, connect := calling(t, api.apiServer, m)
+	f := sharedFoyer(t, api, byHeader{}, m, time.Hour, func(cfg *Config) { cfg.Recheck = c })
+	connect(f)
+	alice, bob := f.open(t.Context(), t, notes, as(userToken)), f.open(t.Context(), t, notes, as(otherToken))
+	alice.until(t, "synced")
+	bob.until(t, "synced")
+	time.Sleep(1500 * time.Millisecond)
+	before := len(api.subjectReviews())
+	api.allow("oidc:bob@example.com", false)
+	c.CheckNow("", "oidc:bob@example.com")
+	wantForbidden(t, bob)
+	if s := f.open(t.Context(), t, notes, as(otherToken)); s != nil {
+		if e, err := s.next(); err != nil || e.Code != "FORBIDDEN" {
+			t.Errorf("bob opens it again on an answer from before: %+v, %v", e, err)
+		}
+	}
+	staysOpen(t, alice, 1200*time.Millisecond)
+	for _, r := range api.subjectReviews()[before:] {
+		if r.User != "oidc:bob@example.com" {
+			t.Errorf("a review about %s, who was not named", r.User)
+		}
+	}
+	if got := gauge(t, m, `krm_foyer_recheck_called_checks_total{result="denied"}`); got != "1" {
+		t.Errorf("%s checks because of a call say denied, want 1", got)
+	}
+}
+
+// Every check of a shared stream is a request of the one identity that asks for all of them, and
+// one that waits too long for its turn ends its stream. So a call about many of them takes half of
+// the turns at most, and leaves the others for who opens a stream.
+func TestACallAboutManySharedStreams(t *testing.T) {
+	api, m := newSharedAPI(t), metrics.New()
+	c, connect := calling(t, api.apiServer, m)
+	const qps, many = 20, 40
+	f := sharedFoyer(t, api, byHeader{}, m, time.Hour, func(cfg *Config) { cfg.Recheck, cfg.Shared.QPS = c, qps })
+	connect(f)
+	// A name of its own for each, so that no two have the same question.
+	go func() { // more requests end than it has room for
+		for {
+			select {
+			case <-api.ended:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	for i := range many {
+		f.open(t.Context(), t, notes+"&name=n"+strconv.Itoa(i), as([]string{userToken, otherToken}[i%2])).until(t, "synced")
+	}
+	time.Sleep(2 * time.Second) // so that there are turns left to take
+	before := len(api.subjectReviews())
+	start := time.Now()
+	c.CheckNow("", "")
+	time.Sleep(time.Second)
+	if n := len(api.subjectReviews()) - before; n == 0 || n > int(qps/2*time.Since(start).Seconds())+qps+2 {
+		t.Errorf("%d reviews in %v, want some, and half of %d a second after the first %d", n, time.Since(start), qps, qps)
+	}
+	if got := gauge(t, m, `krm_foyer_recheck_called_checks_total{result="error"}`); got != "0" {
+		t.Errorf("%s checks got no answer", got)
+	}
+	if got := gauge(t, m, "krm_foyer_streams_open"); got != strconv.Itoa(many) {
+		t.Errorf("%s streams are open, want all %d", got, many)
+	}
+}
