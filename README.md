@@ -140,7 +140,9 @@ documents above explain them: [login parameters and session claims](docs/design.
 
 With `-valkey-address` and `-valkey-password-file`, krm-foyer records the open sessions in
 [Valkey](docs/session-store.md), and a logout ends one everywhere, for a copy of its cookie too. Without
-them it stores nothing. [Several replicas](docs/several-replicas.md) need it.
+them it stores nothing. [Several replicas](docs/several-replicas.md) need it. On top of that,
+`-webhook-listen` has signing out [end the token at the API server too](docs/token-webhook.md), and
+`kubectl`'s with it.
 
 With `-tls-cert-file` and `-tls-key-file` krm-foyer serves TLS, and a
 [renewed certificate](docs/ingress.md#a-renewed-certificate) without a restart. CA bundles, the

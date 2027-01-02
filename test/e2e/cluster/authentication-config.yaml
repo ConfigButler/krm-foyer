@@ -77,6 +77,9 @@ CA_PEM
       # the string "true", and expects 401 for each.
       - expression: "has(claims.email_verified) && type(claims.email_verified) == bool && claims.email_verified"
         message: "email_verified must be the boolean true"
+      # krm-foyer's token webhook remembers a sign-out for a day (docs/token-webhook.md).
+      - expression: "has(claims.iat) && int(claims.exp) - int(claims.iat) <= 86400"
+        message: "the token lasts longer than krm-foyer's tokenLifetime, or does not say when it was issued"
     userValidationRules: &userValidationRules
       - expression: "!user.username.startsWith('system:')"
         message: "username must not use the Kubernetes system: prefix"

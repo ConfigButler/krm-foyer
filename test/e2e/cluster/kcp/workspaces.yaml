@@ -26,6 +26,9 @@ spec:
         # With an expression that reads claims.email, kcp wants one about email_verified too.
         - expression: "has(claims.email_verified) && type(claims.email_verified) == bool && claims.email_verified"
           message: "email_verified must be the boolean true"
+        # As long as krm-foyer's token webhook remembers a sign-out (docs/token-webhook.md).
+        - expression: "has(claims.iat) && int(claims.exp) - int(claims.iat) <= 86400"
+          message: "the token lasts longer than krm-foyer's tokenLifetime, or does not say when it was issued"
       claimMappings:
         # A prefix per client, and none for a client that is neither, which refuses the token.
         username:

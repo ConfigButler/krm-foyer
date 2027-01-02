@@ -127,7 +127,8 @@ also exist. `/readyz` records that the issuer was discovered once, and, with
 of the API server or shared-watch permissions.
 
 Metrics are served on a listener of their own (`-metrics-listen`), never on the origin;
-see [metrics](bounds.md#metrics).
+see [metrics](bounds.md#metrics). So is the [webhook for API servers](#ended-tokens-at-the-api-server)
+(`-webhook-listen`).
 
 For example, POSTing to
 `/k8s/apis/workspaces.example.com/v1/namespaces/team-a/workspacerequests` creates a
@@ -679,6 +680,8 @@ person, an index of their open sessions, and a record for each:
 | `<prefix>:{<person>}:sessions` | The handles of the sessions, sorted by when they end |
 | `<prefix>:{<person>}:session:<handle>` | Sealed: when the session began, ends, and was last used, and the browser and system, such as "Firefox on Linux" |
 
+With the token webhook there are [a few more](#ended-tokens-at-the-api-server).
+
 - **The person** is a SHA-256 hash of the issuer and the subject. Nobody reads a name in it, but
   somebody who knows both can work out the hash, and then see how many sessions that person has
   and when they end.
@@ -800,8 +803,8 @@ copy of the cookie goes on working there, until Valkey takes writes again or the
   *removal* of one, such as the last second before a crash, that session is back. So it must write
   to disk at once (`appendfsync always`), and must not make room by removing keys
   (`maxmemory-policy noeviction`).
-- **A token that somebody took from elsewhere.** krm-foyer ends sessions, not
-  [tokens](#session-lifecycle).
+- **A token that somebody took from elsewhere,** unless the API server
+  [asks krm-foyer about it](#ended-tokens-at-the-api-server).
 - **A session that no browser shows.** Two logins that finish at the same moment in one browser both
   stay open, and a login that Valkey answers too late can leave a record that nobody has a cookie
   for. Both count as sessions of that person until they are ended or expire.
@@ -850,11 +853,89 @@ everywhere. It works for every application on the origin.
   Asking for everywhere is a 501. `sessionsRecorded` in `/auth/session` says it in advance.
 - **The issuer's own session goes on.** So signing in again may not ask for a password. The page
   says that too.
-- **So does a token that another client keeps,** such as `kubectl` on somebody's disk. krm-foyer did
-  not hand it out and cannot end it. It works until it expires, and the client may renew it.
+- **So does a token that another client keeps,** such as `kubectl` on somebody's disk, and the page says
+  so. It works until it expires, and the client may renew it. If the API server
+  [asks krm-foyer about tokens](#ended-tokens-at-the-api-server), signing out everywhere ends those too. The
+  list then has these programs as well, and the page says how `kubectl` signs in again.
 - **The forms answer with a page,** never with a redirect to one: anybody can make a link to a
   page that says "you are signed out everywhere". Anybody can link to `/auth/logged-out` too, so
   it looks whether the browser is signed in, and says so if it is.
+
+### Ended tokens at the API server
+
+With `-webhook-listen` (chart: `tokenWebhook`), krm-foyer is also an authorization webhook: the API server
+asks it about each request whether the token was ended, before it asks RBAC. Signing out of a session then
+ends that session's token at the API server too, for whoever has a copy. Signing out everywhere ends every
+token of that person from before, those of `kubectl` included. [Signing out at the API server
+too](token-webhook.md) says how to run it, and what it does not end. It needs [Valkey](#sessions-in-valkey).
+
+**It never gives access.** One function writes the answer, a `SubjectAccessReview`, and `"allowed":false` is
+a fixed part of it. What it can add is `"denied":true`. Without that the API server goes on to RBAC, and
+decides as if krm-foyer were not there. So access stays the API server's decision.
+
+**Who may ask:** whoever has a client certificate of the one CA that is configured for it. The listener has a
+port of its own, and is never the origin's. krm-foyer does not start with half of the configuration.
+
+**Which token** a question is about comes from the user's `extra`, which the API server fills in from the
+signed token:
+
+| Key | From | |
+| --- | --- | --- |
+| `configbutler.ai/token/issuer`, `configbutler.ai/token/subject` | `iss`, `sub` | The person. Required |
+| `configbutler.ai/token/issued-at` | `iat`, in whole seconds | Required |
+| `configbutler.ai/token/client` | `azp` or `aud` | For the list, and to name a token without `jti` |
+| `authentication.kubernetes.io/credential-id` | `jti`, by Kubernetes itself | Names the token |
+
+**The answer:**
+
+| | |
+| --- | --- |
+| No key that starts with `configbutler.ai/token/`: an administrator, a node, a controller | No opinion, at once, and without asking Valkey |
+| The token was ended | Denied |
+| It cannot be known: the token is older than `-webhook-token-lifetime`, or was issued before Valkey's record of tokens begins, and no open session has it | Denied |
+| Valkey cannot be asked, and this pod did not hear from it in the last 10 minutes that the token is open | Denied. It may be another answer in a moment |
+| A key that is missing, has no or several values, or is written in other letters; a question that is too long or cannot be read | Denied, and the log says what is wrong, without the token's data |
+| Anything else | No opinion |
+
+- **There is always an answer, and within a second,** Valkey included. kcp lets a token through when its
+  webhook fails, and has everybody wait for one that is slow.
+- **It is as with a session:** a question is never answered with what Valkey said before the question came,
+  and a pod that has once heard that a token ended refuses it from then on.
+
+**What is stored,** per person, in the same step that ends the sessions. A token's name is a hash of its
+`jti`, or without one of its client and its time of issue:
+
+| Key | Value | Kept |
+| --- | --- | --- |
+| `<prefix>:{<person>}:tokens-open` | The names of the tokens of open sessions | Each until its token expires |
+| `<prefix>:{<person>}:tokens-seen` | The names of other tokens that the API server asked about | The same |
+| `<prefix>:{<person>}:tokens-ended` | The names of ended tokens | The same |
+| `<prefix>:{<person>}:tokens-upto` | T: whatever was issued until then has ended | `-webhook-token-lifetime`, and 20 seconds |
+| `<prefix>:{<person>}:clients` | Sealed, for the list: client, time of issue and of last use, of 20 tokens at most | Until the last expires |
+| `<prefix>:tokens-since` | When this record of tokens began | For good |
+
+- **Signing out of a session** moves its token to the ended ones. **Signing out everywhere** moves all the
+  open and seen ones there, and sets T to now.
+- **Two clocks.** T is from krm-foyer's clock, and a token's time of issue from the issuer's. So T is 5
+  seconds ahead: a token from just before is then ended too, if the issuer's clock is ahead by no more than
+  that. And a token of an open session goes before T. So who signs in again in the browser is in at once,
+  whatever the clocks say. Who does so with `kubectl` has to wait for those 5 seconds, or 10 if the issuer's
+  clock is 5 behind. A token that the API server asked about before is ended by its name, whatever its time.
+- **Nothing has to be kept for longer than a token can last.** `-webhook-token-lifetime` says how long that
+  is, 24 hours by default, as Dex has it. An older token is refused for its age. Raising it later can bring
+  a token back that was ended longer ago than the old value.
+- **A Valkey that lost its data** has a new `tokens-since`. Tokens from before it are denied: everybody signs
+  in again, and no ended token comes back.
+
+**krm-foyer's own requests pass the same webhook.** They go out with the user's token, so after signing out
+the API server can refuse one before krm-foyer itself [looks again](bounds.md#the-session-check). A 403 on
+an open stream, or to a [recheck](bounds.md#the-recheck), therefore has krm-foyer look whether the session
+or its token has ended. If so, the stream ends as it does for a token that is no longer good,
+`UNAUTHENTICATED`, and not with `FORBIDDEN`, which says that somebody may not.
+
+**What stays open:** a client with a refresh token gets a new one; a watch that `kubectl` has open goes on;
+the API server keeps an answer for as long as it is told to; on kcp, an ended token is good again while no
+krm-foyer answers. And whoever can write to Valkey can remove what says that a token ended.
 
 ### Rotating the session keys
 
@@ -919,9 +1000,9 @@ refused. Elsewhere the documented bound is the absolute session expiry. Operator
 need a tighter one shorten the token lifetime or the absolute expiry, or choose an issuer
 that checks the account on every refresh.
 
-Ending a session does not revoke tokens: not the one in the cookie, which nobody but krm-foyer
+By itself, ending a session does not revoke tokens: not the one in the cookie, which nobody but krm-foyer
 can read, and not those the issuer handed to other clients. The API server accepts a token until
-it expires. Nor does it undo writes Kubernetes already accepted.
+it expires, unless it [asks krm-foyer](#ended-tokens-at-the-api-server). Nor does it undo writes Kubernetes already accepted.
 
 ## Streams and editing
 
@@ -950,7 +1031,7 @@ classification independently of which browser connector reads it:
 
 | The API server answers the watch, at opening or on the open watch, with | The browser receives |
 | --- | --- |
-| 403 | `FORBIDDEN`, terminal, with Kubernetes' own message |
+| 403 | `FORBIDDEN`, terminal, with Kubernetes' own message. Or `UNAUTHENTICATED`, if the user [has signed out](#ended-tokens-at-the-api-server) |
 | 401 | `UNAUTHENTICATED`, terminal |
 | 404 | `SCOPE_INVALID`, terminal: the resource is not served |
 | 400 or 422 | `SCOPE_INVALID`, terminal, with Kubernetes' message |

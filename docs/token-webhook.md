@@ -1,0 +1,279 @@
+# Signing out at the API server too
+
+Signing out of krm-foyer ends a session, and the API server knows nothing of it. Whoever has a copy of
+the token can use it until it expires, and so can `kubectl` with a token of its own. With the token
+webhook, **the API server asks krm-foyer about each request whether its token was ended**, before it asks
+RBAC. So signing out here also ends this session's token, and signing out everywhere ends every token of
+that person, `kubectl`'s too.
+
+krm-foyer can only take access away. It answers "denied" or "no opinion", and has no way to say
+"allowed": after "no opinion", RBAC decides as without it.
+
+This page is for whoever runs the API server. [The design](design.md#ended-tokens-at-the-api-server) is
+the contract. It works with Kubernetes and with kcp, and the e2e suite runs both, with the files that this
+page shows. Most managed clusters do not let you configure what it needs: the authentication and the
+authorization of the API server.
+
+## What people notice
+
+- **After signing out everywhere, `kubectl` says `Forbidden`.** It goes on with the token that it saved,
+  and does not notice that it has to sign in again. People have to make it forget the token. With the
+  kubelogin plugin that is `kubectl oidc-login clean`. The page after signing out says so.
+- **For 5 seconds after signing out everywhere, a new sign-in with `kubectl` is refused too,** and for up
+  to 10 if the issuer's clock is behind. Signing in again in the browser works at once.
+- **The [list of sessions](design.md#your-own-sessions) shows `kubectl`**, and any other program with a
+  token of that person: since when, and when it was last used.
+
+## What it does not end
+
+- **A program with a refresh token gets itself a new token,** without asking anybody, and that one is
+  good. `kubectl` does so if its plugin asks the issuer for `offline_access`. Ending a refresh token is the
+  issuer's to do. Do not ask for `offline_access` if signing out has to hold.
+- **What is open already.** The API server asks when a request starts. A `kubectl get --watch` or
+  `kubectl exec` goes on until it ends by itself. What is open through krm-foyer ends within seconds.
+- **Tokens that are not from your issuer:** service accounts and client certificates. The API server does
+  not ask about them.
+- **For some seconds, the token itself.** The API server keeps an answer, for 5 seconds as configured
+  below, and Kubernetes keeps what it decided about an impersonation for 10.
+
+## When krm-foyer does not answer
+
+It answers within a second, whatever happens, also when Valkey hangs. If all of its pods are gone:
+
+| | Kubernetes, as configured below | kcp |
+| --- | --- | --- |
+| Administrators with a certificate, controllers, nodes, service accounts | Go on. They are never asked about | Go on. They are asked about, and a krm-foyer that is gone is not waited for |
+| People with a token from your issuer | **Are refused,** with a 500, until it is back | Go on |
+| A token that was ended | Is refused | **Is let in again**, if RBAC allows it, until krm-foyer is back. kcp has no setting for that |
+
+`failurePolicy: NoOpinion` makes Kubernetes do as kcp does. It is a choice between people who cannot work
+while krm-foyer is away, and ended tokens that work meanwhile. Either way, run
+[two pods](several-replicas.md), and keep an administrator's certificate.
+
+**When krm-foyer answers, and cannot ask Valkey:** a token that this pod last saw open less than 10
+minutes ago goes on, as [a session does](design.md#sessions-in-valkey). Any other is denied.
+
+## Setting it up
+
+You need krm-foyer with [Valkey](session-store.md), and for the order of things:
+
+1. Make the certificates, and turn the webhook on in krm-foyer.
+2. Have the API server say which token it is about.
+3. Have it ask krm-foyer.
+
+**With step 3, people may have to sign in again once.** krm-foyer does not know what happened to tokens
+from before step 1, so it denies them. Sessions of krm-foyer's own go on if they began after step 1. Wait
+one lifetime of a token between 1 and 3, and nobody notices.
+
+### 1. krm-foyer
+
+**Whoever can ask the webhook can find out whether somebody's token was ended,** and can put programs
+in their list. So it has a listener of its own, which takes client certificates of one CA only. Use a CA
+for nothing but this, and give no certificate of it to anybody else. Never use the cluster's own CA: every
+node and every administrator has a certificate of that one.
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=krm-foyer API servers" \
+  -keyout client-ca.key -out client-ca.crt
+openssl req -newkey rsa:2048 -nodes -subj "/CN=api-server" -keyout api-server.key -out api-server.csr
+openssl x509 -req -in api-server.csr -CA client-ca.crt -CAkey client-ca.key -CAcreateserial -days 365 \
+  -extfile <(printf 'extendedKeyUsage=clientAuth') -out api-server.crt
+kubectl -n krm-foyer create configmap krm-foyer-webhook-client-ca --from-file=ca.crt=client-ca.crt
+```
+
+The certificate that krm-foyer serves, for `krm-foyer-webhook.krm-foyer.svc`, can come from any CA, such
+as cert-manager's:
+
+```bash
+kubectl -n krm-foyer create secret tls krm-foyer-webhook-tls --cert webhook.crt --key webhook.key
+```
+
+```yaml
+tokenWebhook:
+  enabled: true
+  tls: { secretName: krm-foyer-webhook-tls }
+  clientCAConfigMap: { name: krm-foyer-webhook-client-ca }
+  tokenLifetime: 24h
+  service: { clusterIP: 10.43.0.213 }
+```
+
+- **`tokenLifetime` is how long your issuer's ID tokens last,** at most. Dex's last 24 hours unless told
+  otherwise. krm-foyer remembers a sign-out for that long, and denies a token that is older. If yours last
+  longer, people are signed out early. Have the API server hold the issuer to it, in step 2.
+- **`clusterIP`** is for Kubernetes, whose API server mostly cannot resolve the names of Services. Choose a
+  free address at the start of your Service range. kcp in the cluster uses the name.
+
+### 2. The API server says which token
+
+In the [authentication configuration](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#using-authentication-configuration),
+at your issuer's entry, beside the username and the groups:
+
+```yaml
+claimMappings:
+  extra:
+    - key: configbutler.ai/token/issuer
+      valueExpression: claims.iss
+    - key: configbutler.ai/token/subject
+      valueExpression: claims.?sub.orValue('')
+    - key: configbutler.ai/token/client
+      valueExpression: >-
+        (has(claims.azp) ? (type(claims.azp) == string && claims.azp in (type(claims.aud) == string ? [claims.aud] : claims.aud) ? claims.azp : '') : (type(claims.aud) == string ? claims.aud : size(claims.aud) == 1 ? claims.aud[0] : ''))
+    - key: configbutler.ai/token/issued-at
+      valueExpression: "has(claims.iat) ? string(int(claims.iat)) : ''"
+claimValidationRules:
+  - expression: "has(claims.iat) && int(claims.exp) - int(claims.iat) <= 86400"
+    message: "the token lasts longer than krm-foyer's tokenLifetime, or does not say when it was issued"
+```
+
+- **`client` is who the token was issued to:** `azp`, if it is among the audiences, and otherwise the only
+  audience. It is the name in the list.
+- **The token's own ID** comes from Kubernetes itself, from the `jti` claim. Dex sets it. Without one,
+  `client` and the time name the token, and two that one client got in the same second end together.
+- **Only who may impersonate can make these up.** The API server first asks about the token they came
+  with. So give nobody the right to impersonate `userextras` who should not have it.
+
+For kcp, the same lines go into the `WorkspaceAuthenticationConfiguration` of each workspace type
+([the fixture's](../test/e2e/cluster/kcp/workspaces.yaml)). In a workspace without them no token ends.
+
+### 3. Kubernetes asks krm-foyer
+
+Two files on the control plane. How to ask, a kubeconfig for `--authorization-config` to name, readable by
+the API server alone, as it holds a private key:
+
+```yaml
+apiVersion: v1
+kind: Config
+clusters:
+  - name: krm-foyer
+    cluster:
+      server: https://10.43.0.213/authorize
+      tls-server-name: krm-foyer-webhook.krm-foyer.svc
+      certificate-authority: /etc/kubernetes/krm-foyer/ca.crt   # of krm-foyer's certificate
+users:
+  - name: api-server
+    user:
+      client-certificate: /etc/kubernetes/krm-foyer/api-server.crt
+      client-key: /etc/kubernetes/krm-foyer/api-server.key
+contexts:
+  - name: krm-foyer
+    context: { cluster: krm-foyer, user: api-server }
+current-context: krm-foyer
+```
+
+And the order of authorizers, for `--authorization-config`, which takes the place of
+`--authorization-mode`:
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+  - type: Webhook
+    name: krm-foyer
+    webhook:
+      connectionInfo:
+        type: KubeConfigFile
+        kubeConfigFile: /etc/kubernetes/krm-foyer/webhook.kubeconfig
+      subjectAccessReviewVersion: v1
+      matchConditionSubjectAccessReviewVersion: v1
+      timeout: 3s
+      failurePolicy: Deny
+      unauthorizedTTL: 5s
+      authorizedTTL: 5s
+      matchConditions:
+        - expression: "has(request.extra) && 'configbutler.ai/token/issuer' in request.extra"
+  - type: Node
+    name: node
+  - type: RBAC
+    name: rbac
+```
+
+- **krm-foyer comes first.** After RBAC it would not be asked about anything that RBAC allows.
+- **`matchConditions` keeps the cluster going without krm-foyer.** Without it, controllers and nodes would
+  wait for krm-foyer too, which itself needs them to start.
+- **`unauthorizedTTL` is how long an ended token goes on.** The default is 30 seconds.
+- **The API server reads a changed file by itself,** within a minute or so. The flag needs a restart.
+
+### 3. kcp asks krm-foyer
+
+With [kcp-operator](https://github.com/kcp-dev/kcp-operator): a Secret with that kubeconfig, its
+certificates inside it (`certificate-authority-data` and so on) and
+`server: https://krm-foyer-webhook.krm-foyer.svc/authorize`, and in the `RootShard` and every `Shard`:
+
+```bash
+kubectl -n kcp create secret generic krm-foyer-webhook --from-file=kubeconfig=webhook.kubeconfig
+```
+
+```yaml
+spec:
+  authorization:
+    order: [Webhook, RBAC]
+    webhook:
+      configSecretName: krm-foyer-webhook
+      version: v1
+      cacheUnauthorizedTTL: 5s
+```
+
+Without the operator these are `--authorization-order=Webhook,RBAC`,
+`--authorization-webhook-config-file`, `--authorization-webhook-version=v1` and
+`--authorization-webhook-cache-unauthorized-ttl=5s`.
+
+- **The order is not kcp's default.** With RBAC first, krm-foyer is asked only about what RBAC refuses.
+- **kcp asks about everybody,** its own controllers too: it has no `matchConditions`. krm-foyer answers
+  those at once, without asking Valkey. kcp waits up to 30 seconds for a webhook that is slow, for
+  everybody. So put nothing between the two that can hang, and keep them near each other.
+
+### An API server outside the cluster's network
+
+It needs a way to the Service `<release>-webhook`: `tokenWebhook.service.type: NodePort` or `LoadBalancer`,
+with `tls-server-name` for the name in the certificate. Anybody who can connect still needs a client
+certificate. Pass TLS through: an ingress that ends it would have to be trusted with everybody's answers.
+Allow only the API servers' addresses:
+
+```yaml
+networkPolicy:
+  webhookFrom:
+    - ipBlock: { cidr: 192.0.2.10/32 }
+```
+
+An API server on a control-plane node connects with the address of its node, and many network plugins
+see that as another one. So try it before you rely on that list.
+
+## Is it working?
+
+```bash
+kubectl auth whoami   # as a person: the four configbutler.ai/token keys are there
+```
+
+Then sign out everywhere, and try again after 5 seconds: `Forbidden`, and on Kubernetes with the reason.
+krm-foyer's [metrics](bounds.md#what-is-measured) show what it answered:
+
+- **`krm_foyer_token_webhook_answers_total`** by `result`. If it stays at 0, nobody asks. `invalid` means
+  that step 2 is not as above, and krm-foyer's log says what is missing. `unaccounted` is a token from
+  before step 1, or an older one than `tokenLifetime`.
+- **`unknown`** is Valkey that cannot be asked. Alert on it, and on
+  [`krm_foyer_session_store_reachable`](bounds.md#reading-them).
+- **Renew both certificates in time.** When the API server's own expires, krm-foyer no longer lets it ask,
+  and that is the table above. krm-foyer's is in
+  `krm_foyer_token_webhook_certificate_expiry_timestamp_seconds`, and a renewed one is used without a
+  restart. So is a changed client CA: to replace it, put both in the ConfigMap for a while.
+
+**The clocks** of krm-foyer and the issuer may differ by 5 seconds. With more, a token that was issued just
+before signing out everywhere can go on, if the webhook never saw it. Use NTP.
+
+## What is tested
+
+Each of these is a [spec](../test/e2e/foyer_webhook_test.go), by its name, and K1 to K6, K8 and A9 run on
+Kubernetes and on kcp:
+
+| | |
+| --- | --- |
+| K1 | After signing out everywhere, the API server refuses every token that person had, `kubectl`'s too, within 15 seconds |
+| K2 | After signing out of one session, it refuses that session's token, and no other |
+| K3 | Signing in again works at once |
+| K4 | The list shows `kubectl`, since when, and when it was last used |
+| K5 | The webhook never gives access |
+| K6 | All of it holds on Kubernetes and on kcp |
+| K7 | Without krm-foyer, administrators and the cluster's own parts go on |
+| K8 | Only API servers can ask |
+| K10 | It adds less than 5 ms to 95 of 100 requests |
+| A9 | Who may impersonate can make up whose token it is, and it does not help them once their own has ended |

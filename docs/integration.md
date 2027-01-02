@@ -256,6 +256,11 @@ everything the page held in memory. So:
   that it is done nor that it is not. A krm-foyer from before this call does not export it, and a page
   that imports it does not start there. So upgrade krm-foyer first.
 
+With [the token webhook](token-webhook.md), signing out everywhere also ends the tokens of `kubectl` and
+other programs, and the answer of `/auth/sessions` has them in `clients`: `name`, `signedInAt` and
+`lastUsedAt` of each. Without the webhook there is no `clients`, and those programs go on. So say what
+"everywhere" means by whether it is there.
+
 `session()` is an error with the `status` 503 while krm-foyer cannot say who is signed in. Show a link
 to `/auth/sessions` then: people can sign out there all the same. Both examples do this.
 

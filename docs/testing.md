@@ -66,10 +66,11 @@ response, in any other response, or in a log line still fails the run.
 | e2e | `task test-e2e` | A real API server trusting a real Dex, and krm-foyer deployed in the cluster in front of it. The fixture's own specs validate the fixture; the `foyer` specs prove the claims above |
 | Sessions | `task test-e2e-sessions` (label `sessions`) | krm-foyer on two pods with its [sessions in Valkey](session-store.md): a logout at one pod ends the session at every pod, for a copied cookie too, and a Valkey that is stopped, restarted, emptied, damaged or takes no writes |
 | kcp | `task test-e2e-kcp` (label `kcp`) | krm-foyer in front of a real kcp: many customers' workspaces at one address, and nothing from the ones a person may not enter. [Its scenarios](kcp.md#the-scenarios) |
+| Webhook | `task test-e2e-webhook` (label `webhook`) | Signing out ends the token [at the API server too](token-webhook.md), on Kubernetes and on kcp, with either asking krm-foyer. krm-foyer and Valkey stopped, hanging and emptied |
 | Rehearsal | `task test-e2e-rehearsal` (label `rehearsal`) | 1800 streams of 200 people on one krm-foyer, and what they [measured](bounds.md#measured-the-rehearsal) |
 | Browser | `task test-e2e` (label `browser`) | The [examples](../examples) in Chromium, through the front door: Dex's own login form, a 409, a 403, logout, a create whose answer is lost, and no credential within the page's reach. Only for what a Go HTTP client cannot show |
 
-All of them run in `task verify` and in CI. The kcp specs and the rehearsal are each a CI job
+All of them run in `task verify` and in CI. The sessions, kcp and webhook specs and the rehearsal are each a CI job
 of their own, on a cluster of its own.
 
 ### Unit tests
@@ -320,6 +321,9 @@ bugs are here, where they are cheap to find:
 - **The API path and its cluster names** are fuzzed in both directions: whatever is accepted is
   sent under the server's own path, with exactly the name the browser gave, and a URL built
   from the template is read back as the same name and path.
+- **The token webhook** ([internal/tokenwebhook](../internal/tokenwebhook)) is fuzzed with whatever an API
+  server, or somebody with its certificate, could send: every answer is a review that an API server can
+  read, and none of them allows.
 - **CSRF and same origin** are fuzzed with the rule stated from outside: a request is let
   through exactly when it is a `GET` or `HEAD`, or carries one proof field equal to the
   session's token and one `Origin` equal to the configured origin (or, with no `Origin`,
@@ -480,6 +484,20 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   Valkey stopped she signs out at a pod that never saw her. In Chromium,
   she uses both buttons, another tab's live view stops, and a page from before she signed in again
   does nothing and says so.
+- **Ended tokens at the API server** (label `webhook`, with a [task of its own](#the-layers);
+  [foyer_webhook_test.go](../test/e2e/foyer_webhook_test.go)), with the main krm-foyer in front of the API
+  server, and another in front of kcp, each asked by the one behind it. The suite has copies of the tokens,
+  those in the browsers' cookies too, and sends them straight to the API server. Alice signs out of one
+  browser, and then everywhere: what has ended is refused within 15 seconds, also where the API server kept
+  an answer, and everything else goes on, a new login and bob's tokens included. Her list shows `kubectl`.
+  krm-foyer is stopped: on Kubernetes an administrator restarts a deployment, and on kcp administrators
+  notice nothing, while, as a known limit, an ended token is good again. Every pod is killed right after a
+  sign-out, and Valkey hangs, goes down and loses its data.
+  The attacks: questions without a certificate, with one of another CA, and from another pod; ended
+  tokens with another `jti`, client or time beside them, several values for one key, and keys in other
+  letters; and made-up fields by impersonation, which help nobody once their own token has ended.
+  The unit tests have the rest: a fuzz test that no question gets a yes, the two clocks in both directions, and
+  each answer of a Valkey that is slow, hangs or was emptied.
 - **Another site** (labels `foyer` and `browser`) sends krm-foyer's routes for signing out a form from
   Chromium: from a page, from one that gives no referrer, from a sandboxed frame and from a `data:`
   URL. Alice is still signed in after each. Only a real browser shows this, because it keeps the
@@ -599,6 +617,11 @@ service account is cluster-admin ([foyer-bait.yaml](../test/e2e/cluster/foyer-ba
 kept out of the chart) and its token is mounted, as bait; the suite checks both before it
 starts. `task demo` deploys this one release alone, and without the bait.
 
+For the specs labelled `webhook`, [webhook.sh](../test/e2e/cluster/webhook.sh) has the API server and kcp
+ask krm-foyer about tokens, which they do for no other spec: it changes the API server's
+[authorization configuration](../test/e2e/cluster/webhook-authorization-config.yaml), and the next
+start-cluster.sh puts it back.
+
 This release runs two pods, and the NodePort sends each connection to either, with no sticky
 sessions: every claim the suite makes holds wherever a request lands. A spec that is about one pod
 makes a Service for that pod (`fixture.doorTo`). The other releases run one pod, which is the chart's
@@ -717,6 +740,8 @@ task demo       # only what the hello example needs, then how to sign in from yo
 task test-e2e   # run the suite; brings the fixture up and deploys krm-foyer first
 task test-e2e-sessions  # sessions in Valkey, on the same fixture
 task test-e2e-rehearsal # the load rehearsal, on the same fixture
+task test-e2e-kcp       # krm-foyer in front of kcp, which it adds to the fixture
+task test-e2e-webhook   # ended tokens at the API server, and at kcp
 task e2e-down   # remove the cluster, Dex, the network and the certificates
 ```
 

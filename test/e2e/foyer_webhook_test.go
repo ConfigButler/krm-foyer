@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -91,12 +92,21 @@ func (j judge) let(emails ...string) (ns string) {
 }
 
 // says is the API server's own answer to token, sent to it directly as somebody who has a copy
-// would. It is about a ConfigMap that nobody asked for before, so no answer about it is kept:
-// 404 says that the token is let in, and 403 that it is not.
+// would. It is about a ConfigMap that is not there: 404 says that the token is let in, and 403
+// that it is not. Nobody asked for that one before, so it is not an answer that was kept.
 func (j judge) says(ctx context.Context, token, ns string) answer {
 	GinkgoHelper()
-	return fx.directTo(ctx, j.cluster, token, http.MethodGet, configMapsOf(ns)+"/none-"+randomID(), nil, nil)
+	return j.saysOf(ctx, token, ns, "none-"+randomID())
 }
+
+func (j judge) saysOf(ctx context.Context, token, ns, name string) answer {
+	GinkgoHelper()
+	return fx.directTo(ctx, j.cluster, token, http.MethodGet, configMapsOf(ns)+"/"+name, nil, nil)
+}
+
+// kept is a ConfigMap that is asked for again and again, so the API server answers from what it
+// kept for as long as it does that.
+const kept = "none-kept"
 
 const (
 	letIn   = http.StatusNotFound
@@ -107,8 +117,9 @@ const (
 func (j judge) expect(ctx context.Context, ns string, code int, tokens map[string]string) {
 	GinkgoHelper()
 	for name, token := range tokens {
-		a := j.says(ctx, token, ns)
-		Expect(a.Code).To(Equal(code), "%s, %s: %s", j.name, name, a.Body)
+		for _, a := range []answer{j.says(ctx, token, ns), j.saysOf(ctx, token, ns, kept)} {
+			Expect(a.Code).To(Equal(code), "%s, %s: %s", j.name, name, a.Body)
+		}
 	}
 }
 
@@ -120,11 +131,13 @@ func (j judge) refuses(ctx context.Context, ns string, since time.Time, tokens m
 	for name, token := range tokens {
 		Eventually(func() int {
 			at := time.Since(since)
-			a := j.says(ctx, token, ns)
-			if a.Code != refused {
-				last = max(last, at)
+			for _, a := range []answer{j.says(ctx, token, ns), j.saysOf(ctx, token, ns, kept)} {
+				if a.Code != refused {
+					last = max(last, at)
+					return a.Code
+				}
 			}
-			return a.Code
+			return refused
 		}).WithContext(ctx).WithTimeout(max(time.Second, refusedWithin-time.Since(since))).WithPolling(200*time.Millisecond).
 			Should(Equal(refused), "%s goes on to accept %s", j.name, name)
 	}
@@ -159,9 +172,17 @@ func (j judge) tokenOf(ctx context.Context, u user) string {
 	return s.IDToken
 }
 
-// kubectlToken is what a login plugin of kubectl gets for email.
+// signedOut is when each person last signed out everywhere. For some seconds after it the API
+// server refuses what kubectl gets for them.
+var signedOut sync.Map
+
+// kubectlToken is what a login plugin of kubectl gets for email. It waits until the API server
+// takes that again, when an earlier spec signed them out just before.
 func kubectlToken(ctx context.Context, email string) string {
 	GinkgoHelper()
+	if at, ok := signedOut.Load(email); ok {
+		time.Sleep(time.Until(at.(time.Time).Add(7 * time.Second)))
+	}
 	return fx.login(ctx, email, cliClient, cliSecret)
 }
 
@@ -171,7 +192,7 @@ func (j judge) kubectlSignsIn(ctx context.Context, email, ns string, since time.
 	GinkgoHelper()
 	Eventually(func() int {
 		after = time.Since(since)
-		token = kubectlToken(ctx, email)
+		token = fx.login(ctx, email, cliClient, cliSecret)
 		return j.says(ctx, token, ns).Code
 	}).WithContext(ctx).WithTimeout(refusedWithin).WithPolling(500*time.Millisecond).Should(Equal(letIn), "kubectl cannot sign in again")
 	return token, after
@@ -187,6 +208,7 @@ func signOutHere(ctx context.Context, u user) {
 func signOutEverywhere(ctx context.Context, u user) {
 	GinkgoHelper()
 	out := everywhere(ctx, u)
+	signedOut.Store(u.name, time.Now())
 	Expect(out.Code).To(Equal(http.StatusNoContent), "%s", out.Body)
 }
 
@@ -390,21 +412,21 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 				j.expect(ctx, ns, letIn, others)
 				all := maps.Clone(used)
 				all["one of kubectl that nobody has used"] = kubectlToken(ctx, alice)
-				open := there.open(ctx, fx.foyerURL+configMapStream(ns)+j.target)
+				open := there.open(ctx, configMapStream(ns)+j.target)
 				open.until("synced")
 
 				signOutEverywhere(ctx, here)
-				signedOut := time.Now()
+				out := time.Now()
 				again := j.signIn(ctx, alice, firefoxAgent)
 				a := again.b.get(ctx, j.api+configMapsOf(ns))
 				Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
 				j.expect(ctx, ns, letIn, map[string]string{"the new session's": again.token})
 
-				j.refuses(ctx, ns, signedOut, all)
+				j.refuses(ctx, ns, out, all)
 				_, err := open.end(refusedWithin)
 				Expect(err).To(HaveOccurred(), "ended cleanly; a response cut short is aborted")
 				Expect(open.read.String()).NotTo(ContainSubstring("FORBIDDEN"), "a page is told that it may not, and not that it has signed out")
-				token, _ := j.kubectlSignsIn(ctx, alice, ns, signedOut)
+				token, _ := j.kubectlSignsIn(ctx, alice, ns, out)
 				others["the new session's"], others["kubectl's new one"] = again.token, token
 				// Longer than any answer is kept.
 				for range 6 {
@@ -446,9 +468,9 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 					tokens := map[string]string{"the session's": u.token, "kubectl's": kubectlToken(ctx, emails[i])}
 					j.expect(ctx, ns, letIn, tokens)
 					signOutEverywhere(ctx, u)
-					signedOut := time.Now()
-					ends[i] = j.refuses(ctx, ns, signedOut, tokens)
-					_, back[i] = j.kubectlSignsIn(ctx, emails[i], ns, signedOut)
+					out := time.Now()
+					ends[i] = j.refuses(ctx, ns, out, tokens)
+					_, back[i] = j.kubectlSignsIn(ctx, emails[i], ns, out)
 				})
 				AddReportEntry("K1 on "+j.name, fmt.Sprintf("after signing out everywhere, %d times: a token was accepted for at most %v (the middle one %v); kubectl could sign in again after %v (at most %v)",
 					people, quantile(ends, 1), quantile(ends, 0.5), quantile(back, 0.5), quantile(back, 1)), ReportEntryVisibilityAlways)
@@ -457,12 +479,12 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 			It("K4: the list shows kubectl, since when and last used, and nobody else's", func(ctx SpecContext) {
 				ns := j.let(alice, bob)
 				signOutEverywhere(ctx, j.signIn(ctx, alice, firefoxAgent))
-				signedOut := time.Now()
+				out := time.Now()
 				signOutEverywhere(ctx, j.signIn(ctx, bob, firefoxAgent))
 				alices, bobs := j.signIn(ctx, alice, firefoxAgent), j.signIn(ctx, bob, firefoxAgent)
 				j.expect(ctx, ns, letIn, map[string]string{"a browser's": alices.token})
 				Expect(clientsOf(ctx, alices)).To(BeEmpty(), "a browser's own session is not another program")
-				token, _ := j.kubectlSignsIn(ctx, alice, ns, signedOut)
+				token, _ := j.kubectlSignsIn(ctx, alice, ns, out)
 				var list []openProgram
 				eventually(ctx, func() []openProgram { list = clientsOf(ctx, alices); return list }).Should(HaveLen(1))
 				Expect(list[0].Name).To(Equal(cliClient))
@@ -515,7 +537,7 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 					"a prefix in upper case":   {"ConfigButler.ai/token/issuer": good["configbutler.ai/token/issuer"]},
 					"only an issuer":           {"configbutler.ai/token/issuer": good["configbutler.ai/token/issuer"]},
 					"a time of issue to come":  with(ended, "configbutler.ai/token/issued-at", "+99999999999"),
-					"a time of long ago":       with(good, "configbutler.ai/token/issued-at", "1"),
+					"a time of long ago":       with(with(good, credentialIDKey, "JTI="+randomID()), "configbutler.ai/token/issued-at", "1"),
 					"a credential of two jtis": with(good, credentialIDKey, good[credentialIDKey][0], "JTI=x"),
 				} {
 					v, _ := j.question(ctx, client, extra)
@@ -589,10 +611,10 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 				Expect(as(bobs.token).Code).To(Equal(refused), "bob may not impersonate")
 
 				signOutEverywhere(ctx, j.signIn(ctx, alice, firefoxAgent))
-				signedOut := time.Now()
+				out := time.Now()
 				for what, about := range map[string][]string{"nobody's token": nil, "bob's, which goes on": {bobs.token}} {
 					Eventually(func() int { return as(alices, about...).Code }).WithContext(ctx).
-						WithTimeout(max(time.Second, refusedWithin-time.Since(signedOut))).WithPolling(200*time.Millisecond).
+						WithTimeout(max(time.Second, refusedWithin-time.Since(out))).WithPolling(200*time.Millisecond).
 						Should(Equal(refused), "alice's ended token impersonates with %s", what)
 				}
 				Consistently(func() int { return as(alices, bobs.token).Code }).WithContext(ctx).
@@ -616,7 +638,10 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 		fx.kubectl("-n", ns, "rollout", "restart", "deployment/work")
 		fx.kubectl("-n", ns, "rollout", "status", "deployment/work", "--timeout=55s")
 		took := time.Since(start)
-		j.refuses(ctx, ns, time.Now(), tokens)
+		// Not 403: the API server could not find out (failurePolicy: Deny).
+		Eventually(func() int { return j.saysOf(ctx, token, ns, kept).Code }).WithContext(ctx).
+			WithTimeout(refusedWithin).WithPolling(500 * time.Millisecond).Should(Equal(http.StatusInternalServerError))
+		Expect(j.says(ctx, token, ns).Code).To(Equal(http.StatusInternalServerError))
 		AddReportEntry("K7 on Kubernetes", fmt.Sprintf("krm-foyer stopped: an administrator restarted a deployment in %v", took), ReportEntryVisibilityAlways)
 		fx.startFoyer(ctx, j.release, 2)
 		Eventually(func() int { return j.says(ctx, token, ns).Code }).WithContext(ctx).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(Equal(letIn))
@@ -748,11 +773,11 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 		j.expect(ctx, ns, letIn, staying)
 		signOutEverywhere(ctx, alices)
 		signOutHere(ctx, bobs)
-		signedOut := time.Now()
+		out := time.Now()
 		fx.replaceFoyer(ctx, "delete", "pods", "-l", "app.kubernetes.io/instance=krm-foyer", "--grace-period=0", "--force")
 		Eventually(func() int { return j.says(ctx, staying["bob's kubectl's"], ns).Code }).WithContext(ctx).
 			WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Equal(letIn))
-		Expect(time.Since(signedOut)).To(BeNumerically("<", 3*time.Minute))
+		Expect(time.Since(out)).To(BeNumerically("<", 3*time.Minute))
 		for range 4 {
 			j.expect(ctx, ns, refused, ended)
 			time.Sleep(2 * time.Second)

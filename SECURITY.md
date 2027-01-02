@@ -60,6 +60,11 @@ we treat the following as security bugs:
   another name and that lets a cookie in; a connection to a server whose certificate or name does
   not fit; or a token, cookie, session ID, email address or subject in what krm-foyer stores there.
 
+- **The [token webhook](docs/token-webhook.md) saying yes, answering a stranger, or forgetting.** Any
+  answer with `allowed: true`; an answer to somebody without a client certificate of the configured CA; or
+  "no opinion" about a token from before its person signed out everywhere, while Valkey has its data and the
+  clocks differ by less than 5 seconds.
+
 ## What does not
 
 - Anything a user can do with permissions Kubernetes RBAC already grants them, including
@@ -72,4 +77,10 @@ we treat the following as security bugs:
   logout, and has a copy of its cookie. Putting the record back as it was lets that cookie in again
   ([why](docs/design.md#sessions-in-valkey)).
 - A copied cookie that goes on after a logout, when krm-foyer runs without Valkey.
+- A token that goes on after a logout where the API server does not ask the
+  [token webhook](docs/token-webhook.md), or
+  [in the cases that its page names](docs/token-webhook.md#what-it-does-not-end): a program that renews
+  its token with a refresh token, a watch that was open before, the seconds for which the API server keeps
+  an answer, and kcp while no krm-foyer answers.
+- What somebody with a client certificate for the webhook learns from it, or puts in a list of programs.
 - Denial of service by an already authenticated user within the configured limits.

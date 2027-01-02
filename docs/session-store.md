@@ -4,7 +4,8 @@ Without a store, a logout clears the browser's cookie, and a copy of that cookie
 session ends: up to 8 hours by default. With [Valkey](https://valkey.io), krm-foyer records which
 sessions are open. A logout removes the record, and from that moment **no pod accepts the cookie, or any
 copy of it**. Only a pod that cannot reach Valkey does not hear of it, and that lasts 10 minutes at most.
-Signing out [everywhere](design.md#your-own-sessions) has the same limit.
+Signing out [everywhere](design.md#your-own-sessions) has the same limit. To have a logout end the token
+at the API server as well, add [the token webhook](token-webhook.md).
 
 This page is for whoever runs it. [The design](design.md#sessions-in-valkey) is the contract: what is
 stored, when krm-foyer asks, and what each answer means. krm-foyer uses standard commands only, and is
