@@ -78,6 +78,18 @@ kubectl -n workspaces delete --ignore-not-found \
   configmap/workspaces-ca secret/krm-foyer-oidc secret/krm-foyer-session-keys >/dev/null
 bash -e certificates.sh >/dev/null
 
+# cert-manager sometimes issues a new CA twice within a second (two CertificateRequests), and may
+# have signed a certificate with the first one, which is gone. Nothing repairs that, and the
+# gateway then answers 503. So have such a certificate made again.
+ca="$(kubectl -n workspaces get secret workspaces-ca -o jsonpath='{.data.tls\.crt}')"
+for name in krm-foyer-tls workspaces-frontend-tls; do
+  signer() { kubectl -n workspaces get secret "$name" --ignore-not-found -o jsonpath='{.data.ca\.crt}'; }
+  [ "$(signer)" != "$ca" ] || continue
+  echo "$name is of a CA that is gone: made again"
+  kubectl -n workspaces delete secret "$name" >/dev/null
+  for _ in $(seq 1 60); do [ "$(signer)" != "$ca" ] || break; sleep 1; done
+done
+
 # The application, which the document leaves to its reader: envoy-door.sh's, here.
 config_hash="$(sha256sum "$here/envoy-backend.yaml" | cut -c1-16)"
 sed -e "s|NGINX_IMAGE|$NGINX_IMAGE|" -e "s|CONFIG_HASH|$config_hash|" -e "s|BACKEND|workspaces-frontend|" \
