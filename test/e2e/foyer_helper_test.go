@@ -32,7 +32,7 @@ func signInTo(tab context.Context, who, page string) {
 	GinkgoHelper()
 	run(tab, chromedp.Navigate(fx.foyerURL+"/auth/login?return_to="+url.QueryEscape(page)))
 	signInAtDex(tab, who)
-	Eventually(func() string { return read(tab, chromedp.Location()) }).WithTimeout(20 * time.Second).Should(Equal(fx.foyerURL + page))
+	Eventually(shown(tab, chromedp.Location())).WithTimeout(20 * time.Second).Should(Equal(fx.foyerURL + page))
 }
 
 // changed is what the helper's change answered to a page, and how often the browser sent it.
