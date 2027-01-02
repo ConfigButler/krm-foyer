@@ -69,8 +69,23 @@ for release in krm-foyer krm-foyer-kcp; do
   fi
 done
 
+# The specs ask it too, from outside the cluster.
+kubectl apply -f - >/dev/null <<'YAML'
+apiVersion: v1
+kind: Service
+metadata:
+  name: krm-foyer-kcp-webhook-for-specs
+  namespace: krm-foyer
+spec:
+  type: NodePort
+  selector: {app.kubernetes.io/name: krm-foyer, app.kubernetes.io/instance: krm-foyer-kcp}
+  ports: [{name: webhook, port: 443, targetPort: webhook, nodePort: 30459}]
+YAML
+
 echo "== kcp asks it"
-apply -n kcp create secret generic krm-foyer-webhook --from-file=kubeconfig=<(kubeconfig krm-foyer-kcp-webhook krm-foyer-kcp-webhook.krm-foyer.svc)
+# The whole name, with the dot at its end: then a name that is gone is one question to the DNS.
+apply -n kcp create secret generic krm-foyer-webhook \
+  --from-file=kubeconfig=<(kubeconfig krm-foyer-kcp-webhook krm-foyer-kcp-webhook.krm-foyer.svc.cluster.local.:8444)
 kcp_webhook='{"order":["Webhook","RBAC"],"webhook":{"configSecretName":"krm-foyer-webhook","version":"v1","cacheUnauthorizedTTL":"5s"}}'
 "$here/kcp-authorization.sh" "$kcp_webhook"
 

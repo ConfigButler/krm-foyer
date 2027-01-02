@@ -142,7 +142,7 @@
           "required": ["type"],
           "properties": {
             "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
-            "clusterIP": { "type": "string", "pattern": "^[0-9A-Fa-f.:]*$" },
+            "clusterIP": { "type": "string", "pattern": "^(None|[0-9A-Fa-f.:]*)$" },
             "nodePort": { "anyOf": [{ "type": "null" }, { "type": "integer", "minimum": 1, "maximum": 65535 }] },
             "annotations": { "type": "object" }
           }

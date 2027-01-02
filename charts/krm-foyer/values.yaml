@@ -92,12 +92,14 @@ tokenWebhook:
     key: ca.crt
   # How long the issuer's ID tokens last at most. One that was issued longer ago is refused.
   tokenLifetime: 24h
-  # Its Service, <fullname>-webhook, on port 443.
+  # Its Service, <fullname>-webhook, on port 443, or on 8444 with clusterIP None.
   service:
     # ClusterIP, NodePort or LoadBalancer: what the API servers can reach.
     type: ClusterIP
     # A fixed address of the cluster's Service range. An API server on a control-plane node
-    # mostly cannot resolve the names of Services. Empty lets the cluster choose one.
+    # mostly cannot resolve the names of Services. Empty lets the cluster choose one. With None
+    # the Service's name stands for the pods that are ready: kcp needs that, or it can wait 30
+    # seconds with every request while there is no pod.
     clusterIP: ""
     nodePort: null
     annotations: {}

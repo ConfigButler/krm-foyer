@@ -543,6 +543,12 @@ func TestChartWithATokenWebhook(t *testing.T) {
 		s.Spec.Ports[0].Port != 443 || s.Spec.Ports[0].NodePort != 30444 || s.Spec.Ports[0].TargetPort.StrVal != "webhook" {
 		t.Errorf("the Service is %+v", s.Spec)
 	}
+	// Without an address of its own, its name stands for the pods: whoever asks uses their port.
+	headless := render(t, nil, append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None")...)
+	i = slices.IndexFunc(headless.services, func(s corev1.Service) bool { return s.Name == "krm-foyer-webhook" })
+	if p := containerPort(t, headless, "webhook"); i < 0 || headless.services[i].Spec.ClusterIP != "None" || headless.services[i].Spec.Ports[0].Port != p {
+		t.Errorf("the headless Service is %+v, and the pod's port %d", headless.services, p)
+	}
 	for _, s := range r.services {
 		if s.Name != "krm-foyer-webhook" && slices.ContainsFunc(s.Spec.Ports, func(p corev1.ServicePort) bool {
 			return p.TargetPort.StrVal == "webhook" || p.TargetPort.IntVal == 8444
@@ -550,6 +556,18 @@ func TestChartWithATokenWebhook(t *testing.T) {
 			t.Errorf("the Service %s leads to the webhook too", s.Name)
 		}
 	}
+}
+
+// containerPort is the port of the pod that has name.
+func containerPort(t *testing.T, r rendered, name string) int32 {
+	t.Helper()
+	for _, p := range r.container(t).Ports {
+		if p.Name == name {
+			return p.ContainerPort
+		}
+	}
+	t.Fatalf("no port %q", name)
+	return 0
 }
 
 // Rechecks can be turned off with the chart too.
@@ -626,6 +644,7 @@ func TestChartRefusesValues(t *testing.T) {
 		"a webhook without a certificate":   {append(slices.Clone(withWebhook), "tokenWebhook.tls.secretName="), "needs tokenWebhook.tls.secretName"},
 		"a webhook without a client CA":     {append(slices.Clone(withWebhook), "tokenWebhook.clientCAConfigMap.name="), "tokenWebhook.clientCAConfigMap.name"},
 		"a lifetime without a unit":         {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=24"), "/tokenWebhook/tokenLifetime"},
+		"a webhook's address that is none":  {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=none"), "/tokenWebhook/service/clusterIP"},
 		"a webhook's misspelt key":          {append(slices.Clone(withWebhook), "tokenWebhook.clientCA=x"), "clientCA"},
 		"no replicas":                       {[]string{"replicaCount=0"}, "/replicaCount"},
 		"fewer than no replicas":            {[]string{"replicaCount=-1"}, "/replicaCount"},

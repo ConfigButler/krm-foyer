@@ -35,10 +35,11 @@ const refusedWithin = 15 * time.Second
 type judge struct {
 	name string
 	*cluster
-	// release is the krm-foyer, transport the way to it, and webhook its webhook's address.
-	release   string
-	transport http.RoundTripper
-	webhook   string
+	// release is the krm-foyer, transport the way to it, and webhook its webhook's address for
+	// the suite. inside is the one for who is in the cluster: a host and a port.
+	release         string
+	transport       http.RoundTripper
+	webhook, inside string
 	// What a username starts with there: of a token for krm-foyer, and of one for kubectl.
 	byBrowser, byKubectl string
 	// api is where a browser finds this API server at krm-foyer, and target names it in a stream.
@@ -55,12 +56,14 @@ func judgeNamed(name string) judge {
 	if name == "Kubernetes" {
 		return judge{
 			name: name, cluster: fx.cluster, release: "krm-foyer", transport: fx.client.Transport, webhook: net.JoinHostPort(node, "30458"),
+			inside:    "krm-foyer-webhook.krm-foyer.svc:443",
 			byBrowser: "oidc:", byKubectl: "kubectl:", api: "/k8s",
 		}
 	}
 	Expect(fx.kcp).NotTo(BeNil(), "no kcp in the fixture; run task test-e2e-webhook")
 	return judge{
 		name: name, cluster: fx.kcp.acme, release: "krm-foyer-kcp", transport: fx.kcp.editorTransport, webhook: net.JoinHostPort(node, "30459"),
+		inside:    "krm-foyer-kcp-webhook.krm-foyer.svc:8444",
 		byBrowser: "acme:", byKubectl: "acme-kubectl:", api: "/k8s/clusters/" + fx.kcp.acme.name, target: "&target=" + fx.kcp.acme.name,
 	}
 }
@@ -562,7 +565,7 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 				}
 				By("from another pod, which reaches it")
 				out, err := fx.probe(ctx, "fixture", "app=nobody", "sh", "-c",
-					"nc -z -w 5 "+j.release+"-webhook.krm-foyer.svc 443 && echo reached; wget -q -T 5 -O - --no-check-certificate --post-data '{}' https://"+j.release+"-webhook.krm-foyer.svc/authorize")
+					"nc -z -w 5 "+strings.Replace(j.inside, ":", " ", 1)+" && echo reached; wget -q -T 5 -O - --no-check-certificate --post-data '{}' https://"+j.inside+"/authorize")
 				Expect(err).To(HaveOccurred(), "%s", out)
 				Expect(out).To(And(ContainSubstring("reached"), Not(ContainSubstring("SubjectAccessReview"))))
 				By("and on krm-foyer's public port it does not exist")
@@ -658,14 +661,16 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 		j.refuses(ctx, ns, time.Now(), ended)
 		fx.stopFoyer(ctx, j.release, 1)
 		var slowest time.Duration
-		for range 10 {
+		for range 15 {
 			start := time.Now()
 			j.kubectl("-n", ns, "create", "configmap", "made-"+randomID())
 			slowest = max(slowest, time.Since(start))
 			j.expect(ctx, ns, letIn, staying)
+			time.Sleep(time.Second)
 		}
-		AddReportEntry("K7 on kcp", fmt.Sprintf("krm-foyer stopped: the slowest of 10 writes of an administrator took %v", slowest), ReportEntryVisibilityAlways)
-		Expect(slowest).To(BeNumerically("<", 5*time.Second))
+		AddReportEntry("K7 on kcp", fmt.Sprintf("krm-foyer stopped: the slowest of 15 writes of an administrator took %v", slowest), ReportEntryVisibilityAlways)
+		// kcp would wait 30 seconds for a webhook that does not take its connection.
+		Expect(slowest).To(BeNumerically("<", 2*time.Second))
 		// kcp asks RBAC when the webhook does not answer, and has no setting for it.
 		Eventually(func() int { return j.says(ctx, alices.token, ns).Code }).WithContext(ctx).WithTimeout(refusedWithin).WithPolling(time.Second).Should(Equal(letIn))
 		fx.startFoyer(ctx, j.release, 1)
@@ -680,24 +685,31 @@ var _ = Describe("Ended tokens at the API server", Label("webhook"), Ordered, Co
 			emails[i] = fmt.Sprintf("rehearsal-%03d@example.com", i+1)
 		}
 		ns := j.let(emails...)
-		before := webhookTimes()
-		inParallel(people, 4, func(i int) {
-			token := ""
-			Eventually(func() int { token = kubectlToken(ctx, emails[i]); return j.says(ctx, token, ns).Code }).
-				WithContext(ctx).WithTimeout(refusedWithin).WithPolling(time.Second).Should(Equal(letIn))
-			for range each {
-				j.expect(ctx, ns, letIn, map[string]string{"kubectl's": token})
+		tokens := make([]string, people)
+		// Twenty people signing in at once are work for Dex, on the same machine: not in this.
+		inParallel(people, 4, func(i int) { tokens[i] = kubectlToken(ctx, emails[i]) })
+		measure := func(what string, times int) (quick float64) {
+			GinkgoHelper()
+			before := webhookTimes()
+			inParallel(people, 4, func(i int) {
+				for range times {
+					j.expect(ctx, ns, letIn, map[string]string{"kubectl's": tokens[i]})
+				}
+			})
+			asked := webhookTimes()
+			for le, n := range before {
+				asked[le] -= n
 			}
-		})
-		asked := webhookTimes()
-		for le, n := range before {
-			asked[le] -= n
+			all := asked["+Inf"]
+			Expect(all).To(BeNumerically(">=", people*times), "most requests were not asked about")
+			quick = asked["0.005"] / all
+			AddReportEntry("K10", fmt.Sprintf("%s: the API server asked %.0f times: %.1f %% were answered within 5 ms, %.1f %% within 25 ms",
+				what, all, 100*quick, 100*asked["0.025"]/all), ReportEntryVisibilityAlways)
+			return quick
 		}
-		Expect(asked["+Inf"]).To(BeNumerically(">=", people*each), "most requests were not asked about")
-		quick := asked["0.005"] / asked["+Inf"]
-		AddReportEntry("K10", fmt.Sprintf("the API server asked %.0f times: %.1f %% were answered within 5 ms, %.1f %% within 25 ms",
-			asked["+Inf"], 100*quick, 100*asked["0.025"]/asked["+Inf"]), ReportEntryVisibilityAlways)
-		Expect(quick).To(BeNumerically(">=", 0.95))
+		// The first use of a token is written down, which Valkey puts on its disk.
+		measure("the first use of each token", 1)
+		Expect(measure("every later one", each)).To(BeNumerically(">=", 0.95))
 	}, SpecTimeout(specTimeout))
 
 	It("Valkey hanging, then down: every answer comes within a second, who was known goes on, nobody else, and what had ended stays ended; signed out meanwhile holds once it is back", func(ctx SpecContext) {

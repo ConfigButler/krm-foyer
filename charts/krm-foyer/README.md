@@ -179,7 +179,8 @@ networkPolicy:
   webhookFrom: []   # the API servers' addresses; empty admits everybody, and the certificate decides
 ```
 
-The Service `<release>-webhook` has port 443. Both certificates can be renewed without a restart.
+The Service `<release>-webhook` has port 443. For kcp, set `service.clusterIP: None`, and use port 8444
+([why](../../docs/token-webhook.md#3-kcp-asks-krm-foyer)). Both certificates can be renewed without a restart.
 
 ## Several replicas
 

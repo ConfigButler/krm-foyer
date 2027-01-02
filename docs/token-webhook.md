@@ -42,13 +42,20 @@ It answers within a second, whatever happens, also when Valkey hangs. If all of 
 
 | | Kubernetes, as configured below | kcp |
 | --- | --- | --- |
-| Administrators with a certificate, controllers, nodes, service accounts | Go on. They are never asked about | Go on. They are asked about, and a krm-foyer that is gone is not waited for |
+| Administrators with a certificate, controllers, nodes, service accounts | Go on. They are never asked about | Go on, without a wait if kcp asks [as below](#3-kcp-asks-krm-foyer) |
 | People with a token from your issuer | **Are refused,** with a 500, until it is back | Go on |
 | A token that was ended | Is refused | **Is let in again**, if RBAC allows it, until krm-foyer is back. kcp has no setting for that |
 
 `failurePolicy: NoOpinion` makes Kubernetes do as kcp does. It is a choice between people who cannot work
 while krm-foyer is away, and ended tokens that work meanwhile. Either way, run
 [two pods](several-replicas.md), and keep an administrator's certificate.
+
+**kcp waits 30 seconds for a webhook that does not take its connection, with every request of everybody,**
+and has no setting for that. So its Service needs `clusterIP: None`. The name of such a Service stands for
+the pods that are ready, and without one there is no name, and nothing to wait for. A Service with an address
+can keep it when it has no pods, and on many networks nobody then answers there. What is left is a pod that
+vanishes without closing its connections, with its node or its network: kcp can wait until it notices, for up
+to a minute or so.
 
 **When krm-foyer answers, and cannot ask Valkey:** a token that this pod last saw open less than 10
 minutes ago goes on, as [a session does](design.md#sessions-in-valkey). Any other is denied.
@@ -101,7 +108,7 @@ tokenWebhook:
   otherwise. krm-foyer remembers a sign-out for that long, and denies a token that is older. If yours last
   longer, people are signed out early. Have the API server hold the issuer to it, in step 2.
 - **`clusterIP`** is for Kubernetes, whose API server mostly cannot resolve the names of Services. Choose a
-  free address at the start of your Service range. kcp in the cluster uses the name.
+  free address at the start of your Service range. For kcp, set it to `None`.
 
 ### 2. The API server says which token
 
@@ -197,7 +204,8 @@ authorizers:
 
 With [kcp-operator](https://github.com/kcp-dev/kcp-operator): a Secret with that kubeconfig, its
 certificates inside it (`certificate-authority-data` and so on) and
-`server: https://krm-foyer-webhook.krm-foyer.svc/authorize`, and in the `RootShard` and every `Shard`:
+`server: https://krm-foyer-webhook.krm-foyer.svc.cluster.local.:8444/authorize`, and in the `RootShard` and
+every `Shard`:
 
 ```bash
 kubectl -n kcp create secret generic krm-foyer-webhook --from-file=kubeconfig=webhook.kubeconfig
@@ -217,6 +225,9 @@ Without the operator these are `--authorization-order=Webhook,RBAC`,
 `--authorization-webhook-config-file`, `--authorization-webhook-version=v1` and
 `--authorization-webhook-cache-unauthorized-ttl=5s`.
 
+- **The port is 8444,** because the Service [has to have `clusterIP: None`](#when-krm-foyer-does-not-answer):
+  kcp connects to the pods. The dot at the end of the name keeps the DNS from looking for other names when
+  there is none.
 - **The order is not kcp's default.** With RBAC first, krm-foyer is asked only about what RBAC refuses.
 - **kcp asks about everybody,** its own controllers too: it has no `matchConditions`. krm-foyer answers
   those at once, without asking Valkey. kcp waits up to 30 seconds for a webhook that is slow, for

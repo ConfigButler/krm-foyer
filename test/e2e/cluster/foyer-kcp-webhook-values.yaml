@@ -18,5 +18,4 @@ tokenWebhook:
   clientCAConfigMap:
     name: krm-foyer-webhook-client-ca
   service:
-    type: NodePort
-    nodePort: 30459
+    clusterIP: None # so that kcp does not wait while there is no pod

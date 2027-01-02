@@ -898,7 +898,8 @@ signed token:
 | Anything else | No opinion |
 
 - **There is always an answer, and within a second,** Valkey included. kcp lets a token through when its
-  webhook fails, and has everybody wait for one that is slow.
+  webhook fails, and has everybody wait up to 30 seconds for one that is slow, or that
+  [cannot be reached](token-webhook.md#when-krm-foyer-does-not-answer).
 - **It is as with a session:** a question is never answered with what Valkey said before the question came,
   and a pod that has once heard that a token ended refuses it from then on.
 

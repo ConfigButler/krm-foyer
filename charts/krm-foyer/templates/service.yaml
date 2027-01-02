@@ -59,7 +59,8 @@ spec:
     {{- include "krm-foyer.selectorLabels" $ | nindent 4 }}
   ports:
     - name: webhook
-      port: 443
+      # Without an address of its own, whoever asks connects to the pods, and their port.
+      port: {{ ternary 8444 443 (eq .service.clusterIP "None") }}
       targetPort: webhook
       {{- if and (ne .service.type "ClusterIP") .service.nodePort }}
       nodePort: {{ .service.nodePort }}
