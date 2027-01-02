@@ -384,7 +384,17 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+      # As in release-pr.yml. Here it is for a re-run of this job, while a later release is a draft.
+      - id: draft
+        name: look for a release that is still a draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          drafts="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft) | .tagName] | join(" ")')"
+          echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
+      - if: steps.draft.outputs.drafts == ''
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
