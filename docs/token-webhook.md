@@ -43,7 +43,7 @@ It answers within a second, whatever happens, also when Valkey hangs. If all of 
 | | Kubernetes, as configured below | kcp |
 | --- | --- | --- |
 | Administrators with a certificate, controllers, nodes, service accounts | Go on. They are never asked about | Go on, without a wait if kcp asks [as below](#3-kcp-asks-krm-foyer) |
-| People with a token from your issuer | **Are refused,** with a 500, until it is back | Go on |
+| People with a token from your issuer | **Are refused,** with a 500, after up to 3 seconds (`timeout`), until it is back | Go on |
 | A token that was ended | Is refused | **Is let in again**, if RBAC allows it, until krm-foyer is back. kcp has no setting for that |
 
 `failurePolicy: NoOpinion` makes Kubernetes do as kcp does. It is a choice between people who cannot work

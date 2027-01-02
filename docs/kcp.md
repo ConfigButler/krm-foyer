@@ -110,6 +110,9 @@ refuses the question itself, as it refuses everything in that workspace. krm-foy
 for no answer rather than for a no, ends the stream, and lets kcp refuse the retry.
 krm-stream's client retries by itself, so the page ends up at `FORBIDDEN` in every case.
 
+Signing out of krm-foyer can also end the person's tokens at kcp, `kubectl`'s too, if kcp [asks krm-foyer about
+them](token-webhook.md#3-kcp-asks-krm-foyer).
+
 ## The scenarios
 
 The specs are in [foyer_kcp_test.go](../test/e2e/foyer_kcp_test.go), in this order. Three
