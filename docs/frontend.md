@@ -113,7 +113,8 @@ separate:
    answer is a 401 without a body. When it cannot know, it throws, and a live view tries again. It closes
    every answer that it does not hand over.
 
-   `sessions()` gives the [list of sessions](design.md#your-own-sessions) as `{sessions, more}`, and
+   `sessions()` gives the [list of sessions](design.md#your-own-sessions) as `{sessions, more}`, with
+   `clients` too, the other programs, where the API server [asks about tokens](token-webhook.md). And
    `logoutEverywhere(next)` ends them all. Both work where `session()` says
    `sessionsRecorded: true`. When krm-foyer cannot say that every session has ended,
    `logoutEverywhere` is an error and the page stays, so that the user can try again. If this browser

@@ -908,8 +908,8 @@ signed token:
 
 | Key | Value | Kept |
 | --- | --- | --- |
-| `<prefix>:{<person>}:tokens-open` | The names of the tokens of open sessions | Each until its token expires |
-| `<prefix>:{<person>}:tokens-seen` | The names of other tokens that the API server asked about | The same |
+| `<prefix>:{<person>}:tokens-open` | The names of the tokens of open sessions | Each until a minute after its token expired |
+| `<prefix>:{<person>}:tokens-seen` | The names of other tokens that the API server asked about: the 1000 that were issued last | The same |
 | `<prefix>:{<person>}:tokens-ended` | The names of ended tokens | The same |
 | `<prefix>:{<person>}:tokens-upto` | T: whatever was issued until then has ended | `-webhook-token-lifetime`, and 20 seconds |
 | `<prefix>:{<person>}:clients` | Sealed, for the list: client, time of issue and of last use, of 20 tokens at most | Until the last expires |
@@ -921,12 +921,23 @@ signed token:
   seconds ahead: a token from just before is then ended too, if the issuer's clock is ahead by no more than
   that. And a token of an open session goes before T. So who signs in again in the browser is in at once,
   whatever the clocks say. Who does so with `kubectl` has to wait for those 5 seconds, or 10 if the issuer's
-  clock is 5 behind. A token that the API server asked about before is ended by its name, whatever its time.
+  clock is 5 behind.
+- **An issuer whose clock is further ahead** can date a token later than T. That one ends by its name, if it
+  is a session's or among the 1000 seen ones, and the name is kept until it expires. It goes on if no API
+  server asked about it before. A token from further ahead than a token can last is denied.
+- **krm-foyer and the API server give a token the same name.** The one reads the claims itself, and the
+  other as it is [configured](token-webhook.md#2-the-api-server-says-which-token). One
+  [table](../internal/session/testdata/tokens.json) of odd tokens holds both to the same answers. A login
+  whose token krm-foyer cannot name is refused with `id-token-invalid`: signing out could not end it.
 - **Nothing has to be kept for longer than a token can last.** `-webhook-token-lifetime` says how long that
   is, 24 hours by default, as Dex has it. An older token is refused for its age. Raising it later can bring
   a token back that was ended longer ago than the old value.
 - **A Valkey that lost its data** has a new `tokens-since`. Tokens from before it are denied: everybody signs
   in again, and no ended token comes back.
+- **A krm-foyer without the webhook ends no token.** So with each sign-out it removes `tokens-since`, in the
+  same step, and the person's `tokens-open`. A pod with the webhook then begins again. That makes it safe to
+  turn the webhook on pod by pod, and off and on. It does not hold for
+  [versions from before it](token-webhook.md#setting-it-up).
 
 **krm-foyer's own requests pass the same webhook.** They go out with the user's token, so after signing out
 the API server can refuse one before krm-foyer itself [looks again](bounds.md#the-session-check). A 403 on
@@ -936,7 +947,8 @@ or its token has ended. If so, the stream ends as it does for a token that is no
 
 **What stays open:** a client with a refresh token gets a new one; a watch that `kubectl` has open goes on;
 the API server keeps an answer for as long as it is told to; on kcp, an ended token is good again while no
-krm-foyer answers. And whoever can write to Valkey can remove what says that a token ended.
+krm-foyer answers. An API server whose certificate is no longer good goes on with the connection that it has.
+And whoever can write to Valkey can remove what says that a token ended.
 
 ### Rotating the session keys
 

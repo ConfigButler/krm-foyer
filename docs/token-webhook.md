@@ -68,9 +68,22 @@ You need krm-foyer with [Valkey](session-store.md), and for the order of things:
 2. Have the API server say which token it is about.
 3. Have it ask krm-foyer.
 
+**Do step 1 in an upgrade of its own.** First upgrade krm-foyer to a version that has the webhook, without
+turning it on, and see that the old pods are gone. An older version ends no token, and does not say so.
+Whoever signs out at such a pod, while one with the webhook already runs, has a token that krm-foyer takes
+for a good one. If you did both in one upgrade, **you have to wait one lifetime of a token** after it, before
+step 3. Then those tokens have expired.
+
 **With step 3, people may have to sign in again once.** krm-foyer does not know what happened to tokens
-from before step 1, so it denies them. Sessions of krm-foyer's own go on if they began after step 1. Wait
-one lifetime of a token between 1 and 3, and nobody notices.
+from before step 1, so it denies them. Sessions of krm-foyer's own go on if they began after step 1. If you
+wait one lifetime of a token between 1 and 3, nobody notices.
+
+**Turning it off and on again is like the first time.** Without the webhook, signing out ends no token. So
+krm-foyer then drops its record of since when it knows of every sign-out, and it begins a new one when the
+webhook is on again. Everybody with a token from before that signs in again. Undo step 3 before you turn it
+off: otherwise it is as if [krm-foyer did not answer](#when-krm-foyer-does-not-answer). Going back to a
+version without the webhook is different, as that does not drop the record: wait one lifetime of a token
+before you do step 3 again. All krm-foyer pods with one `valkey.keyPrefix` need the webhook, or none.
 
 ### 1. krm-foyer
 
@@ -136,8 +149,14 @@ claimValidationRules:
   audience. It is the name in the list.
 - **The token's own ID** comes from Kubernetes itself, from the `jti` claim. Dex sets it. Without one,
   `client` and the time name the token, and two that one client got in the same second end together.
-- **Only who may impersonate can make these up.** The API server first asks about the token they came
-  with. So give nobody the right to impersonate `userextras` who should not have it.
+- **An odd token is refused at sign-in.** krm-foyer reads the same claims, and has to give a token the
+  same name as the API server does. With the webhook on, nobody signs in with a token that it cannot name,
+  such as one without `iat`: signing out could not end it. The log says what is wrong with it.
+- **Who can make these up:** whoever may impersonate `userextras`, and whoever may create
+  `SubjectAccessReviews`. Neither gets any access with it, as the API server first asks about the token that
+  they came with. But they can put programs in somebody's list, and they can learn whether a token was ended
+  if they know its details: whose it is, when it was issued, and its ID or its client. So give nobody these
+  two rights who should not have them.
 
 For kcp, the same lines go into the `WorkspaceAuthenticationConfiguration` of each workspace type
 ([the fixture's](../test/e2e/cluster/kcp/workspaces.yaml)). In a workspace without them no token ends.
@@ -267,9 +286,15 @@ krm-foyer's [metrics](bounds.md#what-is-measured) show what it answered:
   and that is the table above. krm-foyer's is in
   `krm_foyer_token_webhook_certificate_expiry_timestamp_seconds`, and a renewed one is used without a
   restart. So is a changed client CA: to replace it, put both in the ConfigMap for a while.
+- **If a client's key has leaked,** take its CA out of the ConfigMap, and **restart krm-foyer.** A
+  certificate is checked when a connection begins. One that is open goes on, also after its certificate
+  expired or its CA was removed.
+- **Do not restore a backup of Valkey.** Tokens that were ended after it was made are good again until they
+  expire. An empty Valkey is safe: everybody signs in again.
 
 **The clocks** of krm-foyer and the issuer may differ by 5 seconds. With more, a token that was issued just
-before signing out everywhere can go on, if the webhook never saw it. Use NTP.
+before signing out everywhere can go on, if krm-foyer does not know it by name. It does if an API server
+asked about it before, and keeps the 1000 of each person that were issued last. Use NTP.
 
 ## What is tested
 

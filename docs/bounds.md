@@ -528,7 +528,8 @@ An API server that [asks about tokens](token-webhook.md) has bounds of its own, 
 | One question | 1 MiB | Denied |
 | Questions to Valkey under way, per pod | 32, and apart from those of sessions | The rest wait, for as long as an answer may take |
 | Tokens a pod remembers, for when Valkey is down | 20,000 | The others are asked about all the same, and denied when Valkey is down |
-| Programs in a person's list | 20, and each is written at most once in 5 minutes | The one used longest ago goes. Signing out ends it all the same |
+| Programs in a person's list | 20, and each is written at most once in 5 minutes | The one used longest ago goes. Signing out everywhere ends its token all the same |
+| Names of tokens that Valkey keeps per person, of those that API servers asked about | 1000 | The one that was issued longest ago goes. Signing out everywhere ends it all the same, by its time. It does not if the issuer's clock is more than 5 seconds ahead |
 
 **What it adds to a request,** by the API server's own clock
 (`apiserver_authorization_webhook_duration_seconds`), in the e2e fixture with Valkey behind it and about 1000

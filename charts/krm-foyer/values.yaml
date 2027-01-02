@@ -77,7 +77,7 @@ valkey:
 # signing out of krm-foyer also ends the token at the API server, for a copy of it too, and
 # signing out everywhere ends those of kubectl and other programs. It only ever denies, and needs
 # valkey.address. It does nothing until the API server is configured to ask: how, for Kubernetes
-# and for kcp, is in docs/token-webhook.md. Turn it on here one tokenLifetime before that.
+# and for kcp, is in docs/token-webhook.md. Turn it on here before that, in an upgrade of its own.
 tokenWebhook:
   enabled: false
   # A kubernetes.io/tls Secret with the certificate it serves. Required. A renewed one is served
@@ -90,7 +90,8 @@ tokenWebhook:
   clientCAConfigMap:
     name: ""
     key: ca.crt
-  # How long the issuer's ID tokens last at most. One that was issued longer ago is refused.
+  # How long the issuer's ID tokens last at most, a minute or more. One that was issued longer ago
+  # is refused.
   tokenLifetime: 24h
   # Its Service, <fullname>-webhook, on port 443, or on 8444 with clusterIP None.
   service:
