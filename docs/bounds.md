@@ -522,6 +522,26 @@ were opened at scattered times. A longer interval lowers it in proportion.
 What this does not cover is native watches in such numbers: they are asked about in the same
 way, from the gate rather than from krm-stream.
 
+### Measured: a call about everybody
+
+One run each on 2027-01-02, with the streams of 200 identities at one pod, and two pods in all. Everybody's
+access is taken away, and [a call](live-access.md#a-call-to-check-now) about the whole cluster goes to the other
+pod. Per-user streams are of ConfigMaps, each asked about with its user's own token. Shared ones are of
+RoleBindings, at the default `-shared-watch-qps`.
+
+| Streams | Half had ended after | All had ended after | Within 2 seconds |
+| --- | --- | --- | --- |
+| 400 per-user | 0.4 seconds | 0.8 seconds | 400 |
+| 800 per-user | 0.8 seconds | 1.7 seconds | 800 |
+| 1000 per-user | 1.0 seconds | 2.1 seconds | 969 |
+| 1800 per-user | 1.9 seconds | 3.8 seconds | 959 |
+| 200 shared | 2.1 seconds | 6.0 seconds | 99 |
+| 400 shared | 6.1 seconds | 14.0 seconds | 99 |
+| 1000 shared | 18.0 seconds | 38.0 seconds | 99 |
+
+One person who was named in a second call, 0.2 seconds after the first, did not have to wait for the per-user
+ones: 8 to 23 ms. The pod used 0.3 to 2 seconds of CPU for each row.
+
 ## The token webhook
 
 An API server that [asks about tokens](token-webhook.md) has bounds of its own, and none is a setting:

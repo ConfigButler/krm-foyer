@@ -184,6 +184,10 @@ With the [chart](../charts/krm-foyer/README.md#calls-to-check-what-is-open):
 
 It needs [the recheck](bounds.md#the-recheck) itself, so krm-foyer refuses it together with `-recheck-interval=0`.
 
+It costs one small question at the API server for each answer that is open for longer than a second: whose is it?
+(A SelfSubjectReview with the user's own token, reused for 30 seconds.) While that is not known, every call at its
+cluster is taken to be about it.
+
 ### What holds the two seconds
 
 - **Each answer is checked at once, and again a second later.** An API server decides from a copy of the
@@ -198,9 +202,10 @@ It needs [the recheck](bounds.md#the-recheck) itself, so krm-foyer refuses it to
 | A call about | Is done within two seconds, at each pod, for |
 | --- | --- |
 | One person | All they can have open |
-| Everybody at a cluster | SIZE |
-| The same, with [shared streams](watches.md) | SHARED: those questions are asked with the shared identity, and calls take at most half of its `-shared-watch-qps` |
+| Everybody at a cluster | About 950. With 1800, half had ended after 1.9 seconds and the last after 3.8 |
+| The same, with [shared streams](watches.md) | About 100. Those questions are asked with the shared identity, and calls take a quarter of its `-shared-watch-qps` at most, after a burst of half. With 200 the last ended after 6 seconds |
 
+  [Measured](bounds.md#measured-a-call-about-everybody) on one machine, next to the API server.
 - **Calls come together.** However many calls come about the same answer, it is checked once a second at most.
 - **Your API server's own memory counts.** An [authorization webhook's](bounds.md#the-recheck) answers are
   kept by the API server, 5 minutes unless you set it, and a call does not change that.

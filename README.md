@@ -54,7 +54,9 @@ becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pas
   No impersonation, and no fallback to krm-foyer's service account. A
   [shared watch](docs/watches.md), where configured, is opened once with an identity of
   its own, and the API server is asked about every user who reads it. What stays open is
-  [checked again](docs/bounds.md#the-recheck), so lost access ends it within a minute.
+  [checked again](docs/bounds.md#the-recheck), so lost access ends it within a minute, and
+  within seconds if the program that took the access away
+  [calls krm-foyer](docs/live-access.md#a-call-to-check-now).
 - **Frontend code never receives a token.** The browser holds the session sealed
   (AES-GCM) in a Secure, HttpOnly cookie that only krm-foyer's keys open. The cookie is
   itself a bearer credential until the session ends, and is guarded like one. With
