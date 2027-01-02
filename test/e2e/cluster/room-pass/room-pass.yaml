@@ -70,7 +70,7 @@ spec:
       labels:
         app: room-pass
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       serviceAccountName: room-pass
       securityContext:
@@ -165,7 +165,7 @@ spec:
       labels:
         app: dex
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       automountServiceAccountToken: false
       securityContext:

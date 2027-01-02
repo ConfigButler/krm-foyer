@@ -63,7 +63,7 @@ spec:
       labels:
         app: dex
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       serviceAccountName: dex
       securityContext:
@@ -141,7 +141,7 @@ spec:
       labels:
         app: test-issuer
       annotations:
-        krm-foyer.test/config-hash: CONFIG_HASH
+        krm-foyer.test/config-hash: "CONFIG_HASH"
     spec:
       automountServiceAccountToken: false
       securityContext:
