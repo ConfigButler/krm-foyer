@@ -133,7 +133,7 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rechecks, sharing := new(gateway.Rechecks), scopeErr == nil && s.shared.serves(scope)
 	calls := recheck.OpenOptions{Wake: func() { rechecks.Request(nil) }}
 	if sharing {
-		calls.May = s.shared.called.TryAccept
+		calls.May = s.shared.mayAsk
 	}
 	open := s.recheck.Opened(cluster, a.Credential, calls)
 	defer open.Close()

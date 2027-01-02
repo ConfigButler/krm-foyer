@@ -207,11 +207,17 @@ cluster is taken to be about it.
 
 | A call about | Is done within two seconds, at each pod, for |
 | --- | --- |
-| One person | All they can have open |
+| One person | All they can have open. For [shared streams](watches.md), as long as `-shared-watch-qps` has room, see below |
 | Everybody at a cluster | About 950. With 1800, half had ended after 1.9 seconds and the last after 3.8 |
-| The same, with [shared streams](watches.md) | About 100 different questions: a person's streams of the same objects are one. Each is two reviews by the shared identity, and calls take at most half of its `-shared-watch-qps`. With 200 questions, the last stream ended after 6 seconds |
+| The same, with [shared streams](watches.md) | About 100 different questions: a person's streams of the same objects are one. Each is two reviews by the shared identity, and calls take at most half of its `-shared-watch-qps`, and less when the timer needs more than the other half. With 200 questions, the last stream ended after 6 seconds |
 
   [Measured](bounds.md#measured-a-call-about-everybody) on one machine, next to the API server.
+- **A call takes no turn from anybody else.** All shared streams are asked about by one identity, and a stream
+  whose question waits too long ends. So calls only have what the timer and the openings leave of
+  `-shared-watch-qps`. Who is named goes first there too. If nothing is left, the checks of a call wait, and the
+  timer is what ends lost access: within 60 seconds, as without a call. By default that is so from about 1500 different questions
+  open at a pod, or for a moment when more than 50 people open their streams at once.
+  [The load](watches.md#load-on-the-api-server) says how much you need.
 - **Calls come together.** However many calls come about the same answer, it is checked once a second at most.
 - **Your API server's own memory counts.** An [authorization webhook's](bounds.md#the-recheck) answers are
   kept by the API server, 5 minutes unless you set it, and a call does not change that.

@@ -19,10 +19,10 @@ import (
 
 	"github.com/ConfigButler/krm-stream/gateway"
 	"github.com/ConfigButler/krm-stream/gateway/kube"
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
@@ -324,8 +324,8 @@ func TestSharedReviewsAndWatchesUseOneRateBudget(t *testing.T) {
 // reach no API server, as any failed RoundTrip must.
 func TestSharedRateWaitHonorsCancellation(t *testing.T) {
 	api := newSharedAPI(t)
-	limiter := flowcontrol.NewTokenBucketRateLimiter(1, 1)
-	limiter.TryAccept() // Spend the burst, so the next request must wait.
+	limiter := rate.NewLimiter(1, 1)
+	limiter.Allow() // Spend the burst, so the next request must wait.
 	transport := sharedTransport{next: api.Client().Transport, rate: limiter}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

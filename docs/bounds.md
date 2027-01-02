@@ -544,10 +544,21 @@ So with shared streams it is the number of different questions that counts, and 
 One person who was named in a second call, 0.2 seconds after the first, did not have to wait for the per-user
 ones: 3 to 10 ms. The pod used 0.3 to 0.8 seconds of CPU for each row.
 
-**Too many calls end nothing.** With a stand-in for the API server, 200 people opened 1800 shared streams of one scope
-within 30 seconds, at the default settings, and kept them for 45 more. None ended, and none was refused: not without
-calls (2778 reviews), not with a call about a stranger every second (2800), and not with one about
-everybody every second (4192).
+**Too many calls end nothing.** Calls about shared streams have only what the timer and the openings leave of
+`-shared-watch-qps`, and at most half of it. Measured with a stand-in for the API server and the default settings (one run each,
+2027-01-02), where the limit is 100 reviews a second and 1500 different questions:
+
+| Shared streams, and calls about everybody | Reviews a second while held | Ended | Somebody who lost access and was named |
+| --- | --- | --- | --- |
+| 1200 people with one each, no calls | 80 | none | 10 ms at most |
+| The same, a call every second | 81 | none | 40 ms |
+| The same, a call every 0.1 seconds | 85 | none | 10 ms |
+| 1450 people with one each, a call every second | 98 | none | 30 ms |
+| 200 people with nine each, a call every second | 50 | none | 50 ms |
+| 500 people who all open one at the same moment, a call every 0.1 seconds | 66 | none | 1.5 seconds |
+
+The last ones of those 500 had their stream after 8.1 seconds, with and without calls. With more people than the limit allows,
+streams end without any call too: see [the load](watches.md#load-on-the-api-server).
 
 ## The token webhook
 

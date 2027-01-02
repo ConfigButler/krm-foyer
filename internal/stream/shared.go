@@ -12,6 +12,7 @@ import (
 
 	"github.com/ConfigButler/krm-stream/gateway"
 	"github.com/ConfigButler/krm-stream/gateway/kube"
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,7 +21,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
@@ -148,8 +148,10 @@ type shared struct {
 	confined map[gateway.GroupResource][]string
 	// review asks the API server whether a subscriber may list and watch a scope.
 	review gateway.Authorizer
-	// called is how many questions there may be because of calls.
-	called flowcontrol.RateLimiter
+	// rate is what the identity may send, and called is how many questions there may be because of
+	// calls, as long as the reserve is left of rate (mayAsk).
+	rate, called *rate.Limiter
+	reserve      float64
 }
 
 func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
@@ -218,10 +220,9 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient.Transport = sharedTransport{
-		next: httpClient.Transport,
-		rate: flowcontrol.NewTokenBucketRateLimiter(qps, max(1, int(2*qps))),
-	}
+	burst := max(1, int(2*qps))
+	limiter := rate.NewLimiter(rate.Limit(qps), burst)
+	httpClient.Transport = sharedTransport{next: httpClient.Transport, rate: limiter}
 	data, err := dynamic.NewForConfigAndClient(rc, httpClient)
 	if err != nil {
 		return nil, err
@@ -240,11 +241,20 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 		resources: resources,
 		confined:  confined,
 		review:    kube.SubjectAccessReviewAuthorizer(clientset, subjectOf),
-		// Each is two reviews of the one identity that asks about everybody, and a question that
-		// waits too long for its turn ends the stream it is about. So they take half of the turns.
-		called: flowcontrol.NewTokenBucketRateLimiter(qps/4, max(1, int(qps/2))),
+		rate:      limiter,
+		// Each is two reviews, so they take half of the turns at most.
+		called: rate.NewLimiter(rate.Limit(qps/4), max(1, int(qps/2))),
+		// Half of a burst. It is as much as the questions that are let through at once still have to
+		// send, so these do not use it up. And at the default rate, 50 people can come at one moment
+		// before somebody who is named in a call has to wait.
+		reserve: float64(burst) / 2,
 	}, nil
 }
+
+// mayAsk reports whether there is room for one more question because of a call. The one identity asks
+// about everybody, and a question that waits too long for its turn ends the stream it is about. So calls
+// have only what the timer and the openings leave. If that is nothing, the timer has to find it.
+func (sh *shared) mayAsk() bool { return sh.rate.Tokens() >= sh.reserve && sh.called.Allow() }
 
 // authorize asks the API server whether the user of the stream that is open may list and watch
 // scope. A user's streams of one scope (a page opened in several tabs) and their rechecks would each
@@ -281,7 +291,7 @@ func questionAbout(s kube.Subject, scope gateway.Scope) string {
 // the request, so a queued watch can still be abandoned and a review times out.
 type sharedTransport struct {
 	next http.RoundTripper
-	rate flowcontrol.RateLimiter
+	rate *rate.Limiter
 }
 
 func (t sharedTransport) RoundTrip(r *http.Request) (*http.Response, error) {

@@ -1,14 +1,26 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/ConfigButler/krm-stream/gateway"
+	"github.com/ConfigButler/krm-stream/gateway/kube"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/kubeapi"
@@ -252,6 +264,146 @@ func TestTooManyCallsAboutSharedStreams(t *testing.T) {
 			if got := gauge(t, m, "krm_foyer_streams_open"); got != "100" {
 				t.Errorf("%s streams are open, want all 100", got)
 			}
+		})
+	}
+}
+
+// reviewer stands in for the connection to an API server that only answers reviews, at once.
+type reviewer func(user string) bool
+
+func (allowed reviewer) RoundTrip(r *http.Request) (*http.Response, error) {
+	sent, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	var review authorizationv1.SubjectAccessReview
+	if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(sent, nil, &review); err != nil {
+		return nil, err
+	}
+	review.Status.Allowed = allowed(review.Spec.User)
+	body, err := json.Marshal(review)
+	return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(bytes.NewReader(body)), Request: r}, err
+}
+
+// sharedBy is what shared streams need, at an API server that reviewer stands in for.
+func sharedBy(t *testing.T, c *recheck.Checker, qps float32, allowed reviewer) *shared {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(sharedToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := newShared(SharedConfig{TokenFile: file, Resources: mustResources(t), QPS: qps}, &Streams{
+		api: apiAt(t, "https://kubernetes.example"), gate: mustGate(t), recheck: c, transport: allowed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sh
+}
+
+// At the default rate, 50 people can open a stream at one moment, and somebody who is named is still
+// asked about at once. With more than that, calls wait, and not for long.
+func TestTheReserveThatCallsLeave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sh := sharedBy(t, mustChecker(t), 0, nil)
+		sh.rate.AllowN(time.Now(), 2*50)
+		if !sh.mayAsk() {
+			t.Error("a call waits for 50 people who open a stream")
+		}
+		sh.rate.AllowN(time.Now(), 2)
+		if sh.mayAsk() {
+			t.Error("a call does not wait for 51 people who open a stream")
+		}
+		sh.rate.AllowN(time.Now(), 2*49)
+		time.Sleep(time.Second)
+		if !sh.mayAsk() {
+			t.Error("a call still waits a second later")
+		}
+	})
+}
+
+// The timer's questions alone can take most of what the shared watches' identity may send, or all of
+// it. A call about everybody every second then makes none of them wait so long that its stream
+// ends: calls have what is left. Who is named is still asked about at once, if anything is left, and
+// otherwise when the timer comes to them.
+func TestCallsHaveWhatTheTimerLeaves(t *testing.T) {
+	const qps, every = 10, 30 * time.Second
+	for name, tc := range map[string]struct {
+		people int // two reviews each, every 30 seconds
+		within time.Duration
+	}{
+		"most is taken":   {qps * 30 / 2 * 8 / 10, 2 * time.Second},
+		"all of it taken": {qps * 30 / 2, every + 2*time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, err := recheck.New(recheck.Config{Interval: every, DecisionTTL: 10 * time.Second,
+					WhoIs: func(_ context.Context, _ kubeapi.Cluster, cred gate.Credential) (string, error) {
+						return cred.Token, nil
+					}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var bobIsOut atomic.Bool
+				sh := sharedBy(t, c, qps, func(user string) bool { return user != "bob" || !bobIsOut.Load() })
+				scope := gateway.Scope{Group: "hello.krm-foyer.example", Version: "v1", Resource: "notes", Namespace: "hello"}
+				ctx, leave := context.WithCancel(t.Context())
+				defer func() { leave(); time.Sleep(time.Minute) }() // until all of it has stopped
+				bobEnded := make(chan struct{})
+				for i := range tc.people { // as krm-stream does for a stream
+					user := "user-" + strconv.Itoa(i)
+					if i == tc.people/2 {
+						user = "bob"
+					}
+					go func() {
+						time.Sleep(every * time.Duration(i) / time.Duration(tc.people))
+						wake := make(chan struct{}, 1)
+						open := c.Opened(kubeapi.Cluster{}, gate.Credential{Token: user}, recheck.OpenOptions{May: sh.mayAsk, Wake: func() {
+							select {
+							case wake <- struct{}{}:
+							default:
+							}
+						}})
+						defer open.Close()
+						timer := time.NewTicker(every)
+						defer timer.Stop()
+						for ctx.Err() == nil {
+							asking, done := context.WithTimeout(ctx, recheck.Timeout)
+							err := sh.authorize(asking, open, subscriber{kube.Subject{User: user}}, scope)
+							done()
+							if user == "bob" && errors.Is(err, recheck.ErrDenied) {
+								close(bobEnded)
+								return
+							}
+							if err != nil && ctx.Err() == nil {
+								t.Errorf("the stream of %s ended: %v", user, err)
+								return
+							}
+							select {
+							case <-timer.C:
+							case <-wake:
+							case <-ctx.Done():
+							}
+						}
+					}()
+				}
+				go func() {
+					for ctx.Err() == nil {
+						c.CheckNow("", "")
+						time.Sleep(time.Second)
+					}
+				}()
+				time.Sleep(5 * time.Minute)
+				bobIsOut.Store(true)
+				start := time.Now()
+				c.CheckNow("", "bob")
+				select {
+				case <-bobEnded:
+					t.Logf("who was named went on for %v", time.Since(start))
+				case <-time.After(tc.within):
+					t.Errorf("who was named still goes on after %v", tc.within)
+				}
+			})
 		})
 	}
 }

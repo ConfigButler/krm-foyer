@@ -281,6 +281,14 @@ API server's priority and fairness applies on top. Reviews that
 cannot be sent in time show as `error` results and `UPSTREAM_UNAVAILABLE` streams,
 never as streams served without a check.
 
+So that limit is also how many pairs a pod can hold: `-shared-watch-qps × recheck interval / 2`, which is 1500 by default. With
+more, streams end because their turn does not come. Stay well below it, or raise the limit.
+
+[Calls to check now](live-access.md#a-call-to-check-now) add two checks for each pair they are about, so four reviews, and
+never more than one check a second for a pair, however many calls come. They take at most half of `-shared-watch-qps`,
+and only what the rest leaves. So calls can bring the load up to the limit, and not past it, and with too many pairs they
+are late.
+
 How the two flags trade revocation time against load, as planning estimates for 200
 users each on one scope (nine scopes each: multiply the load by nine):
 

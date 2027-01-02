@@ -417,8 +417,9 @@ access can have it asked at once ([how to use it](live-access.md#a-call-to-check
   and says that the others were not told.
 - **It is bounded.** One answer is checked once a second at most, and a pod checks at most 500 a second, whoever is
   named first. While krm-foyer does not know whose an answer is, it does not go before the others: every name is about
-  it. [Shared streams](#shared-watches) take at most half of `-shared-watch-qps`, and one whose question
-  was just answered for another stream takes nothing. Calls that come together are one message.
+  it. [Shared streams](#shared-watches) have only what the timer and the openings leave of `-shared-watch-qps`,
+  and at most half of it: one identity asks about everybody there, and who waits too long for an answer loses the stream.
+  If nothing is left, the check waits, and the timer finds it. One whose question was just answered for another stream takes nothing. Calls that come together are one message.
 
 ## Login and sessions
 
