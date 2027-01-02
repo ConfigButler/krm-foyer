@@ -558,6 +558,15 @@ func TestChartWithATokenWebhook(t *testing.T) {
 	}
 }
 
+// Every lifetime that krm-foyer takes, the chart takes too.
+func TestChartTakesALifetime(t *testing.T) {
+	for lifetime, want := range map[string]time.Duration{"60s": time.Minute, "1m": time.Minute, "0.5h": 30 * time.Minute, "1h30m": 90 * time.Minute, "90000ms": 90 * time.Second} {
+		if got := parseRendered(t, render(t, nil, append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime="+lifetime)...)).login.store.TokenLifetime; got != want {
+			t.Errorf("%s is %v, want %v", lifetime, got, want)
+		}
+	}
+}
+
 // containerPort is the port of the pod that has name.
 func containerPort(t *testing.T, r rendered, name string) int32 {
 	t.Helper()
@@ -641,10 +650,17 @@ func TestChartRefusesValues(t *testing.T) {
 			"valkey.tls.caConfigMap.name=ca"}, "of no use with valkey.tls.enabled=false"},
 		"a webhook without Valkey": {[]string{"tokenWebhook.enabled=true", "tokenWebhook.tls.secretName=a", "tokenWebhook.clientCAConfigMap.name=b"},
 			"tokenWebhook.enabled needs valkey.address"},
-		"a webhook without a certificate":   {append(slices.Clone(withWebhook), "tokenWebhook.tls.secretName="), "needs tokenWebhook.tls.secretName"},
-		"a webhook without a client CA":     {append(slices.Clone(withWebhook), "tokenWebhook.clientCAConfigMap.name="), "tokenWebhook.clientCAConfigMap.name"},
-		"a lifetime without a unit":         {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=24"), "/tokenWebhook/tokenLifetime"},
-		"a webhook's address that is none":  {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=none"), "/tokenWebhook/service/clusterIP"},
+		"a webhook without a certificate":  {append(slices.Clone(withWebhook), "tokenWebhook.tls.secretName="), "needs tokenWebhook.tls.secretName"},
+		"a webhook without a client CA":    {append(slices.Clone(withWebhook), "tokenWebhook.clientCAConfigMap.name="), "tokenWebhook.clientCAConfigMap.name"},
+		"a lifetime without a unit":        {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=24"), "/tokenWebhook/tokenLifetime"},
+		"a webhook's address that is none": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=none"), "/tokenWebhook/service/clusterIP"},
+		"a headless webhook at a node port": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None", "tokenWebhook.service.type=NodePort"),
+			"clusterIP None cannot be a NodePort"},
+		"a headless webhook behind a load balancer": {append(slices.Clone(withWebhook), "tokenWebhook.service.clusterIP=None", "tokenWebhook.service.type=LoadBalancer"),
+			"clusterIP None cannot be a LoadBalancer"},
+		"a lifetime of nothing":             {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0s"), "tokenLifetime must be a minute at least"},
+		"a lifetime under a minute":         {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=59s"), "tokenLifetime must be a minute at least"},
+		"a lifetime in milliseconds":        {append(slices.Clone(withWebhook), "tokenWebhook.tokenLifetime=0h0m900ms"), "tokenLifetime must be a minute at least"},
 		"a webhook's misspelt key":          {append(slices.Clone(withWebhook), "tokenWebhook.clientCA=x"), "clientCA"},
 		"no replicas":                       {[]string{"replicaCount=0"}, "/replicaCount"},
 		"fewer than no replicas":            {[]string{"replicaCount=-1"}, "/replicaCount"},

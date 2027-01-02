@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,8 +72,9 @@ type Config struct {
 type Handler struct {
 	cfg Config
 
-	mu         sync.Mutex
-	complained time.Time
+	mu sync.Mutex
+	// complained and broke are when the log last said so (complain, failed).
+	complained, broke time.Time
 }
 
 // New returns the Handler for cfg.
@@ -88,7 +90,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	result, version := metrics.TokenInvalid, v1
 	defer func() {
 		if recover() != nil {
-			h.complain("krm-foyer failed on it")
+			h.failed()
 			result = metrics.TokenInvalid
 		}
 		say(w, version, denials[result])
@@ -174,14 +176,29 @@ func say(w http.ResponseWriter, version string, why denial) {
 // complain says in the log what is wrong with a question, at most once a minute: whoever can
 // ask could fill it. What the question says about the token is never in why.
 func (h *Handler) complain(why string) {
+	if h.due(&h.complained) {
+		h.cfg.Logger.Warn("a question of an API server about a token was denied, as it cannot be read: "+
+			"see docs/token-webhook.md for what its configuration has to say", "why", why)
+	}
+}
+
+// failed says in the log where krm-foyer panicked, as often. What it panicked with is left out: it
+// may hold what the question says. The stack shows no values, only where they are.
+func (h *Handler) failed() {
+	if h.due(&h.broke) {
+		h.cfg.Logger.Error("krm-foyer failed on a question of an API server about a token, and denied it", "stack", string(debug.Stack()))
+	}
+}
+
+// due reports whether last is long enough ago to say it again, and then sets it to now.
+func (h *Handler) due(last *time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.complained.IsZero() && time.Since(h.complained) < complainEvery {
-		return
+	if !last.IsZero() && time.Since(*last) < complainEvery {
+		return false
 	}
-	h.complained = time.Now()
-	h.cfg.Logger.Warn("a question of an API server about a token was denied, as it cannot be read: "+
-		"see docs/token-webhook.md for what its configuration has to say", "why", why)
+	*last = time.Now()
+	return true
 }
 
 // errNoToken is that a question says nothing about a token of a person.

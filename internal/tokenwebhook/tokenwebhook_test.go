@@ -255,11 +255,26 @@ func TestWhatMayBeMissing(t *testing.T) {
 	}
 }
 
+func breaks(_ context.Context, tok session.Token) session.Standing { panic(tok) }
+
 // Whatever happens while it is asked, there is an answer, and it is no yes.
 func TestAlwaysAnAnswer(t *testing.T) {
-	h := New(Config{Tokens: tokensFunc(func(context.Context, session.Token) session.Standing { panic("secret-jti") })})
-	if a := ask(t, h, question(t, v1, about())); !a.Status.Denied {
-		t.Errorf("after a panic: %+v", a.Status)
+	var logs bytes.Buffer
+	h := New(Config{Logger: slog.New(slog.NewTextHandler(&logs, nil)), Tokens: tokensFunc(breaks)})
+	ask(t, h, "no question") // what is wrong with others does not keep that out of the log
+	for range 3 {
+		if a := ask(t, h, question(t, v1, about())); !a.Status.Denied {
+			t.Errorf("after a panic: %+v", a.Status)
+		}
+	}
+	// The log says where it was, once a minute, and nothing of what was asked.
+	if got := strings.Count(logs.String(), "tokenwebhook.breaks("); got != 1 {
+		t.Errorf("the log says %d times where it was:\n%s", got, logs.String())
+	}
+	for _, secret := range []string{"secret-jti", "jane", "kubectl", "issuer.test"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("%q is in the log:\n%s", secret, logs.String())
+		}
 	}
 	h = New(Config{Tokens: always(session.TokenOpen)})
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {

@@ -30,6 +30,18 @@
 {{- if not (and $webhook.tls.secretName $webhook.clientCAConfigMap.name) }}
 {{- fail "tokenWebhook.enabled needs tokenWebhook.tls.secretName, the certificate it serves with, and tokenWebhook.clientCAConfigMap.name, the CA of the API servers' client certificates (docs/token-webhook.md)" }}
 {{- end }}
+{{- if and (eq $webhook.service.clusterIP "None") (ne $webhook.service.type "ClusterIP") }}
+{{- fail (printf "a tokenWebhook.service with clusterIP None cannot be a %s: an address of a node or a load balancer needs one of the cluster's behind it" $webhook.service.type) }}
+{{- end }}
+{{- /* Helm has no function that reads a duration. */}}
+{{- $units := dict "h" 3600.0 "m" 60.0 "s" 1.0 "ms" 0.001 "us" 0.000001 "µs" 0.000001 "ns" 0.000000001 }}
+{{- $seconds := 0.0 }}
+{{- range regexFindAll "[0-9.]+[a-zµ]+" $webhook.tokenLifetime -1 }}
+{{- $seconds = addf $seconds (mulf (regexFind "^[0-9.]+" . | float64) (get $units (regexFind "[a-zµ]+$" .))) }}
+{{- end }}
+{{- if lt $seconds 60.0 }}
+{{- fail (printf "tokenWebhook.tokenLifetime must be a minute at least, got %s: it is how long the issuer's ID tokens last" $webhook.tokenLifetime) }}
+{{- end }}
 {{- end }}
 {{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
 {{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}

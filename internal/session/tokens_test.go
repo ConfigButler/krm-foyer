@@ -690,3 +690,97 @@ func TestWithoutAWebhook(t *testing.T) {
 		t.Error("a Manager answers API servers without a store")
 	}
 }
+
+// What the store once said of a token, this process still knows when the store goes down: that it
+// has ended, or that nobody can know. Having seen it open before does not count then.
+func TestWhatTheStoreSaidAndThenDown(t *testing.T) {
+	for what, c := range map[string]struct {
+		happens     func(t *testing.T, f *recorded, other pod, cookie *http.Cookie)
+		said, after Standing
+	}{
+		"ended elsewhere": {func(t *testing.T, _ *recorded, other pod, cookie *http.Cookie) {
+			if err := other.everywhere(t, cookie); err != nil {
+				t.Fatal(err)
+			}
+		}, TokenEnded, TokenEnded},
+		"lost its data": {func(_ *testing.T, f *recorded, _ pod, _ *http.Cookie) { f.server.FlushAll() }, TokenUnaccounted, TokenUnknown},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newTokens(t)
+			p, other := f.running(), f.running()
+			s, _ := f.signsIn(p.user(), "one")
+			cookie := p.start(t, s)
+			kubectl := f.kubectl(s, "kubectl")
+			wantStanding(t, "before", p, kubectl, TokenOpen)
+			c.happens(t, f, other, cookie)
+			wantStanding(t, "after", p, kubectl, c.said)
+			p.way.breakIt()
+			wantStanding(t, "with the store down", p, kubectl, c.after)
+		})
+	}
+}
+
+// A store that lost its data while everything runs accounts for tokens again, without a restart.
+func TestTheStoreLosesItsDataWhileRunning(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s := p.user()
+	f.server.FlushAll()
+	p.m.records.look() // as it does every few seconds
+	eventually(t, "the store says again since when it knows", func() bool { return f.server.Exists("foyer:tokens-since") })
+	wantStanding(t, "a token of before", p, f.kubectl(s, "before"), TokenUnaccounted)
+	f.advance(time.Minute)
+	wantStanding(t, "a token of after", p, f.kubectl(s, "after"), TokenOpen)
+}
+
+// The store is down from the logout until after the session would have expired. Its token lasts
+// longer, and so does the wait to end it.
+func TestALogoutWaitsForAsLongAsTheToken(t *testing.T) {
+	f := newTokens(t)
+	p := f.running()
+	s, tok := f.signsIn(p.user(), "long")
+	now := f.clock.Now()
+	s.TokenExpiry = now.Add(20 * time.Hour)
+	s.IDToken = jwt(t, map[string]any{"iss": s.Issuer, "sub": s.Subject, "aud": "krm-foyer", "jti": "long", "iat": now.Unix(), "exp": s.TokenExpiry.Unix()})
+	cookie := p.start(t, s)
+	p.way.breakIt()
+	if confirmed, _ := p.end(cookie); confirmed {
+		t.Fatal("the logout is confirmed without the store")
+	}
+	// At this process the token has ended by both of its names.
+	byTime := tok
+	byTime.ID = ""
+	wantStanding(t, "by its jti", p, tok, TokenEnded)
+	wantStanding(t, "by its time", p, byTime, TokenEnded)
+	f.advance(maxAge + time.Minute)
+	eventually(t, "it was tried since", func() bool { return p.metric(t, "krm_foyer_logouts_waiting 1") })
+	time.Sleep(tryEvery + tryEvery/2)
+	p.way.repair()
+	eventually(t, "the logout is written", func() bool { return p.metric(t, "krm_foyer_logouts_waiting 0") })
+	wantStanding(t, "elsewhere", f.running(), tok, TokenEnded)
+}
+
+// Whoever got a refusal is told to sign in again if their token has ended, or if nobody can know
+// whether it has: that does not change either.
+func TestSignedOutWithATokenNobodyKnows(t *testing.T) {
+	f := newTokens(t)
+	p, other := f.running(), f.running()
+	s, _ := f.signsIn(p.user(), "one")
+	cookie := p.start(t, s)
+	s = p.mustLookup(t, cookie)
+	if p.m.SignedOut(t.Context(), s) {
+		t.Error("with an open session and its token open")
+	}
+	// The session goes on, and the store no longer knows of its token.
+	f.server.Del("foyer:tokens-since")
+	f.server.Del("foyer:{" + string(recordID(s).Person) + "}:tokens-open")
+	if !p.m.SignedOut(t.Context(), s) {
+		t.Error("with a token that is unaccounted for, they are not told to sign in again")
+	}
+	if err := p.everywhere(t, cookie); err != nil {
+		t.Fatal(err)
+	}
+	if !other.m.SignedOut(t.Context(), s) {
+		t.Error("after signing out everywhere")
+	}
+}

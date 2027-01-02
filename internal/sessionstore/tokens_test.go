@@ -674,7 +674,7 @@ func TestCheckOfTokens(t *testing.T) {
 // slow passes on to addr, and each part of an answer comes d later.
 func slow(t *testing.T, addr string, d time.Duration) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +685,7 @@ func slow(t *testing.T, addr string, d time.Duration) string {
 			if err != nil {
 				return
 			}
-			to, err := net.Dial("tcp", addr)
+			to, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
 			if err != nil {
 				_ = from.Close()
 				continue
