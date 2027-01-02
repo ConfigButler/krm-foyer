@@ -31,10 +31,9 @@ const (
 	askTimeout   = time.Second
 	writeTimeout = 2 * time.Second
 	// patience is how long a request waits for an answer, also when others have to be asked about
-	// first. It is far longer than askTimeout: who waits for a store that hangs hears that it is
-	// down, so this is for a queue that moves, and to ask again after a lost answer. A process
-	// that is short of CPU, with hundreds of sessions that come at once, needs seconds for it, and
-	// its store is well.
+	// first, or when the store went silent a moment ago. It is far longer than askTimeout: a
+	// process that is short of CPU, with hundreds of sessions that come at once, needs seconds for
+	// it, and its store is well.
 	patience = 5 * time.Second
 	// shareFor is how old an answer may be that one open response takes from another of
 	// the same session.
@@ -86,6 +85,9 @@ type records struct {
 	// not wait for it either: run finds out when it is back. A write that fails never sets it:
 	// a store that takes no writes can still say who is signed in.
 	down bool
+	// silence is set while down, if nothing but silence says so: no answer came in time. A process
+	// that is short of CPU, or a store that is, looks the same for a moment.
+	silence *silence
 	// unwritable is that the store did not take a write, and has not taken all since.
 	unwritable bool
 	waiting    map[sessionstore.ID]removal
@@ -168,6 +170,14 @@ func (c *call[T]) wait(d time.Duration) bool {
 	}
 }
 
+// silence is that the store does not answer, and has not refused either.
+type silence struct {
+	// until is for how long a request that needs an answer waits for the store to come back.
+	until time.Time
+	// over is closed once more is known: it is back, or it refuses.
+	over chan struct{}
+}
+
 // removal is a record that is still to be removed.
 type removal struct {
 	expires time.Time
@@ -195,12 +205,13 @@ func recordID(s Session) sessionstore.ID {
 // before a logout that is complete by now.
 //
 // An answer can get lost, or come too late, while the store answers others: then it is not down,
-// and the request asks again. That is for a session this process never saw. One that it saw
-// goes on without the answer (withoutStore).
+// and the request asks again. If nobody gets an answer it waits for the store to come back, and
+// asks then, but only in the first moments of that (silence). Both are for a session this process
+// never saw. One that it saw goes on without the answer (withoutStore).
 func (rs *records) request(ctx context.Context, s Session) error {
 	until := time.Now().Add(patience)
 	for range patience / askTimeout {
-		if decided, err := rs.withoutAsking(s); decided {
+		if decided, err := rs.withoutAskingYet(ctx, s, until); decided {
 			return err
 		}
 		if err := rs.requestOnce(ctx, s, time.Until(until)); !errors.Is(err, errLost) {
@@ -283,6 +294,39 @@ func (rs *records) withoutAsking(s Session) (decided bool, err error) {
 		return true, rs.withoutStore(k)
 	}
 	return false, nil
+}
+
+// withoutAskingYet is withoutAsking for a request that can wait until then: it does not take the
+// store's first silence for an answer.
+func (rs *records) withoutAskingYet(ctx context.Context, s Session, until time.Time) (decided bool, err error) {
+	for {
+		decided, err = rs.withoutAsking(s)
+		if !errors.Is(err, ErrUnavailable) {
+			return decided, err
+		}
+		rs.mu.Lock()
+		quiet := rs.silence
+		rs.mu.Unlock()
+		if quiet == nil || !quiet.ends(ctx, until) {
+			return decided, err
+		}
+	}
+}
+
+// ends waits for the end of q, and reports whether it came in time.
+func (q *silence) ends(ctx context.Context, until time.Time) bool {
+	if q.until.Before(until) {
+		until = q.until
+	}
+	late := time.NewTimer(time.Until(until))
+	defer late.Stop()
+	select {
+	case <-q.over:
+		return true
+	case <-late.C:
+	case <-ctx.Done(): // nobody waits for it any more
+	}
+	return false
 }
 
 // withoutStore decides about a session while the store cannot be asked. rs.mu is held.
@@ -586,8 +630,28 @@ func (rs *records) failed(err error, asked time.Time) {
 	if !rs.down {
 		rs.down = true
 		rs.logger.Warn("the session store cannot be reached", "err", err)
+		if silent(err) {
+			rs.silence = &silence{until: time.Now().Add(patience), over: make(chan struct{})}
+		}
+	} else if !silent(err) {
+		rs.endSilence()
 	}
 	rs.look()
+}
+
+// silent is that no answer came in time. Anything else, such as a connection that is refused, says
+// how the store is.
+func silent(err error) bool {
+	var timed interface{ Timeout() bool }
+	return errors.As(err, &timed) && timed.Timeout()
+}
+
+// endSilence lets those go on who wait for the store to come back. rs.mu is held.
+func (rs *records) endSilence() {
+	if rs.silence != nil {
+		close(rs.silence.over)
+		rs.silence = nil
+	}
 }
 
 // unwritten notes that the store did not take a write. Nothing follows from it for a
@@ -768,6 +832,7 @@ func (rs *records) probe(ctx context.Context) bool {
 	rs.answers(asked)
 	if rs.down {
 		rs.down = false
+		rs.endSilence()
 		rs.logger.Info("the session store can be reached again")
 	}
 	rs.metrics.StoreReachable(true)

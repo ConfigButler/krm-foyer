@@ -452,8 +452,9 @@ func TestACrowdIsNoOutage(t *testing.T) {
 }
 
 // A store hangs, and far more requests wait than it can be asked for, each of a session of its
-// own. As soon as it is known that it is down, they all go on, and nobody else is asked about.
-// Only those who were asked about right before that have a second of their own.
+// own. As soon as it is known that it is down, all go on whose session it saw, and nobody else is
+// asked about. Only those who were asked about right before that have a second of their own. Who
+// cannot go on without an answer waits for the store to come back, for no longer than their patience.
 func TestACrowdAtAStoreThatHangs(t *testing.T) {
 	const many = 1800
 	for name, late := range map[string]time.Duration{"from the start": 0, "while they wait": 500 * time.Millisecond} {
@@ -472,7 +473,7 @@ func TestACrowdAtAStoreThatHangs(t *testing.T) {
 			defer p.way.release()
 			hangs := time.Now().Add(late)
 			var wrong atomic.Int32
-			var wg sync.WaitGroup
+			var wg, known sync.WaitGroup
 			ask := func(cookie *http.Cookie, seen bool) {
 				_, err := p.lookup(cookie)
 				if err != nil && (seen || !errors.Is(err, ErrUnavailable)) {
@@ -480,16 +481,20 @@ func TestACrowdAtAStoreThatHangs(t *testing.T) {
 				}
 			}
 			for i := range many / 2 {
-				wg.Go(func() { ask(seen[i], true) })
+				known.Go(func() { ask(seen[i], true) })
 				wg.Go(func() { ask(unseen[i], false) })
 			}
 			if late > 0 {
 				time.Sleep(time.Until(hangs))
 				p.way.hold()
 			}
-			wg.Wait()
+			known.Wait()
 			if took := time.Since(hangs); took > 2*askTimeout+500*time.Millisecond {
-				t.Errorf("the last one waited %v after it hung", took)
+				t.Errorf("the last one it saw waited %v after it hung", took)
+			}
+			wg.Wait()
+			if took := time.Since(hangs.Add(-late)); took > patience+500*time.Millisecond {
+				t.Errorf("the last one it never saw waited %v", took)
 			}
 			if n := int(p.value(t, `krm_foyer_session_store_questions_total{result="failed"}`)); n == 0 || n > 2*cap(p.m.records.asking) {
 				t.Errorf("%d questions were asked in vain", n)
@@ -499,6 +504,70 @@ func TestACrowdAtAStoreThatHangs(t *testing.T) {
 			}
 			if !p.metric(t, `krm_foyer_session_store_questions_total{result="busy"} 0`) {
 				t.Error("somebody waited until their patience ended")
+			}
+		})
+	}
+}
+
+// No answer comes for a moment, to anybody: the process or the store is short of CPU. Nobody asked
+// later and was answered, so the store counts as down. Who comes with a session that this process
+// never saw waits until it is back, and then the store decides.
+func TestAStoreThatIsSilentForAMoment(t *testing.T) {
+	type pods struct{ p, other pod }
+	for name, test := range map[string]struct {
+		next func(s pods, unseen *http.Cookie, leave func())
+		want error
+		most time.Duration
+	}{
+		"it comes back": {func(s pods, _ *http.Cookie, _ func()) { s.p.way.release() }, nil, 2 * tryEvery},
+		"and the session ended meanwhile": {func(s pods, unseen *http.Cookie, _ func()) {
+			s.other.end(unseen)
+			s.p.way.release()
+		}, ErrNoSession, 2 * tryEvery},
+		"then it refuses":   {func(s pods, _ *http.Cookie, _ func()) { s.p.way.breakIt() }, ErrUnavailable, 2 * tryEvery},
+		"the client leaves": {func(_ pods, _ *http.Cookie, leave func()) { leave() }, ErrUnavailable, 200 * time.Millisecond},
+		"it stays away":     {func(pods, *http.Cookie, func()) {}, ErrUnavailable, patience - askTimeout/2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecorded(t)
+			s := pods{f.running(), f.running()}
+			seen, unseen := s.p.start(t, s.p.user()), s.other.start(t, s.other.bob())
+			s.p.way.hold()
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			start, answer := time.Now(), make(chan error, 1)
+			go func() {
+				_, err := s.p.m.Lookup(request(http.MethodGet, unseen).WithContext(ctx))
+				answer <- err
+			}()
+			eventually(t, "the store is down", func() bool { return s.p.metric(t, "krm_foyer_session_store_reachable 0") })
+			select {
+			case err := <-answer:
+				t.Fatalf("it did not wait: %v", err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			wantSession(t, "a session it saw, meanwhile", s.p, seen, nil)
+			then := time.Now()
+			test.next(s, unseen, leave)
+			if err := <-answer; !errors.Is(err, test.want) {
+				t.Errorf("it got %v, want %v", err, test.want)
+			}
+			if took := time.Since(then); took > test.most {
+				t.Errorf("that took %v, want at most %v", took, test.most)
+			}
+			if took := time.Since(start); took > patience+500*time.Millisecond {
+				t.Errorf("it waited %v in all", took)
+			}
+			if name != "it stays away" {
+				return
+			}
+			// Only the first moments are like that.
+			time.Sleep(askTimeout + 200*time.Millisecond)
+			start = time.Now()
+			wantSession(t, "a session it never saw, later", s.p, unseen, ErrUnavailable)
+			if took := time.Since(start); took > 200*time.Millisecond {
+				t.Errorf("who comes later waits %v", took)
 			}
 		})
 	}
