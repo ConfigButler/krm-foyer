@@ -429,6 +429,16 @@ func read[T any](tab context.Context, action chromedp.Action[T]) T {
 	return v
 }
 
+// shown is what action reads from the tab, for Eventually, while the tab is on its way to another
+// page. One that is replaced while it is read is an error, and then Eventually asks again.
+func shown[T any](tab context.Context, action chromedp.Action[T]) func() (T, error) {
+	return func() (T, error) {
+		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
+		defer cancel()
+		return chromedp.Run(ctx, action)
+	}
+}
+
 // inPage evaluates script in the tab's page and returns its string result, or the one its
 // promise resolves to.
 func inPage(tab context.Context, script string) string {

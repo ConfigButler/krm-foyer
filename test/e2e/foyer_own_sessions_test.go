@@ -460,7 +460,7 @@ var _ = Describe("The page of people's own sessions", Label("browser", "foyer"),
 		run(tab, chromedp.Navigate(fx.foyerURL+"/environments/"), chromedp.WaitVisible(chromedp.ID("logout")), chromedp.Click(chromedp.ID("logout")), chromedp.WaitVisible(chromedp.ID("sign-out-everywhere")))
 		Expect(read(tab, chromedp.Text(chromedp.ID("elsewhere")))).To(Equal("You are signed in 2 times."))
 		run(tab, chromedp.Click(chromedp.ID("sign-out-everywhere")))
-		Eventually(func() string { return read(tab, chromedp.Location()) }).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + "/auth/logged-out"))
+		Eventually(shown(tab, chromedp.Location())).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + "/auth/logged-out"))
 		Expect(phone.b.get(ctx, "/auth/session").Code).To(Equal(http.StatusUnauthorized))
 	}, SpecTimeout(2*time.Minute))
 })

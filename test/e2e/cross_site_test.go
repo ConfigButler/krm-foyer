@@ -70,9 +70,8 @@ var _ = Describe("Attack: another site", Label("browser", "foyer"), Ordered, fun
 				By(how)
 				run(tab, chromedp.Navigate(from))
 				// It arrived, and krm-foyer is what refused it.
-				Eventually(func() string { return read(tab, chromedp.Location()) }).WithTimeout(10 * time.Second).
-					Should(Equal(fx.foyerURL + form.path))
-				Eventually(func() string { return read(tab, chromedp.Text(chromedp.CSS("body"))) }).WithTimeout(10 * time.Second).
+				Eventually(shown(tab, chromedp.Location())).WithTimeout(10 * time.Second).Should(Equal(fx.foyerURL + form.path))
+				Eventually(shown(tab, chromedp.Text(chromedp.CSS("body")))).WithTimeout(10 * time.Second).
 					Should(ContainSubstring(form.says))
 				run(tab, chromedp.Navigate(fx.foyerURL+"/auth/session"))
 				Expect(read(tab, chromedp.Text(chromedp.CSS("body")))).To(ContainSubstring(`"authenticated":true`), "alice was signed out")
