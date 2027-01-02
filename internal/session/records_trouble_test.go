@@ -669,6 +669,46 @@ func TestAnswersThatAreAlwaysLost(t *testing.T) {
 	}
 }
 
+// The first answer gets lost, and then the queue does not move. Who waits has one patience for both.
+func TestAQueueAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	f := newRecorded(t)
+	p, other := f.running(), f.running()
+	unseen, fine := other.start(t, other.user()), other.start(t, other.bob())
+	handle := other.mustLookup(t, unseen).Handle()
+	asked, never := make(chan struct{}, 9), make(chan struct{})
+	defer close(never)
+	f.server.Server().SetPreHook(func(c *server.Peer, command string, args ...string) bool {
+		if command != "GETRANGE" || !strings.HasSuffix(args[0], handle) {
+			return false
+		}
+		asked <- struct{}{}
+		<-never
+		c.Close()
+		return true
+	})
+	start, answer := time.Now(), make(chan error, 1)
+	go func() { _, err := p.lookup(unseen); answer <- err }()
+	<-asked
+	wantSession(t, "another meanwhile", p, fine, nil)
+	turns := p.m.records.asking
+	go func() {
+		for range cap(turns) {
+			turns <- struct{}{} // the last one waits for the question that gets lost
+		}
+	}()
+	err, took := <-answer, time.Since(start)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Errorf("a session it never saw: %v, want %v", err, ErrUnavailable)
+	}
+	if took < patience-100*time.Millisecond || took > patience+500*time.Millisecond {
+		t.Errorf("it waited %s, want %s", took, patience)
+	}
+	for range cap(turns) {
+		<-turns
+	}
+}
+
 // An answer says how things were when it was asked for. However late it comes, the ten minutes
 // without a store begin there.
 func TestALateAnswerIsAsOldAsItsQuestion(t *testing.T) {
