@@ -119,6 +119,36 @@
       }
     },
 
+    "tokenWebhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The listener that tells API servers which tokens were ended. See docs/token-webhook.md.",
+      "required": ["enabled", "tls", "clientCAConfigMap", "tokenLifetime", "service"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secretName"],
+          "properties": {
+            "secretName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] }
+          }
+        },
+        "clientCAConfigMap": { "$ref": "#/$defs/configMapRef" },
+        "tokenLifetime": { "$ref": "#/$defs/duration" },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
+            "clusterIP": { "type": "string", "pattern": "^[0-9A-Fa-f.:]*$" },
+            "nodePort": { "anyOf": [{ "type": "null" }, { "type": "integer", "minimum": 1, "maximum": 65535 }] },
+            "annotations": { "type": "object" }
+          }
+        }
+      }
+    },
     "valkey": {
       "type": "object",
       "additionalProperties": false,
@@ -176,7 +206,12 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "from": { "type": "array", "items": { "type": "object" }, "description": "NetworkPolicyPeers admitted to the origin port." },
-        "metricsFrom": { "type": "array", "items": { "type": "object" }, "description": "NetworkPolicyPeers admitted to the metrics port." }
+        "metricsFrom": { "type": "array", "items": { "type": "object" }, "description": "NetworkPolicyPeers admitted to the metrics port." },
+        "webhookFrom": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "NetworkPolicyPeers admitted to the token webhook's port."
+        }
       }
     },
 

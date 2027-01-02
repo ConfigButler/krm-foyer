@@ -16,6 +16,11 @@ It connects without TLS: the password is sent in the clear.
 It records no sessions: a logout clears the cookie, and a copy of it works until the session ends. To end
 it everywhere, set valkey.address (docs/session-store.md).
 {{- end }}
+{{- if (.Values.tokenWebhook | default dict).enabled }}
+
+API servers ask at the Service {{ include "krm-foyer.fullname" . }}-webhook whether a token was ended by signing out. They
+only do so once they are configured to: docs/token-webhook.md says how, and what to wait for first.
+{{- end }}
 {{- if not .Values.tls.secretName }}
 
 It serves plain HTTP. That hop carries session cookies: terminate TLS on the same host.

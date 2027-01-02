@@ -21,6 +21,16 @@
 {{- if and $valkey.address (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail (printf "valkey.address needs Kubernetes 1.30 or later, for a pod that keeps serving while it is replaced (preStop.sleep); this is %s" .Capabilities.KubeVersion.Version) }}
 {{- end }}
+{{- /* Absent in the same way. */}}
+{{- $webhook := .Values.tokenWebhook | default dict }}
+{{- if $webhook.enabled }}
+{{- if not $valkey.address }}
+{{- fail "tokenWebhook.enabled needs valkey.address, where krm-foyer keeps which tokens were ended (docs/token-webhook.md)" }}
+{{- end }}
+{{- if not (and $webhook.tls.secretName $webhook.clientCAConfigMap.name) }}
+{{- fail "tokenWebhook.enabled needs tokenWebhook.tls.secretName, the certificate it serves with, and tokenWebhook.clientCAConfigMap.name, the CA of the API servers' client certificates (docs/token-webhook.md)" }}
+{{- end }}
+{{- end }}
 {{- if and (include "krm-foyer.several" .) (not $valkey.address) }}
 {{- fail (printf "replicaCount %d needs valkey.address, the Valkey where the pods find out that a session has ended (docs/session-store.md). Without it, a logout at one pod leaves the streams at the others open. Set it first, with one replica, and raise replicaCount in a later upgrade" (int .Values.replicaCount)) }}
 {{- end }}
@@ -107,6 +117,15 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- with $webhook }}
+            {{- if .enabled }}
+            - -webhook-listen=:8444
+            - -webhook-tls-cert-file=/etc/krm-foyer/webhook-tls/tls.crt
+            - -webhook-tls-key-file=/etc/krm-foyer/webhook-tls/tls.key
+            - -webhook-client-ca-file=/etc/krm-foyer/webhook-client-ca/ca.crt
+            - {{ printf "-webhook-token-lifetime=%s" .tokenLifetime | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $login }}
             - -login-config-file=/etc/krm-foyer/login/login.json
             {{- end }}
@@ -169,6 +188,10 @@ spec:
             - name: metrics
               containerPort: 9090
             {{- end }}
+            {{- if $webhook.enabled }}
+            - name: webhook
+              containerPort: 8444
+            {{- end }}
           {{- if $valkey.address }}
           lifecycle:
             # Serves on while the cluster stops sending this pod connections.
@@ -216,6 +239,14 @@ spec:
             {{- if $valkeyCA }}
             - name: valkey-ca
               mountPath: /etc/krm-foyer/valkey-ca
+              readOnly: true
+            {{- end }}
+            {{- if $webhook.enabled }}
+            - name: webhook-tls
+              mountPath: /etc/krm-foyer/webhook-tls
+              readOnly: true
+            - name: webhook-client-ca
+              mountPath: /etc/krm-foyer/webhook-client-ca
               readOnly: true
             {{- end }}
             {{- if $login }}
@@ -271,6 +302,19 @@ spec:
             name: {{ .tls.caConfigMap.name | quote }}
             items:
               - key: {{ .tls.caConfigMap.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+        {{- with $webhook }}
+        {{- if .enabled }}
+        - name: webhook-tls
+          secret:
+            secretName: {{ .tls.secretName | quote }}
+        - name: webhook-client-ca
+          configMap:
+            name: {{ .clientCAConfigMap.name | quote }}
+            items:
+              - key: {{ .clientCAConfigMap.key | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}

@@ -35,3 +35,34 @@ spec:
       port: 9090
       targetPort: metrics
 {{- end }}
+{{- with .Values.tokenWebhook }}
+{{- if .enabled }}
+---
+# Where API servers ask whether a token was ended: apart from the origin, so that no route to
+# krm-foyer reaches it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "krm-foyer.fullname" $ }}-webhook
+  labels:
+    {{- include "krm-foyer.labels" $ | nindent 4 }}
+  {{- with .service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .service.type }}
+  {{- with .service.clusterIP }}
+  clusterIP: {{ . | quote }}
+  {{- end }}
+  selector:
+    {{- include "krm-foyer.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+      {{- if and (ne .service.type "ClusterIP") .service.nodePort }}
+      nodePort: {{ .service.nodePort }}
+      {{- end }}
+{{- end }}
+{{- end }}
