@@ -20,11 +20,12 @@ on:
 permissions:
   contents: read
 
-# Shared with the last job of release.yml, so that the two never write the pull request at the
-# same time. A newer push takes the place of one that waits: it has everything that one had.
+# Shared with the two jobs of release.yml that run release-please, so that a release is never cut
+# halfway through this, and the pull request has one writer. They queue, and none is dropped.
 concurrency:
   group: release-pr
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release-please-pr:
@@ -44,7 +45,7 @@ jobs:
           drafts="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
             --jq '[.[] | select(.isDraft) | .tagName] | join(" ")')"
           if [ -n "$drafts" ]; then
-            echo "::notice::Not published yet: $drafts. release.yml opens the next pull request after that."
+            echo "::notice::Not published yet: $drafts. release.yml opens the next pull request after that. If it failed, see the top of that file."
           fi
           echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
       - if: steps.draft.outputs.drafts == ''

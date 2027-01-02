@@ -8,17 +8,21 @@
 # 0.1.0 (`initial-version`; without it release-please starts at 1.0.0). Nothing moves to 1.0 on
 # its own: that is a deliberate `release-as` once other people use krm-foyer happily.
 #
-# No other commit releases that version, and the first step of the release-please job sees to it.
+# No other commit releases that version, and the release-please job sees to it.
 # release-please itself does not look at the commit of its run: it releases what it finds merged
 # and without a tag. So the run of an earlier push, still in CI when the release pull request is
 # merged, would build the release from a commit without the version, and a later one would put its
 # own change in. gitops-reverser published five broken releases that way. It has its runs queue
 # for this; here they do not depend on their order, so none waits for another.
 #
-# If CI fails on that commit for a reason that is not in it, re-run the failed jobs. If it is
-# broken, that version is never released: fix it with a next commit, and remove the label
-# `autorelease: pending` from the merged release pull request. Until then release-please waits
-# for it, and opens no other.
+# If a job fails on that commit for a reason that is not in it, re-run the failed jobs (not all
+# jobs: a release is cut once). If the commit is broken, that version is never released:
+#   1. Delete its draft release, if there is one.
+#   2. Tag the commit: git push origin <commit>:refs/tags/v<version>. Without that tag
+#      release-please finds no last release, and proposes the whole history.
+#   3. Remove the label `autorelease: pending` from the merged release pull request, if it still
+#      has it. Until then release-please opens no other.
+# The fix is the next push to main, and the next version.
 #
 # The repository has immutable releases switched on: a published release accepts no more
 # assets. So release-please creates the release as a draft (`draft` in
@@ -61,6 +65,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: ci
+    # Not at the same time as release-pr.yml: between a cut and its check for drafts, that would
+    # propose the whole history. `queue: max`, or a newer run would take the place of a waiting cut.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -76,7 +86,10 @@ jobs:
           fetch-depth: 2 # with the commit before it
       - id: commit
         name: does this commit bring a new version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -o pipefail
           version="$(jq -er '."."' .release-please-manifest.json)"
           before="$(git show HEAD^:.release-please-manifest.json | jq -er '."."')"
           if [ "$version" = "$before" ]; then
@@ -88,6 +101,14 @@ jobs:
             grep -qx "$field: $version" charts/krm-foyer/Chart.yaml \
               || { echo "charts/krm-foyer/Chart.yaml: $field is not $version" >&2; exit 1; }
           done
+          # release-please releases every merged release pull request with this label.
+          waiting="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --limit 200 --json labels,mergeCommit \
+            --jq '[.[] | select(any(.labels[]; .name == "autorelease: pending")) | .mergeCommit.oid] | join(" ")')"
+          if [ "$waiting" != "$GITHUB_SHA" ]; then
+            echo "$version is cut already, or another release waits too (waiting: ${waiting:-none})." >&2
+            echo "Nothing is released. See the top of release.yml." >&2
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - id: release
         if: steps.commit.outputs.version != ''
@@ -104,13 +125,13 @@ jobs:
           skip-github-pull-request: true
       # Every job that publishes needs this one.
       - name: the release is of this commit
-        if: steps.release.outputs.release_created == 'true'
+        if: steps.commit.outputs.version != ''
         env:
           CUT: ${{ steps.release.outputs.version }} at ${{ steps.release.outputs.sha }}
           THIS: ${{ steps.commit.outputs.version }} at ${{ github.sha }}
         run: |
           if [ "$CUT" != "$THIS" ]; then
-            echo "release-please cut $CUT, and this is $THIS: nothing is published" >&2
+            echo "release-please cut '$CUT', and this is '$THIS': nothing is published" >&2
             exit 1
           fi
 
@@ -358,6 +379,7 @@ jobs:
     concurrency:
       group: release-pr # release-pr.yml's
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       pull-requests: write
