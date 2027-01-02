@@ -53,13 +53,22 @@ func staysOpen(t *testing.T, s *sse, d time.Duration) {
 
 func wantForbidden(t *testing.T, s *sse) {
 	t.Helper()
-	start := time.Now()
-	e, err := s.next()
-	if err != nil || e.Type != "error" || e.Code != "FORBIDDEN" || !e.Terminal {
-		t.Errorf("%+v, %v; want a terminal FORBIDDEN", e, err)
+	type read struct {
+		event
+		err error
 	}
-	if took := time.Since(start); took > 2*time.Second {
-		t.Errorf("it took %v", took)
+	got := make(chan read, 1)
+	go func() {
+		e, err := s.next()
+		got <- read{e, err}
+	}()
+	select {
+	case r := <-got:
+		if r.err != nil || r.Type != "error" || r.Code != "FORBIDDEN" || !r.Terminal {
+			t.Errorf("%+v, %v; want a terminal FORBIDDEN", r.event, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the stream goes on, want FORBIDDEN")
 	}
 }
 
