@@ -46,4 +46,10 @@ kubectl -n fixture exec deployment/other-api -- cat /etc/rancher/k3s/k3s.yaml \
 chmod 600 "$E2E_DIR/other-kubeconfig"
 kubectl --kubeconfig "$E2E_DIR/other-kubeconfig" config view --raw \
   -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$E2E_DIR/other-ca.crt"
+# The pod is ready before kube-proxy knows its address, and until then the node refuses the
+# connection to the NodePort.
+for _ in $(seq 1 30); do
+  kubectl --kubeconfig "$E2E_DIR/other-kubeconfig" get --raw /readyz >/dev/null 2>&1 && exit 0
+  sleep 1
+done
 kubectl --kubeconfig "$E2E_DIR/other-kubeconfig" get --raw /readyz >/dev/null
