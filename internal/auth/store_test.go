@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
@@ -15,10 +16,18 @@ import (
 // newRecordedHarness is newHarness with a session store.
 func newRecordedHarness(t *testing.T) (*harness, *miniredis.Miniredis) {
 	t.Helper()
+	return newTokensHarness(t, 0)
+}
+
+// newTokensHarness is that with pods that answer API servers, if the issuer's tokens last for
+// lifetime.
+func newTokensHarness(t *testing.T, lifetime time.Duration) (*harness, *miniredis.Miniredis) {
+	t.Helper()
 	h := newHarness(t)
+	h.tokens = lifetime
 	valkey := miniredis.RunT(t)
 	store, err := sessionstore.New(sessionstore.Config{Address: valkey.Addr(), KeyPrefix: "foyer",
-		Sealer: h.keys.For(session.SessionRecord), Now: h.clock.Now})
+		Sealer: h.keys.For(session.SessionRecord), Now: h.clock.Now, TokenLifetime: lifetime})
 	if err != nil {
 		t.Fatal(err)
 	}

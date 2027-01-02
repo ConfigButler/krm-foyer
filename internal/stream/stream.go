@@ -306,7 +306,22 @@ type userBackend struct {
 
 func (b userBackend) Watch(ctx context.Context, scope gateway.Scope) (gateway.Watcher, error) {
 	w, err := b.Backend.Watch(ctx, scope)
-	return w, signedOut(ctx, b.cred, err)
+	if err != nil {
+		return nil, signedOut(ctx, b.cred, err)
+	}
+	return userWatcher{w, b.cred}, nil
+}
+
+// userWatcher is a watch of userBackend.
+type userWatcher struct {
+	gateway.Watcher
+	cred gate.Credential
+}
+
+func (w userWatcher) Next(ctx context.Context) (gateway.WatchEvent, error) {
+	e, err := w.Watcher.Next(ctx)
+	e.Err = signedOut(ctx, w.cred, e.Err) // how the API server ends a watch that is open
+	return e, signedOut(ctx, w.cred, err)
 }
 
 // signedOut returns err, or if it says that Kubernetes refuses cred's user what they asked, and

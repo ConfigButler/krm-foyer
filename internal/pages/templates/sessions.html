@@ -30,6 +30,22 @@
     {{- if .List.More}}
     <p id="more">These are the latest. There may be more, from earlier. Signing out everywhere ends those too.</p>
     {{- end}}
+    {{- if .List.Clients}}
+
+    <h2 id="clients">Other programs</h2>
+    <p>These use your sign-in without this site, such as <code>kubectl</code>.</p>
+    <ul class="sessions clients">
+      {{- range .List.Clients}}
+      <li>
+        <strong>{{or .Name "Unnamed program"}}</strong>
+        <dl>
+          <dt>Signed in</dt> <dd>{{template "time" .SignedInAt}}</dd>
+          <dt>Last used</dt> <dd>{{template "time" .LastUsedAt}}</dd>
+        </dl>
+      </li>
+      {{- end}}
+    </ul>
+    {{- end}}
     <p>“Last used” can be a few minutes behind. A session ends by itself at the time shown, or sooner if you sign out.</p>
     {{- else}}
     {{- if .Recorded}}
@@ -55,7 +71,9 @@
       <input type="hidden" name="csrf" value="{{.CSRFToken}}">
       <input type="hidden" name="end" value="everywhere">
       <p id="about-everywhere">Ends all your sessions on this site, in every browser, this one too. Pages that are open there stop
-        showing live data within seconds.</p>
+        showing live data within seconds.
+        {{- if .Tokens}} Other programs that use your sign-in, such as <code>kubectl</code>, are signed out of Kubernetes too.
+        {{- else}} Other programs that use your sign-in, such as <code>kubectl</code>, go on: this site cannot end theirs.{{end}}</p>
       <button type="submit" id="everywhere" aria-describedby="about-everywhere">Sign out everywhere</button>
     </form>
     {{- end}}

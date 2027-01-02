@@ -14,6 +14,14 @@
     <p class="lede">This site has ended all your sessions, those in other browsers too.</p>
     <p>Pages that are still open stop showing live data within seconds. In rare cases, when a part of this site is
       cut off from the rest, another browser can go on for up to 10 minutes.</p>
+    {{- if .Tokens}}
+    <p id="tokens">Kubernetes refuses what you signed in before, in other programs too. <code>kubectl</code> does not notice:
+      it goes on with the token it saved, and says <code>Forbidden</code>. To use it again, have it forget that token.
+      With the kubelogin plugin that is <code>kubectl oidc-login clean</code>, and the next command signs you in.
+      For a few seconds after signing out, a new sign-in there can be refused as well.</p>
+    {{- else}}
+    <p id="tokens">Other programs that use your sign-in, such as <code>kubectl</code>, go on until their token expires.</p>
+    {{- end}}
     {{- else if .NobodyToAsk}}
     <p class="lede">This browser has no open session, so this site could not tell whose other sessions to end.</p>
     <p>If you tried this a moment ago, that may have ended them all. To be certain,

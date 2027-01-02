@@ -73,7 +73,7 @@ const (
 // Token says how t stands, before ctx ends. It is for an API server that asks. A token that it
 // says is open, and that no open session has, goes into the list of its person's clients.
 func (m *Manager) Token(ctx context.Context, t Token) Standing {
-	if m.records == nil || m.records.lifetime == 0 {
+	if !m.EndsTokens() {
 		return TokenUnknown
 	}
 	key := tokenKey{sessionstore.PersonOf(t.Issuer, t.Subject), sessionstore.NameToken(t.ID, t.Client, t.Issued)}
@@ -99,15 +99,18 @@ func (m *Manager) SignedOut(ctx context.Context, s Session) bool {
 	return standing == TokenEnded || standing == TokenUnaccounted
 }
 
+// EndsTokens reports whether the end of a session ends its token at the API server too.
+func (m *Manager) EndsTokens() bool { return m.records != nil && m.records.lifetime > 0 }
+
 // Clients returns with what else s's person is signed in at the API servers: the tokens in use
 // that no session of krm-foyer has, the latest used first, at most twenty. It answers
 // ErrUnavailable when the store cannot be asked. asked is false if no API server asks about
 // tokens, and then nobody knows.
 func (m *Manager) Clients(s Session) (clients []sessionstore.Client, asked bool, err error) {
-	rs := m.records
-	if rs == nil || rs.lifetime == 0 {
+	if !m.EndsTokens() {
 		return nil, false, nil
 	}
+	rs := m.records
 	rs.mu.Lock()
 	l := join(rs, &rs.known(s).clients, rs.writing, func() ([]sessionstore.Client, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
