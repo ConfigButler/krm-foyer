@@ -79,6 +79,7 @@ jobs:
             oras version
             docker --version
             openssl version
+            tsc --version
           '
       - name: save the image
         run: docker save "$CI_IMAGE" -o "$RUNNER_TEMP/ci-image.tar"

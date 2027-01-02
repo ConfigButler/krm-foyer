@@ -250,14 +250,14 @@ async function send(url, init, { whoever = false } = {}) {
  * Each try needs three answers in place of one. So let a live view try for longer than it would:
  * with krm-stream's client, set maxRetries: 1000 too.
  */
-export async function fetchAsMe(url, init) {
+export async function fetchAsMe(url, init = {}) {
   // The first question of a page decides whom it is for, and overlapping ones share it.
-  const before = await (csrf ? whoIsSignedIn(init?.signal) : session());
+  const before = await (csrf ? whoIsSignedIn(init.signal) : session());
   if (!isForPage(before)) {
     return new Response(null, { status: 401 });
   }
   const res = await fetch(url, init);
-  const after = await whoIsSignedIn(init?.signal).catch((error) => ({ error }));
+  const after = await whoIsSignedIn(init.signal).catch((error) => ({ error }));
   if (isForPage(after) && after.csrfToken === before.csrfToken) {
     return res;
   }

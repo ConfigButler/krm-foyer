@@ -60,6 +60,8 @@ RUN apt-get update \
 # COSIGN_VERSION        -> https://github.com/sigstore/cosign/releases; release.yml's image
 #   job installs the same version with cosign-installer, so keep the two in step.
 # ORAS_VERSION          -> https://github.com/oras-project/oras/releases
+# TYPESCRIPT_VERSION    -> https://www.npmjs.com/package/typescript; the compiler alone, for the
+#   test that the browser helper and its types agree (internal/pages/foyer.types.test.js).
 ENV PATH="/go/bin:/usr/local/go/bin:${PATH}" \
     GOLANGCI_LINT_VERSION=v2.16.0 \
     TASK_VERSION=v3.55.0 \
@@ -70,7 +72,8 @@ ENV PATH="/go/bin:/usr/local/go/bin:${PATH}" \
     HELM_VERSION=v4.3.3 \
     HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 \
     COSIGN_VERSION=v3.1.7 \
-    ORAS_VERSION=1.5.0
+    ORAS_VERSION=1.5.0 \
+    TYPESCRIPT_VERSION=7.1.2
 
 RUN test "$(dpkg --print-architecture)" = "amd64" \
     || (echo "This devcontainer currently supports amd64 only." && exit 1)
@@ -140,6 +143,12 @@ RUN asset="hadolint-linux-x86_64" \
     && install -m 0755 /tmp/hadolint /usr/local/bin/hadolint \
     && rm /tmp/hadolint /tmp/hadolint-checksums.txt \
     && hadolint --version
+
+# One package and its binary for this system, and nothing it depends on: npm checks both against
+# the registry's integrity.
+RUN npm install -g "typescript@${TYPESCRIPT_VERSION}" \
+    && npm cache clean --force \
+    && tsc --version
 
 WORKDIR /workspaces
 

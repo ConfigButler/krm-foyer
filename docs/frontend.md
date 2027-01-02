@@ -124,6 +124,50 @@ separate:
 The start page and the auth pages came first, because the OIDC work needed them anyway.
 The routing recipes come with the ingress work.
 
+## The helper in TypeScript
+
+krm-foyer serves the helper's types beside it, at `/_foyer/foyer.d.ts`
+([source](../internal/pages/assets/foyer.d.ts)). They are of the same version as the helper, and a
+[test](../internal/pages/foyer.types.test.js) fails when the two differ. Put a copy in your
+repository, and take a new one when you upgrade krm-foyer:
+
+```bash
+curl -fsS https://app.example.com/_foyer/foyer.d.ts -o src/foyer.d.ts
+```
+
+Without a krm-foyer at hand, the same file is in this repository, at the tag of the release. Then tell
+TypeScript, in `tsconfig.json`, that it describes what the page imports:
+
+```json
+{
+  "compilerOptions": {
+    "paths": { "/_foyer/foyer.js": ["./src/foyer.d.ts"] }
+  },
+  "include": ["src"]
+}
+```
+
+The page imports the helper from krm-foyer, and never has a copy of its own: `import { k8s } from
+'/_foyer/foyer.js'`. A bundler must leave that import alone. In Vite it takes a few lines in
+`vite.config.ts`, which hold for the dev server and for the build:
+
+```ts
+plugins: [{
+  name: 'krm-foyer',
+  enforce: 'pre',
+  resolveId: (id) => (id.startsWith('/_foyer/') ? { id, external: true } : null),
+}],
+```
+
+The dev server also has to [pass `/_foyer/` on](integration.md#during-development-a-dev-server-proxy) to
+a krm-foyer.
+
+- **`outcome` is a union of its exact values.** A `switch` in a function with a return type does not
+  compile when it misses one. So a new copy of the types shows where your page does not handle a new outcome.
+- **`k8s<NoteList>(path)` says what you expect.** Nothing checks that it is what came. `object` has that
+  type only with the outcome `ok`, and can be `null` even then, for an answer that is not JSON.
+- **What the helper throws** after an answer is a `FoyerError`, with the `status` and krm-foyer's `reason`.
+
 ## Revisit when
 
 - Two adopters write the same page themselves. That is a sign it belongs in the service.
