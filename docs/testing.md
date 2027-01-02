@@ -127,7 +127,9 @@ bugs are here, where they are cheap to find:
   waits while the process stops. One that answers and refuses writes, with Valkey's own errors,
   takes nothing from anybody who is signed in, and nor do more requests than there are connections.
   Connections that were idle and lead nowhere, as when Valkey's node is lost, cost nobody their login
-  or logout. Only a login whose connection goes silent while it is written fails, and is to be repeated. A
+  or logout. Only a login whose connection goes silent while it is written fails, and is to be repeated.
+  That the two attempts come from ports far apart is a test; what a node does with such ports after an
+  outage was measured by hand. A
   Valkey that is slow has all the time it may take, and one lost answer does not pass for a Valkey that
   is down; one that stops answering does within about a second, however many go on asking.
   What a logout confirms is a table: a session, a copy, an expired one, a cookie sealed with

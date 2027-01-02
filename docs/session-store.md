@@ -89,6 +89,12 @@ krm-foyer's. To change it without a moment in which the two do not match, go by 
   copy of those cookies works again until its session ends. With several replicas a rollout waits by itself,
   as a new pod has to be ready first.
 - **Nothing has to be done afterwards.** krm-foyer finds out within about a second, and writes what waited.
+- **For about two minutes after it, a login can still fail,** though Valkey is well, and the user has to
+  repeat it. While Valkey is away, some clusters do not refuse a connection to it, but send it nowhere (k3s
+  does). The node remembers that, by the port the connection came from, and sends a new one from the same
+  port nowhere too. krm-foyer makes a second attempt after half the time, and each from a port at random, so
+  a login fails only if both meet such a port. Measured on k3s: 1 connection in 100 went nowhere, which costs
+  a login 1 second, and 1 login in 20,000 failed.
 - **If the data is lost,** everyone signs in again. A backup that is older than a logout brings that session
   back, for whoever has its cookie. So do not restore one: an empty Valkey is safe.
 

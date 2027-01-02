@@ -764,6 +764,34 @@ func TestAStoreThatCannotBeAsked(t *testing.T) {
 	})
 }
 
+// Valkey can have an address of either family, and a name can have one of each of which only one
+// answers.
+func TestEveryFamilyOfAddress(t *testing.T) {
+	for name, at := range map[string]struct{ listens, host string }{
+		"IPv4":                          {"127.0.0.1:0", "127.0.0.1"},
+		"IPv6":                          {"[::1]:0", "::1"},
+		"a name, and only IPv4 answers": {"127.0.0.1:0", "localhost"},
+		"a name, and only IPv6 answers": {"[::1]:0", "localhost"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if addrs, err := (&net.Resolver{}).LookupHost(t.Context(), at.host); err != nil ||
+				strings.HasPrefix(at.listens, "[") && !slices.Contains(addrs, "::1") {
+				t.Skipf("%s is %v here", at.host, addrs)
+			}
+			f := newFixture(t)
+			server := miniredis.NewMiniRedis()
+			if err := server.StartAddr(at.listens); err != nil {
+				t.Skip(err) // no IPv6 here
+			}
+			t.Cleanup(server.Close)
+			s := f.store(func(c *sessionstore.Config) { c.Address = net.JoinHostPort(at.host, server.Port()) })
+			id, rec := sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)
+			f.mustRecord(s, id, rec)
+			wantOpen(t, s, id, rec)
+		})
+	}
+}
+
 // A restart breaks every open connection. The next question finds a new one. Over TLS, no
 // connection shows that it is broken before it is used.
 func TestARestartBreaksNoQuestion(t *testing.T) {
@@ -976,6 +1004,49 @@ func TestASlowStoreIsWaitedFor(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// The two attempts do not come from neighbouring ports. After an outage, the ports that were used
+// during it can lead nowhere (dialer), and they lie side by side: two neighbours fail together.
+// A test cannot have the connection tracking of a node, so this looks at the ports alone.
+func TestTheTwoAttemptsComeFromFarApart(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // closed below
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	from := make(chan int)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }() // it gets no answer
+			from <- c.RemoteAddr().(*net.TCPAddr).Port
+		}
+	}()
+	f := newFixture(t)
+	s := f.store(func(c *sessionstore.Config) { c.Address = ln.Addr().String() })
+	const logins = 20
+	neighbours := 0
+	for range logins {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		failed := make(chan error, 1)
+		go func() { failed <- s.Record(ctx, sessionstore.ID{Person: jane, Handle: "laptop"}, f.record(time.Hour)) }()
+		usual, fresh := <-from, <-from
+		if err := <-failed; err == nil {
+			t.Error("a login without an answer")
+		}
+		cancel()
+		if apart := usual - fresh; -200 < apart && apart < 200 {
+			neighbours++
+		}
+	}
+	// By chance it is one in a hundred.
+	if neighbours > logins/4 {
+		t.Errorf("at %d of %d logins both attempts came from neighbouring ports", neighbours, logins)
 	}
 }
 

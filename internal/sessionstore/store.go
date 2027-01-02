@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -155,7 +156,7 @@ func New(cfg Config) (*Store, error) {
 	logging.Disable()
 	connect := func(connections, idle int, idleFor time.Duration) *redis.Client {
 		return redis.NewClient(&redis.Options{
-			Addr: cfg.Address, Username: cfg.Username, Password: cfg.Password, TLSConfig: cfg.TLS,
+			Addr: cfg.Address, Username: cfg.Username, Password: cfg.Password, Dialer: dialer(cfg.TLS),
 			// A context bounds every call, the wait for a connection included.
 			ContextTimeoutEnabled: true,
 			// A connection that is refused is an answer: with the library's five tries, whoever
@@ -177,6 +178,26 @@ func New(cfg Config) (*Store, error) {
 		fresh:  connect(Questions+Writes+spare, 1, 1),
 		prefix: cfg.KeyPrefix, sealer: cfg.Sealer, now: now,
 	}, nil
+}
+
+// dialer connects as the library does by itself, but each time from a source port at random.
+//
+// LocalAddr is what does that, and it has to stay. Without it Linux takes one port after the
+// other, and after an outage of Valkey some of them lead nowhere for up to two minutes: where a
+// cluster does not refuse connections to a Service without a pod, its nodes remember those that
+// were tried (conntrack), and a new one from the same port goes where the old one went. Both
+// attempts at a login would then come from such ports.
+func dialer(secure *tls.Config) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{
+		LocalAddr: &net.TCPAddr{},
+		// These are the library's own.
+		Timeout:         5 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 5 * time.Second, Count: 3},
+	}
+	if secure == nil {
+		return d.DialContext
+	}
+	return (&tls.Dialer{NetDialer: d, Config: secure}).DialContext
 }
 
 // Close closes the connections.

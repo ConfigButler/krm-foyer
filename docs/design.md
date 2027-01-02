@@ -709,9 +709,11 @@ person, an index of their open sessions, and a record for each:
   late.
 - **What has no answer after half its time is sent once more,** on a new connection, while the first
   still waits; the answer that comes first counts. When Valkey's node is lost, connections can lead
-  nowhere, and nothing says so. Of a login, only the permission to write is asked for twice
-  (`WATCH`), and the connection that answers first is the only one that writes. If that one goes silent
-  right then, the login fails: two that may write are how an ended session could come back.
+  nowhere, and nothing says so. New ones can too, for a while, [depending on the port they come
+  from](session-store.md#when-it-is-down): so each takes one at random. Of a login, only the
+  permission to write is asked for twice (`WATCH`), and the connection that answers first is the
+  only one that writes. If that one goes silent right then, the login fails: two that may write are
+  how an ended session could come back.
 - **What was sent can reach Valkey late,** minutes after krm-foyer gave up on the connection. If a login
   was sent again because its connection broke, the late one does nothing: Valkey carries it out only if
   nobody has written that session's record since it was sent. So it never brings a session back that has
