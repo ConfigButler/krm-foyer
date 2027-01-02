@@ -53,7 +53,7 @@ func NewServer(cfg ServerConfig) (*http.Server, error) {
 		now, err := clientCAs(cfg.ClientCAFile)
 		if err != nil {
 			// The file is being replaced, or is broken. What was read at the start holds on.
-			cfg.Logger.Error("the client CA of the token webhook cannot be read; keeping the one from the start", "err", err)
+			cfg.Logger.Error("a client CA cannot be read; keeping the one from the start", "err", err)
 			return nil, nil //nolint:nilnil // it means: go on with the configuration there is
 		}
 		return config(now), nil
