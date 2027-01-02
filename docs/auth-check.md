@@ -302,7 +302,7 @@ location /public/ {
 location /admin/ {
     auth_request /_check;
     error_page 401 = @login;
-    # As for /public/: says to the page's script that krm-foyer refused, and why.
+    # As for /public/. For a script whose session has ended, the line above comes first.
     auth_request_set $foyer_interruption $upstream_http_krm_foyer_interruption;
     add_header Krm-Foyer-Interruption $foyer_interruption always;
     proxy_hide_header Krm-Foyer-Interruption;
@@ -328,8 +328,13 @@ function returnTo(r) {
 export default { returnTo };
 ```
 
+**Put a backend that scripts change in a location like `/public/`, without the `error_page` line.** That
+line answers a script with the login too. The browser follows it to the issuer, which is another origin, and the
+script gets an error in place of the `401`: it cannot tell that [nothing was done](integration.md#your-own-backend).
+
 An `add_header` in a `location` turns off every `add_header` of the `server` block around it. If you
-have some there, such as `Strict-Transport-Security`, repeat them in these locations.
+have some there, such as `Strict-Transport-Security`, repeat them in these locations. `proxy_hide_header` and
+`proxy_set_header` work the same way: what your `server` block hides or sets is not hidden or set here.
 
 `$request_uri` is the raw request target, so the page comes back exactly as the
 browser asked for it, its own encoding included. Put in the query as it is, it would not: the page's `&` starts a

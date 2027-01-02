@@ -82,6 +82,13 @@ It gives you the `Response`, and you decide what it means. But first look whethe
 
 - **Your ingress has to pass that header on.** Traefik and Envoy Gateway do. nginx does not by itself: take
   the lines for it from the [recipe](auth-check.md#nginx). Without them a change after signing in again in another tab is a plain 403.
+- **A backend that a script changes needs a location without the login redirect.** In the nginx recipe, `/admin/`
+  has `error_page 401 = @login`, which sends a script to the login too. That is at another origin, so once the session has ended
+  `change` throws a `TypeError`, as if no answer came, and the page cannot tell that nothing was done. Put the backend in a
+  location like the recipe's `/public/`. Traefik's and Envoy Gateway's gates redirect only page loads.
+- **After a redirect the header is about the last address only.** If `res.redirected` is true, your backend at the first
+  address may have done the change, whatever the header says, and `change` does not send it again. Behind the check a
+  refusal comes before any redirect. So this is about an address without the check that redirects to one with it: answer there, and do not redirect.
 - **When no answer comes**, your backend may have done it or not, as [below](#when-no-answer-comes). `change` does not send it again.
 - **A read is another matter.** It needs no proof, so it is answered as whoever is signed in by then. Use
   `fetchAsMe` for one that must be of the person this page is for.

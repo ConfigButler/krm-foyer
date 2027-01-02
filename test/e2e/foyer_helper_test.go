@@ -70,7 +70,7 @@ func change(tab context.Context, target string) (a changed) {
 // depends on the ingress between them.
 var _ = Describe("A page's change to its own backend", Label("browser", "foyer"), func() {
 	DescribeTable("goes through with the helper's proof, also after alice signed in again, and never as bob, behind",
-		func(ctx SpecContext, door func() string, page string) {
+		func(ctx SpecContext, door func() string, page string, scripted bool) {
 			tab := startBrowserBehind(ctx, door())
 			signInTo(tab, alice, page)
 			vote := func() changed {
@@ -107,10 +107,48 @@ var _ = Describe("A page's change to its own backend", Label("browser", "foyer")
 			out := vote()
 			Expect(out.Status).To(Equal(http.StatusUnauthorized), "%+v", out)
 			Expect(out.Interruption).To(Equal("Unauthorized"))
+			// nginx sends a script to the login too, where the recipe does so for pages. It is why
+			// docs/integration.md wants a backend that scripts change in a location without that.
+			out = change(tab, page+"change")
+			Expect(out.Times).To(Equal(1))
+			if scripted {
+				Expect(out.Interruption).To(Equal("Unauthorized"), "%+v", out)
+			} else {
+				Expect(out.Error).To(Equal("TypeError"), "the login is at another origin: %+v", out)
+			}
 		},
-		Entry("the nginx recipe", func() string { return fx.nginxAddr }, "/admin/", SpecTimeout(3*time.Minute)),
-		Entry("the Traefik recipe", func() string { return fx.traefikAddr }, "/members/", SpecTimeout(3*time.Minute)),
-		Entry("the recipes on Envoy Gateway", func() string { return fx.envoyAddr }, "/admin/", SpecTimeout(3*time.Minute)),
+		Entry("the nginx recipe", func() string { return fx.nginxAddr }, "/admin/", false, SpecTimeout(3*time.Minute)),
+		Entry("the Traefik recipe", func() string { return fx.traefikAddr }, "/members/", true, SpecTimeout(3*time.Minute)),
+		Entry("the recipes on Envoy Gateway", func() string { return fx.envoyAddr }, "/admin/", true, SpecTimeout(3*time.Minute)),
+	)
+})
+
+// The page's script takes a refusal with this header for krm-foyer's, and then nothing was done. So each
+// location of the recipes has to pass krm-foyer's own on, and no backend's.
+var _ = Describe("Krm-Foyer-Interruption", Label("foyer"), func() {
+	DescribeTable("is on krm-foyer's refusal, and on no backend's answer, at",
+		func(ctx SpecContext, browser func() *browser, location string, checked bool) {
+			b := browser()
+			proof := http.Header{"Origin": {fx.foyerURL}, "X-Csrf-Token": {b.signedIn(ctx, alice)}}
+			if checked {
+				refused := b.do(ctx, http.MethodPost, location+"copies", nil, http.Header{"Origin": {fx.foyerURL}})
+				Expect(refused.Code).To(Equal(http.StatusForbidden), "%s", refused.Body)
+				Expect(refused.Header.Values("Krm-Foyer-Interruption")).To(Equal([]string{"CSRFProofRequired"}))
+				Expect(string(refused.Body)).NotTo(Equal("copied\n"), "the backend was asked")
+			}
+			copied := b.do(ctx, http.MethodPost, location+"copies", nil, proof)
+			Expect(string(copied.Body)).To(Equal("copied\n"), "%d", copied.Code)
+			Expect(copied.Header.Values("Krm-Foyer-Interruption")).To(BeEmpty())
+		},
+		Entry("nginx's /public/", func() *browser { return fx.nginxBrowser() }, "/public/", true),
+		Entry("nginx's /admin/", func() *browser { return fx.nginxBrowser() }, "/admin/", true),
+		Entry("nginx's /teams/<cluster>/", func() *browser { return fx.browserVia(fx.clustersNginxTransport) }, "/teams/e2e/", true),
+		Entry("Traefik's /public/", func() *browser { return fx.traefikBrowser() }, "/public/", true),
+		Entry("Traefik's /members/", func() *browser { return fx.traefikBrowser() }, "/members/", true),
+		Entry("Envoy Gateway's /public", func() *browser { return fx.envoyBrowser() }, "/public/", true),
+		Entry("Envoy Gateway's /admin", func() *browser { return fx.envoyBrowser() }, "/admin/", true),
+		Entry("Envoy Gateway's /api, without a check", func() *browser { return fx.envoyBrowser() }, "/api/", false),
+		Entry("Envoy Gateway's /, without a check", func() *browser { return fx.envoyBrowser() }, "/", false),
 	)
 })
 

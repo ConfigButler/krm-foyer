@@ -214,16 +214,21 @@ spec:
       timeouts: { request: 0s }
       backendRefs: [{ name: krm-foyer, port: 443 }]
     # The session cookie is a credential for krm-foyer alone, so it stops here. An identity
-    # does too: on a route that asks krm-foyer for none, the browser made it up.
+    # does too: on a route that asks krm-foyer for none, the browser made it up. And only
+    # krm-foyer may say that krm-foyer refused: the page's script believes that nothing was done.
     - matches:
         - path: { type: PathPrefix, value: /api }
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: { remove: [Krm-Foyer-Interruption] }
       backendRefs: [{ name: workspaces-api, port: 8443 }]
     - filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: { remove: [Krm-Foyer-Interruption] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
 ```
 

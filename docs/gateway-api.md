@@ -251,10 +251,12 @@ spec:
       # Streams and watches stay open, and krm-foyer bounds them itself.
       timeouts: { request: 0s }
       backendRefs: [{ name: krm-foyer, port: 443 }]
-    # The application needs no session cookie, so it gets none.
+    # The application needs no session cookie, so it gets none, and it cannot answer as krm-foyer.
     - filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Cookie, Krm-Foyer-Identity] }
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: { remove: [Krm-Foyer-Interruption] }
       backendRefs: [{ name: workspaces-frontend, port: 8443 }]
 ```
 
