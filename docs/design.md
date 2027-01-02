@@ -731,8 +731,9 @@ person, an index of their open sessions, and a record for each:
   or logouts at once takes no more of Valkey than any other, and nobody else notices. This is kept per
   session, until the session ends; a cookie that does not open leaves nothing behind. A person can have
   many sessions, and each counts for itself.
-- **A pod has 32 questions and 16 writes under way at most,** and one more of each to see how Valkey
-  is and to write what waits. The others wait in the order they came. A request that has no answer
+- **A pod has 32 questions and 16 writes under way at most.** One more at a time goes beside them: to
+  write a logout that still has to be written, or to see whether Valkey takes writes again. The regular
+  look at how Valkey is takes one of the 32. The others wait in the order they came. A request that has no answer
   after 5 seconds gets a 503, also for a session that was open a moment ago: a crowd must not let a
   session in that ended elsewhere. An open answer goes on, as it does when Valkey cannot be reached:
   until 10 minutes after Valkey last said that its session is open, and no longer, however often it
