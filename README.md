@@ -16,8 +16,8 @@ for applications whose domain is modelled that way.
 > **Status: a working prototype, not yet for a cluster that matters.** Sign-in, sessions, the
 > API proxy, live streams and opt-in shared watches work, and a Helm chart installs them. Specs
 > against a real API server and Dex try to get past each security boundary. What to know before
-> you use it: one replica is the default, and [several](docs/several-replicas.md) need a
-> [Valkey](docs/session-store.md) and are not yet measured under load; there is no token refresh, so a session lasts no longer than its
+> you use it: one replica is the default, and [two](docs/several-replicas.md), which we recommend, need a
+> [Valkey](docs/session-store.md); there is no token refresh, so a session lasts no longer than its
 > ID token; and a logout ends a copied cookie only with that Valkey. The
 > [roadmap](docs/roadmap.md) says what comes next.
 
@@ -111,7 +111,7 @@ becomes of it, and `task demo-room-pass` signs in with a [QR code](docs/room-pas
 | [Roadmap](docs/roadmap.md) | What is left to build, and in what order |
 | [Access that ends, sessions that last](docs/live-access.md) | How open answers are checked again, and the design for refresh |
 | [Sessions in Valkey](docs/session-store.md) | Ending a session everywhere at logout: what to install, what it needs, and what happens when it is down |
-| [Several replicas](docs/several-replicas.md) | Running more than one pod: what works on any of them, what each does for itself, what it costs, and what is still to be measured |
+| [Several replicas](docs/several-replicas.md) | Running more than one pod: what works on any of them, what each does for itself, and what it costs |
 | [Ingress decisions](docs/ingress-decisions.md) | The ingress designs that were weighed, and why these were chosen |
 | [Frontend](docs/frontend.md) | Which pages krm-foyer serves itself, and why it ships no single-page application |
 | [Alternatives](docs/alternatives.md) | Nearby tools, and the goals each meets |

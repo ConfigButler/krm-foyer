@@ -18,30 +18,26 @@ Every change ends with `task verify` green.
 
 The aim is a service that someone outside this repository can deploy, use and operate.
 
-1. **Two replicas as the recommended way.** With one, losing a pod is an outage, and that keeps
-   people from choosing krm-foyer. The chart runs [several](several-replicas.md) when asked, with
-   [Valkey](session-store.md). What is left is to measure a rollout and a lost pod under load, and then to
-   recommend it.
-2. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
+1. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
    suite installs through it. [What is left](#deployment) is to state which Kubernetes versions are
    supported, and to run the plain-HTTP model for real.
-3. **Capacity and failure behavior beyond one small scope.** Measure large snapshots, many
+2. **Capacity and failure behavior beyond one small scope.** Measure large snapshots, many
    distinct scopes, staggered subscriptions, sustained writes, slow readers and reconnect bursts,
    with the API server's load beside krm-foyer's memory. Then decide and test the
    [bounds that are missing](bounds.md#streams): snapshot and cache bytes, which the stream count
    does not limit, and anonymous login traffic. Exercise outages of the API server and the issuer,
    and rotating the shared-watch credential. The [rehearsal](bounds.md#measured-the-rehearsal)
    stays as the regression test for sharing a watch.
-4. **An application that is not ours.** Both [examples](../examples) use krm-foyer without a change
+3. **An application that is not ours.** Both [examples](../examples) use krm-foyer without a change
    to it, but we wrote them to show that. The [release criteria](design.md#release-criteria) ask for
    reuse by others. Voter's CoffeeConfig editor is the nearest candidate
    ([what it asked for](implementer-feedback.md)).
-5. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Until it is built, a longer ID
+4. **Refresh**, [designed](live-access.md#part-2-refresh) and waiting. Until it is built, a longer ID
    token with a matching `-session-absolute-timeout` keeps a page signed in, and the
    [recheck](bounds.md#the-recheck) ends lost cluster access within a minute. Without it, a session
    that ends costs a page load, and with that every unsaved edit the page did not store itself. It can
    be built and tested on one replica.
-6. **Release and maintenance evidence.** Scan dependencies and the image for known vulnerabilities in
+5. **Release and maintenance evidence.** Scan dependencies and the image for known vulnerabilities in
    the CI image, install the published artifacts as an adopter would, and document
    rollback.
 
@@ -75,11 +71,6 @@ With [refresh](live-access.md#part-2-refresh):
 - [ ] Refreshed tokens, and the refresh token, in the scan of every response and log line
 - [ ] The time until Dex refuses a removed user's refresh, measured in the fixture and documented.
       For another issuer, the documented bound is the absolute session expiry until someone measures it
-
-With [several replicas](several-replicas.md#the-order-of-work):
-
-- [ ] A rolling upgrade and a lost pod, measured under load: nobody signed out, no request refused or
-      left unanswered
 
 With [sessions in Valkey](session-store.md):
 
