@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/pem"
 	"io"
 	"io/fs"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
 // files is a fake file system for parseConfig.
@@ -391,11 +394,42 @@ func TestMetricsAreServedApartAndCount(t *testing.T) {
 		}
 	}
 
+	// A session and a login of another deployment's keys: both are refused, and counted. Of
+	// the configured keys, neither is counted: those are the keys that both got.
+	theirs, err := session.ParseKeys([]byte("b3RoZXItZGVwbG95bWVudHMta2V5LW5vdC1vdXJzLi4="))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := session.ParseKeys([]byte(testSessionKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := sha256.Sum256([]byte("state"))
+	for name, purpose := range map[string]session.Purpose{
+		session.CookieName: session.SessionCookie,
+		"__Host-krm-foyer-login-" + base64.RawURLEncoding.EncodeToString(state[:12]): session.LoginCookie,
+	} {
+		for _, keys := range []*session.Keys{theirs, ours} {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/callback?code=c&state=state", nil)
+			if purpose == session.SessionCookie {
+				r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/k8s/api/v1/namespaces", nil)
+			}
+			r.AddCookie(&http.Cookie{Name: name, Value: base64.RawURLEncoding.EncodeToString(keys.For(purpose).Seal([]byte("{}"), name))}) //nolint:gosec // a request cookie has no attributes
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}
+	}
+
 	mh := metricsHandler(m)
 	w = httptest.NewRecorder()
 	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
-	if want := `krm_foyer_interruptions_total{reason="Unauthorized"} 1`; !strings.Contains(w.Body.String(), want) {
-		t.Errorf("metrics lack %q:\n%s", want, w.Body.String())
+	for _, want := range []string{
+		`krm_foyer_interruptions_total{reason="Unauthorized"} 3`,
+		`krm_foyer_unknown_key_cookies_total{cookie="session"} 1`,
+		`krm_foyer_unknown_key_cookies_total{cookie="login"} 1`,
+	} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("metrics lack %q:\n%s", want, w.Body.String())
+		}
 	}
 	w = httptest.NewRecorder()
 	mh.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))

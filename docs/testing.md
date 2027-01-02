@@ -108,7 +108,7 @@ bugs are here, where they are cheap to find:
   presenting other than exactly one cookie that opens: another version, key, name or
   spelling, a short or a long one, and a payload sealed with the right key that is not a
   whole session. A restart with the same keys keeps the session, its CSRF token and its
-  end; rotation keeps it during the overlap and ends it when its key goes. Logout and a
+  end; rotation keeps it in every step and ends it when its key goes. Logout and a
   new login end the open responses of that session, and of no other, while a copy of
   the cookie stays a session: the tests record that limit rather than hide it. A session
   too large for its cookie is refused before a cookie is set.
@@ -237,13 +237,26 @@ bugs are here, where they are cheap to find:
   CSRF (the attacker's callback in the victim's browser), replayed and malformed
   callbacks and an expired login. Every response that browser received, and every line
   krm-foyer logged, is then scanned for ID and access tokens, the client secret,
-  authorization codes and PKCE verifiers, and for session IDs outside the `Set-Cookie`
-  that issues them. The fake issuer can also refuse a token request by echoing it, in
+  authorization codes, PKCE verifiers and the session keys with those derived from them, and
+  for session and login cookies outside the `Set-Cookie` that issues them. The fake issuer can also refuse a token request by echoing it, in
   each place an OAuth error has room for text, so the scan proves those refusals are
   logged by status and error code only. The proxy runs behind login as the binary wires it, so a
   refused request is shown never to reach the API server, and each session error,
   however wrapped, becomes one answer that is never RBAC's `Forbidden`. Dex is the e2e suite's issuer, for what a real login
   does; the fake issuer is for refusals Dex never causes.
+- **Logins over several pods** ([transactions_test.go](../internal/auth/transactions_test.go))
+  run as several krm-foyers behind one address, which share only their keys, and each request
+  is sent to a chosen one. A login started on one finishes on another. Users sign in and work
+  through a [key rotation](design.md#rotating-the-session-keys) while pods of two steps run
+  side by side: no 401 and no failed login, with a session timeout longer than the ten minutes
+  of a login and with a shorter one. On another pod than the login started on, none of these
+  redeems a code: a session cookie under a login's name, a login sealed for another purpose,
+  another name or with another deployment's key, an expired one, and one with any byte
+  changed. A login cookie is no session either. A used callback with its cookie put back is
+  refused by the issuer. Cookies of an unknown key are counted once on every route that reads
+  them, and nothing else is counted. Builds broken on purpose each failed: a random key, the
+  session's key, a name not sealed in, an expiry not checked, a counter that misses or counts
+  twice.
 - **Return paths** are fuzzed against a model of how a browser resolves a `Location`
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the
@@ -280,6 +293,10 @@ and Gomega, like gitops-reverser's suite. It has two parts:
   impersonation spec first passed for the wrong reason (alice could not impersonate
   anyone, so a forwarded header was refused anyway); it now grants alice the right to
   impersonate bob, so a forwarded header would turn its 403 into a 200.
+- **A replaced pod** (in the `foyer` label): a session and a login in progress both outlast an
+  orderly restart and then a pod killed without warning. Each leaves a new pod, so the login
+  finishes on another than it started on. A build whose login key was the process's own
+  failed it.
 - **Bounds and the session lifecycle** (in the `foyer` label) read krm-foyer's metrics
   through the API server's service proxy, as admin. A native watch through `/k8s` is
   aborted when its session logs out and when it expires, and the audit log shows the API

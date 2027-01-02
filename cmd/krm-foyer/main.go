@@ -122,7 +122,7 @@ func parseConfig(args []string, readFile func(string) ([]byte, error), output io
 		"a regular expression (RE2) the whole name of a cluster must match; every valid name by default")
 	fs.StringVar(&apiServerCA, "kubernetes-ca-file", "", "the CA certificates (PEM) that sign the API server's certificate")
 	fs.StringVar(&sessionKeysFile, "session-keys-file", "",
-		"a file of the keys session cookies are sealed with, one per line in standard base64, 32 bytes each: "+
+		"a file of the keys session and login cookies are sealed with, one per line in standard base64, 32 bytes each: "+
 			"the first seals new cookies, every one opens them. See docs/design.md, \"Sessions\"")
 	fs.StringVar(&loginFile, "login-config-file", "",
 		"a YAML file of extra authorization parameters for the issuer and the claims /auth/session shows; "+
@@ -364,11 +364,13 @@ func handler(cfg config, logger *slog.Logger, m *metrics.Metrics) (http.Handler,
 		return server.New(server.Config{Version: version}), func(context.Context) {}, nil
 	}
 	l := *cfg.login
+	l.sessions.Metrics = m
 	sessions, err := session.New(l.sessions)
 	if err != nil {
 		return nil, nil, err
 	}
 	l.auth.Sessions, l.auth.Logger = sessions, logger
+	l.auth.Keys, l.auth.Metrics = l.sessions.Keys, m
 	login, err := auth.New(l.auth)
 	if err != nil {
 		return nil, nil, err

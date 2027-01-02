@@ -3,14 +3,18 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -22,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
@@ -47,12 +52,15 @@ func (c *clock) Advance(d time.Duration) {
 // harness is krm-foyer's login routes on a TLS server, an issuer, and a recorder
 // of every response a browser received.
 type harness struct {
-	t        *testing.T
-	clock    *clock
-	issuer   *fakeIssuer
+	t      *testing.T
+	clock  *clock
+	issuer *fakeIssuer
+	// auth and sessions are those of the pod that requests go to.
 	auth     *Auth
 	sessions *session.Manager
 	keys     *session.Keys
+	// absolute is the session timeout of the pods started from here on.
+	absolute time.Duration
 	login    LoginConfig
 	handler  atomic.Pointer[http.Handler]
 	foyer    *httptest.Server
@@ -112,7 +120,7 @@ func newHarnessWith(t *testing.T, login LoginConfig) *harness {
 
 func newUndiscoveredWith(t *testing.T, login LoginConfig) *harness {
 	t.Helper()
-	h := &harness{t: t, clock: &clock{t: time.Now().Truncate(time.Second)}, login: login}
+	h := &harness{t: t, clock: &clock{t: time.Now().Truncate(time.Second)}, login: login, absolute: 8 * time.Hour}
 	h.issuer = newFakeIssuer(t, h.clock.Now)
 	h.foyer = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		(*h.handler.Load()).ServeHTTP(w, r)
@@ -125,10 +133,12 @@ func newUndiscoveredWith(t *testing.T, login LoginConfig) *harness {
 	return h
 }
 
-// sessionKey and otherKey are session keys, as a deployment writes them.
+// sessionKey and otherKey are session keys, as a deployment writes them. strangerKey is
+// another deployment's.
 const (
-	sessionKey = "c2Vzc2lvbi1rZXktZm9yLWtybS1mb3llci10ZXN0cyE=" //nolint:gosec // a test key
-	otherKey   = "YW5vdGhlci1zZXNzaW9uLWtleS1mb3ItdGhlLXRlc3Q=" //nolint:gosec // a test key
+	sessionKey  = "c2Vzc2lvbi1rZXktZm9yLWtybS1mb3llci10ZXN0cyE=" //nolint:gosec // a test key
+	otherKey    = "YW5vdGhlci1zZXNzaW9uLWtleS1mb3ItdGhlLXRlc3Q=" //nolint:gosec // a test key
+	strangerKey = "b3RoZXItZGVwbG95bWVudHMta2V5LW5vdC1vdXJzLi4=" //nolint:gosec // a test key
 )
 
 func testKeys(t *testing.T, lines ...string) *session.Keys {
@@ -140,29 +150,60 @@ func testKeys(t *testing.T, lines ...string) *session.Keys {
 	return ks
 }
 
-// start starts krm-foyer, or starts it again, with h.keys: a new process, which
-// shares nothing with the one before but the keys, the issuer and the address.
-func (h *harness) start() {
+// pod is one krm-foyer process.
+type pod struct {
+	auth     *Auth
+	sessions *session.Manager
+	metrics  *metrics.Metrics
+	handler  http.Handler
+}
+
+// newPod starts a krm-foyer with these keys: a process that shares nothing with any other
+// but the keys, the issuer and the address. Nothing is sent to it until route.
+func (h *harness) newPod(keys *session.Keys) *pod {
 	h.t.Helper()
+	p := &pod{metrics: metrics.New()}
 	var err error
-	h.sessions, err = session.New(session.Config{
-		Keys: h.keys, Origin: h.foyer.URL, AbsoluteTimeout: 8 * time.Hour, Now: h.clock.Now,
+	p.sessions, err = session.New(session.Config{
+		Keys: keys, Origin: h.foyer.URL, AbsoluteTimeout: h.absolute, Now: h.clock.Now, Metrics: p.metrics,
 	})
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	issuerCA := x509.NewCertPool()
 	issuerCA.AddCert(h.issuer.Certificate())
-	h.auth, err = New(Config{
+	p.auth, err = New(Config{
 		PublicURL: h.foyer.URL, Issuer: h.issuer.URL, ClientID: clientID, ClientSecret: clientSecret,
-		RootCAs: issuerCA, Sessions: h.sessions, Now: h.clock.Now, Login: h.login,
+		RootCAs: issuerCA, Sessions: p.sessions, Keys: keys, Now: h.clock.Now, Login: h.login, Metrics: p.metrics,
 		Logger: slog.New(slog.NewJSONHandler(&h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	handler := h.auth.Handler()
-	h.handler.Store(&handler)
+	p.handler = p.auth.Handler()
+	return p
+}
+
+// route sends every request from here on to p, as a Service may at any moment.
+func (h *harness) route(p *pod) {
+	h.auth, h.sessions = p.auth, p.sessions
+	h.handler.Store(&p.handler)
+}
+
+// pod is newPod with the keys written as a deployment writes them, ready to sign in.
+func (h *harness) pod(keys ...string) *pod {
+	h.t.Helper()
+	p := h.newPod(testKeys(h.t, keys...))
+	if err := p.auth.Discover(h.t.Context()); err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
+
+// start starts krm-foyer, or starts it again, with h.keys.
+func (h *harness) start() {
+	h.t.Helper()
+	h.route(h.newPod(h.keys))
 }
 
 // restart replaces krm-foyer with a new process with these keys, and discovers the
@@ -316,14 +357,45 @@ func assertLoginError(t *testing.T, resp response, status int, reason string) {
 	}
 }
 
+// keySecrets are the session keys of these tests, and the login keys derived from them, in
+// every spelling a response or a log line could give them. They are derived here again,
+// with no code of what is tested.
+var keySecrets = sync.OnceValue(func() map[string]string {
+	secrets := map[string]string{}
+	add := func(key []byte, what string) {
+		for _, spelling := range []string{
+			string(key), base64.StdEncoding.EncodeToString(key), base64.RawStdEncoding.EncodeToString(key),
+			base64.RawURLEncoding.EncodeToString(key), hex.EncodeToString(key), strings.Trim(fmt.Sprintf("%d", key), "[]"),
+		} {
+			secrets[spelling] = what
+		}
+	}
+	for _, line := range []string{sessionKey, otherKey, strangerKey} {
+		key, err := base64.StdEncoding.DecodeString(line)
+		if err != nil {
+			panic(err)
+		}
+		add(key, "a session key")
+		for _, purpose := range []string{"session cookie", "login cookie"} {
+			derived, err := hkdf.Key(sha256.New, key, nil, "krm-foyer "+purpose+" v1 encryption", 32)
+			if err != nil {
+				panic(err)
+			}
+			add(derived, "the key of a "+purpose)
+		}
+	}
+	return secrets
+})
+
 // scan runs after every test: no response a browser received and no line krm-foyer
 // logged holds an ID token, an access token, the client secret, an authorization
-// code or a PKCE verifier anywhere, not even in a session cookie's decoded bytes, and
-// a session cookie appears only in the Set-Cookie that issues it. The cookie is the
-// token sealed; nothing is exempt from the scan for being a Set-Cookie.
+// code, a PKCE verifier or a key anywhere, not even in a cookie's decoded bytes, and
+// a session or login cookie appears only in the Set-Cookie that issues it. The cookies
+// are secrets sealed; nothing is exempt from the scan for being a Set-Cookie.
 func (h *harness) scan() {
 	h.issuer.mu.Lock()
-	secrets := map[string]string{clientSecret: "the client secret"}
+	secrets := maps.Clone(keySecrets())
+	secrets[clientSecret] = "the client secret"
 	for _, tok := range h.issuer.idTokens {
 		secrets[tok] = "an ID token"
 		// The signature alone identifies a token, and survives truncation.
@@ -344,24 +416,23 @@ func (h *harness) scan() {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	var sessionIDs []string
+	sealed := map[string]string{} // the cookies krm-foyer set, by value, each with its name
 	for _, r := range h.seen {
 		for _, c := range r.header.Values("Set-Cookie") {
-			if v, ok := strings.CutPrefix(c, session.CookieName+"="); ok {
-				if id, _, _ := strings.Cut(v, ";"); id != "" {
-					sessionIDs = append(sessionIDs, id)
-				}
+			name, v, _ := strings.Cut(c, "=")
+			if v, _, _ = strings.Cut(v, ";"); v != "" && (name == session.CookieName || strings.HasPrefix(name, transactionCookiePrefix)) {
+				sealed[v] = name
 			}
 		}
 	}
-	for _, id := range sessionIDs {
-		raw, err := base64.RawURLEncoding.DecodeString(id)
+	for value, name := range sealed {
+		raw, err := base64.RawURLEncoding.DecodeString(value)
 		if err != nil {
-			h.t.Errorf("a session cookie is not base64url: %v", err)
+			h.t.Errorf("the cookie %s is not base64url: %v", name, err)
 		}
 		for secret, what := range secrets {
 			if bytes.Contains(raw, []byte(secret)) {
-				h.t.Errorf("%s is in a session cookie unsealed", what)
+				h.t.Errorf("%s is in the cookie %s unsealed", what, name)
 			}
 		}
 	}
@@ -371,9 +442,9 @@ func (h *harness) scan() {
 				h.t.Errorf("%s reached the browser in the answer to %s", what, r.target)
 			}
 		}
-		for _, id := range sessionIDs {
-			if strings.Contains(r.body, id) || headerContains(r.header, id, session.CookieName+"="+id+";") {
-				h.t.Errorf("a session ID reached the browser outside its Set-Cookie, in the answer to %s", r.target)
+		for value, name := range sealed {
+			if strings.Contains(r.body, value) || headerContains(r.header, value, name+"="+value+";") {
+				h.t.Errorf("the value of %s reached the browser outside its Set-Cookie, in the answer to %s", name, r.target)
 			}
 		}
 	}
@@ -383,9 +454,9 @@ func (h *harness) scan() {
 			h.t.Errorf("%s was logged:\n%s", what, logs)
 		}
 	}
-	for _, id := range sessionIDs {
-		if strings.Contains(logs, id) {
-			h.t.Errorf("a session ID was logged:\n%s", logs)
+	for value, name := range sealed {
+		if strings.Contains(logs, value) {
+			h.t.Errorf("the value of %s was logged:\n%s", name, logs)
 		}
 	}
 }
@@ -917,8 +988,8 @@ func (b *browser) setSession(value string) {
 }
 
 // A restart, with the same keys, keeps every session: the same user, CSRF token and
-// end, from the cookie alone. A login in progress does not survive one: its key lives
-// only in the process, and the callback is refused; a fresh login then succeeds.
+// end, from the cookie alone. A login in progress is finished after it, and comes back
+// to the page it was for.
 func TestRestart(t *testing.T) {
 	h := newHarness(t)
 	b := h.browser()
@@ -927,7 +998,7 @@ func TestRestart(t *testing.T) {
 	pending := h.browser()
 	location := pending.startLogin("/after")
 
-	h.clock.Advance(30 * time.Minute) // the fake issuer's tokens last an hour
+	h.clock.Advance(transactionLifetime - time.Second)
 	h.restart(h.keys)
 
 	code, after := b.session()
@@ -940,23 +1011,28 @@ func TestRestart(t *testing.T) {
 		t.Fatalf("logout with the proof from before the restart: %d", resp.code)
 	}
 
-	assertLoginError(t, pending.get(h.issuer.authorize(location, alice)), http.StatusBadRequest, "login-not-in-progress")
-	if resp := pending.login(alice, "/"); resp.code != http.StatusSeeOther {
-		t.Fatalf("a fresh login after the restart answered %d", resp.code)
+	resp := pending.get(h.issuer.authorize(location, alice))
+	if resp.code != http.StatusSeeOther || resp.header.Get("Location") != "/after" {
+		t.Fatalf("the login in progress answered %d, Location %q:\n%s", resp.code, resp.header.Get("Location"), resp.body)
+	}
+	if code, s := pending.session(); code != http.StatusOK || s.Email != alice {
+		t.Fatalf("after it, /auth/session = %d %+v", code, s)
 	}
 }
 
-// Keys: a restart with the new key in front and the old one behind keeps every
-// session, and seals new ones with the new key; once the old key is gone, its
+// Keys: a restart with the new key behind the old one, and then in front of it, keeps every
+// session, and the second seals new ones with the new key; once the old key is gone, its
 // sessions are gone too, and krm-foyer asks for a login.
 func TestRestartRotatingKeys(t *testing.T) {
 	h := newHarness(t)
 	b := h.browser()
 	b.login(alice, "/")
 
-	h.restart(testKeys(t, otherKey, sessionKey))
-	if code, _ := b.session(); code != http.StatusOK {
-		t.Fatalf("during the overlap: %d", code)
+	for _, keys := range [][]string{{sessionKey, otherKey}, {otherKey, sessionKey}} {
+		h.restart(testKeys(t, keys...))
+		if code, _ := b.session(); code != http.StatusOK {
+			t.Fatalf("during the overlap: %d", code)
+		}
 	}
 	fresh := h.browser()
 	fresh.login(alice, "/")
@@ -970,7 +1046,7 @@ func TestRestartRotatingKeys(t *testing.T) {
 	}
 
 	// Another deployment's keys open none of these sessions.
-	h.restart(testKeys(t, "b3RoZXItZGVwbG95bWVudHMta2V5LW5vdC1vdXJzLi4="))
+	h.restart(testKeys(t, strangerKey))
 	if code, _ := fresh.session(); code != http.StatusUnauthorized {
 		t.Fatalf("a cookie of another deployment's key answers %d", code)
 	}
@@ -1138,7 +1214,7 @@ func TestIssuerTransport(t *testing.T) {
 
 	untrusting, err := New(Config{
 		PublicURL: h.foyer.URL, Issuer: h.issuer.URL, ClientID: clientID, ClientSecret: clientSecret,
-		Sessions: h.sessions,
+		Sessions: h.sessions, Keys: h.keys,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1153,7 +1229,8 @@ func TestNewRejectsBadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := Config{PublicURL: "https://foyer.example.test", Issuer: "https://dex.example.test", ClientID: clientID, ClientSecret: clientSecret, Sessions: sessions}
+	good := Config{PublicURL: "https://foyer.example.test", Issuer: "https://dex.example.test", ClientID: clientID, ClientSecret: clientSecret,
+		Sessions: sessions, Keys: testKeys(t, sessionKey)}
 	for name, mutate := range map[string]func(*Config){
 		"http public URL":      func(c *Config) { c.PublicURL = "http://foyer.example.test" },
 		"public URL with path": func(c *Config) { c.PublicURL = "https://foyer.example.test/app" },
@@ -1161,6 +1238,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"no client ID":         func(c *Config) { c.ClientID = "" },
 		"no client secret":     func(c *Config) { c.ClientSecret = "" },
 		"no sessions":          func(c *Config) { c.Sessions = nil },
+		"no keys":              func(c *Config) { c.Keys = nil },
 		"no openid scope":      func(c *Config) { c.Scopes = []string{"email"} },
 		"offline_access scope": func(c *Config) { c.Scopes = []string{"openid", "offline_access"} },
 		"empty scope list":     func(c *Config) { c.Scopes = []string{} },

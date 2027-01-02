@@ -29,10 +29,13 @@ func TestNamesAsScraped(t *testing.T) {
 	m.Interruption("Unauthorized")
 	m.Interruption("BadRequest")
 	got := scrape(t, m)
-	// Every cause is there before anything was cut short.
+	// Every cause is there before anything was cut short, and every cookie before one came.
 	for _, want := range []string{
 		"# TYPE krm_foyer_responses_cut_short_total counter",
 		`krm_foyer_responses_cut_short_total{cause="session_ended"} 0`,
+		"# TYPE krm_foyer_unknown_key_cookies_total counter",
+		`krm_foyer_unknown_key_cookies_total{cookie="session"} 0`,
+		`krm_foyer_unknown_key_cookies_total{cookie="login"} 0`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("scrape lacks %q", want)
@@ -56,6 +59,9 @@ func TestNamesAsScraped(t *testing.T) {
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultDenied, 0.03)
 	m.AccessCheck(IdentityShared, SourceAPIServer, ResultAllowed, 0.02)
 	m.SubjectReview(SubjectResolved)
+	m.UnknownKeyCookie(CookieSession)
+	m.UnknownKeyCookie(CookieSession)
+	m.UnknownKeyCookie(CookieLogin)
 	m.BoundLimit(BoundResponseDuration, 1800)
 	m.BoundUsage(BoundResponseDuration, 0.2)
 	m.BoundUsage(BoundResponseDuration, 3) // past the limit is all of it
@@ -105,6 +111,8 @@ func TestNamesAsScraped(t *testing.T) {
 		`krm_foyer_subject_reviews_total{result="refused"} 0`,
 		"# TYPE krm_foyer_tls_certificate_expiry_timestamp_seconds gauge",
 		"krm_foyer_tls_certificate_expiry_timestamp_seconds 1.8e+09",
+		`krm_foyer_unknown_key_cookies_total{cookie="session"} 2`,
+		`krm_foyer_unknown_key_cookies_total{cookie="login"} 1`,
 		"# TYPE krm_foyer_bound_reached_total counter",
 		`krm_foyer_bound_reached_total{bound="response_duration"} 1`,
 		// The Go runtime's and the process's come along: a leaked response shows
@@ -135,4 +143,5 @@ func TestNilRecordsNothing(t *testing.T) {
 	m.AccessCheck(IdentityUser, SourceAPIServer, ResultAllowed, 1)
 	m.SubjectReview(SubjectResolved)
 	m.TLSCertificateExpiry(time.Unix(1, 0))
+	m.UnknownKeyCookie(CookieSession)
 }

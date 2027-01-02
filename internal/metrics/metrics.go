@@ -34,6 +34,7 @@ type Metrics struct {
 	checkSeconds  *prometheus.HistogramVec
 	subjects      *prometheus.CounterVec
 	certExpiry    *prometheus.GaugeVec
+	unknownKeys   *prometheus.CounterVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -91,6 +92,13 @@ const (
 	SubjectResolved = "resolved"
 	SubjectRefused  = "refused"
 	SubjectError    = "error"
+)
+
+// Which cookie named a key this process does not have: the cookie label of
+// krm_foyer_unknown_key_cookies_total.
+const (
+	CookieSession = "session"
+	CookieLogin   = "login"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -161,6 +169,11 @@ func New() *Metrics {
 			Name: "krm_foyer_tls_certificate_expiry_timestamp_seconds",
 			Help: "When the certificate krm-foyer serves TLS with expires, in seconds since 1970. Absent when it serves plain HTTP.",
 		}, nil),
+		unknownKeys: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_unknown_key_cookies_total",
+			Help: "Cookies that name a key this krm-foyer does not have, by which cookie: a session, or a login in progress. " +
+				"Anyone can send one; a steady rate means pods with different session keys, or a key removed early.",
+		}, []string{"cookie"}),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -179,6 +192,7 @@ func New() *Metrics {
 		m.checkSeconds,
 		m.subjects,
 		m.certExpiry,
+		m.unknownKeys,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
@@ -199,6 +213,9 @@ func New() *Metrics {
 	}
 	for _, result := range []string{SubjectResolved, SubjectRefused, SubjectError} {
 		m.subjects.WithLabelValues(result)
+	}
+	for _, cookie := range []string{CookieSession, CookieLogin} {
+		m.unknownKeys.WithLabelValues(cookie)
 	}
 	return m
 }
@@ -337,4 +354,13 @@ func (m *Metrics) TLSCertificateExpiry(at time.Time) {
 		return
 	}
 	m.certExpiry.WithLabelValues().Set(float64(at.Unix()))
+}
+
+// UnknownKeyCookie counts one cookie that names a key this process does not have: see
+// CookieSession.
+func (m *Metrics) UnknownKeyCookie(cookie string) {
+	if m == nil {
+		return
+	}
+	m.unknownKeys.WithLabelValues(cookie).Inc()
 }

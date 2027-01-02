@@ -27,6 +27,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/interruption"
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
 	"github.com/ConfigButler/krm-foyer/internal/pages"
 	"github.com/ConfigButler/krm-foyer/internal/session"
 )
@@ -55,10 +56,16 @@ type Config struct {
 	RootCAs *x509.CertPool
 	// Sessions is where a login ends.
 	Sessions *session.Manager
+	// Keys seal logins in progress, with a key derived from each for that alone. They are
+	// the deployment's session keys, so any of its processes can finish a login that
+	// another one started.
+	Keys *session.Keys
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Logger receives one line per refused login. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts the login cookies that name a key not in Keys. Nil leaves it out.
+	Metrics *metrics.Metrics
 }
 
 // Auth serves the login routes. Create it with New, then call Run or Discover
@@ -98,6 +105,9 @@ func New(cfg Config) (*Auth, error) {
 	if cfg.Sessions == nil {
 		return nil, errors.New("no session manager")
 	}
+	if cfg.Keys == nil {
+		return nil, errors.New("no session keys")
+	}
 	scopes := cfg.Scopes
 	if scopes == nil {
 		scopes = DefaultScopes
@@ -131,7 +141,7 @@ func New(cfg Config) (*Auth, error) {
 		client:       issuerClient(cfg.RootCAs),
 		now:          now,
 		logger:       logger,
-		transactions: newTransactions(now),
+		transactions: newTransactions(now, cfg.Keys, cfg.Metrics),
 		parameters:   params,
 		claims:       claims,
 	}, nil

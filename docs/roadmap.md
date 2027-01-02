@@ -18,8 +18,8 @@ Every change ends with `task verify` green.
 The aim is a service that someone outside this repository can deploy, use and operate.
 
 1. **Several replicas**, [designed](several-replicas.md). With one, losing a pod or upgrading is an
-   outage, and that keeps people from choosing krm-foyer. Sessions need no shared storage. What is
-   left is logins that finish on any pod, a logout that reaches every pod, the chart, and measurements.
+   outage, and that keeps people from choosing krm-foyer. Sessions need no shared storage, and
+   any pod can finish a login. What is left is a logout that reaches every pod, the chart, and measurements.
 2. **Finish the deployment path.** The [chart](../charts/krm-foyer) installs krm-foyer, and the e2e
    suite installs through it. [What is left](#deployment) is to state which Kubernetes versions are
    supported, and to run the plain-HTTP model for real.
@@ -75,7 +75,6 @@ With [refresh](live-access.md#part-2-refresh):
 
 With [several replicas](several-replicas.md#the-order-of-work):
 
-- [ ] A login that finishes on another pod than it started on, and survives a restart
 - [ ] A logout that ends the session's open answers on every pod, and notices that cannot be forged
 - [ ] Two replicas in the chart, and the e2e suite on them
 - [ ] A rolling upgrade and a lost pod, measured under load: nobody signed out, no request refused or

@@ -2,8 +2,6 @@ package auth
 
 import (
 	"cmp"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,6 +13,9 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/session"
 )
 
 // transactionCookiePrefix names the cookies that bind logins in progress to the
@@ -47,26 +48,18 @@ type transaction struct {
 }
 
 // transactions keeps logins in progress in the browser that started them, sealed
-// with a key that lives only in this process: the browser can neither read nor
-// change them, and krm-foyer holds nothing until the callback. So anyone may start
-// as many logins as they like without crowding out anyone else's.
+// with a key derived from the deployment's session keys: the browser can neither read
+// nor change them, any process with those keys can finish them, and krm-foyer holds
+// nothing until the callback. So anyone may start as many logins as they like without
+// crowding out anyone else's.
 type transactions struct {
-	now  func() time.Time
-	aead cipher.AEAD
+	now     func() time.Time
+	sealer  *session.Sealer
+	metrics *metrics.Metrics
 }
 
-func newTransactions(now func() time.Time) *transactions {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		panic(err) // cannot happen: the key is 32 bytes
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		panic(err) // cannot happen: AES has a 16-byte block
-	}
-	return &transactions{now: now, aead: aead}
+func newTransactions(now func() time.Time, keys *session.Keys, m *metrics.Metrics) *transactions {
+	return &transactions{now: now, sealer: keys.For(session.LoginCookie), metrics: m}
 }
 
 func random() string {
@@ -103,25 +96,26 @@ func (ts *transactions) begin(returnTo string, params map[string]string) (*http.
 		panic(err) // cannot happen: strings, a map of strings and a time
 	}
 	name := transactionCookieName(t.State)
-	nonce := make([]byte, ts.aead.NonceSize())
-	_, _ = rand.Read(nonce)
 	// The name is sealed in too: a cookie cannot be moved to another login's name.
-	sealed := ts.aead.Seal(nonce, nonce, plain, []byte(name))
-	value := base64.RawURLEncoding.EncodeToString(sealed)
+	value := base64.RawURLEncoding.EncodeToString(ts.sealer.Seal(plain, name))
 	if len(name)+1+len(value) > maxTransactionCookie {
 		return nil, transaction{}, errTransactionTooLarge
 	}
 	return transactionCookie(name, value, int(transactionLifetime/time.Second)), t, nil
 }
 
-// open returns the live transaction the cookie called name holds, or false.
+// open returns the live transaction the cookie called name holds, or false. It counts a
+// cookie that names a key this process does not have, so it is called once for each
+// cookie of a request.
 func (ts *transactions) open(name, value string) (transaction, bool) {
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(value)
-	if err != nil || len(sealed) < ts.aead.NonceSize() {
+	if err != nil {
 		return transaction{}, false
 	}
-	n := ts.aead.NonceSize()
-	plain, err := ts.aead.Open(nil, sealed[:n], sealed[n:], []byte(name))
+	plain, err := ts.sealer.Open(sealed, name)
+	if errors.Is(err, session.ErrUnknownKey) {
+		ts.metrics.UnknownKeyCookie(metrics.CookieLogin)
+	}
 	if err != nil {
 		return transaction{}, false
 	}

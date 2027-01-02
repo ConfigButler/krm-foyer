@@ -474,7 +474,7 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 			// Its expiry, which nothing renews, is tested on the brief instance below.
 		})
 
-		It("keeps a session across an orderly restart and an abrupt replacement, and not a login in progress", func(ctx SpecContext) {
+		It("keeps a session and a login in progress across an orderly restart and an abrupt replacement", func(ctx SpecContext) {
 			alice := signIn(ctx, alice)
 			before := alice.b.session(ctx)
 			pending := fx.browser()
@@ -502,9 +502,17 @@ var _ = Describe("krm-foyer", Label("foyer"), func() {
 				assertAuditedAs(ctx, a.Marker, aliceK8sName, http.StatusCreated)
 			}
 
-			By("refusing the login that was in progress, then signing in afresh")
-			assertLoginRefused(pending.get(ctx, pending.atDex(ctx, authorize, alice.name)), http.StatusBadRequest, "login-not-in-progress")
-			Expect(pending.login(ctx, alice.name, "/").Code).To(Equal(http.StatusSeeOther))
+			By("finishing the login on another pod than it started on: both replacements made a new one")
+			a := pending.get(ctx, pending.atDex(ctx, authorize, alice.name))
+			Expect(a.Code).To(Equal(http.StatusSeeOther), "%s", a.Body)
+			Expect(a.Header.Get("Location")).To(Equal("/after"))
+			finished := pending.session(ctx)
+			Expect(finished.Authenticated).To(BeTrue())
+			Expect(finished.Subject).To(Equal(before.Subject))
+			Expect(finished.CSRFToken).NotTo(Equal(before.CSRFToken), "the login did not start a session of its own")
+			a = user{b: pending}.viaFoyer(ctx, http.MethodGet, "/version", nil, nil)
+			Expect(a.Code).To(Equal(http.StatusOK), "%s", a.Body)
+			assertAuditedAs(ctx, a.Marker, aliceK8sName, http.StatusOK)
 		})
 
 		It("refuses a session of another deployment's keys, and never asks the API server", func(ctx SpecContext) {

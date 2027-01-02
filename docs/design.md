@@ -392,11 +392,10 @@ Secret the deployment creates and the chart only mounts.
   krm-foyer holds no refresh token until it can refresh. The redirect URI is the
   configured public URL plus `/auth/callback`.
 - **A login in progress** is kept in the browser that started it: state, nonce, PKCE
-  verifier, return path and expiry, sealed (AES-GCM) with a key that lives only in the
-  process, in a cookie of its own named after a hash of its state,
-  `__Host-krm-foyer-login-<hash>` (Secure, HttpOnly, Lax, ten minutes). The browser can
-  neither read nor change it, and krm-foyer holds nothing per login, so anyone starting
-  logins crowds out no one else's. The callback's `state` names the cookie: it must carry
+  verifier, return path and expiry, sealed (AES-256-GCM) in a cookie of its own named after
+  a hash of its state, `__Host-krm-foyer-login-<hash>` (Secure, HttpOnly, Lax, ten
+  minutes). The browser can neither read nor change it, and krm-foyer holds nothing per
+  login, so anyone starting logins crowds out no one else's. The callback's `state` names the cookie: it must carry
   exactly one of that name, sealed for that name and unexpired, and the `state` it seals,
   before anything else the callback says, an issuer's `error` included, is acted on. The
   callback clears that cookie whether it succeeds or not, so a callback of another browser
@@ -404,9 +403,15 @@ Secret the deployment creates and the chart only mounts.
   two tabs start after a restart, each finish their own. A callback replayed with its
   cookie put back, which takes the browser itself, carries a code the issuer has already
   redeemed and refuses: authorization codes are single use. A browser keeps at most three
-  logins in progress; starting a fourth ends the oldest. A restart ends every login in
-  progress: its key is the process's own, and a callback after one is refused as
-  `login-not-in-progress`, so the user starts again. Established sessions survive it.
+  logins in progress; starting a fourth ends the oldest.
+- **The login cookie's key** is derived from the [session keys](#sessions), for login
+  cookies alone, and the cookie names it. So any krm-foyer with the same keys can finish a
+  login, and a login in progress survives a restart, a replacement of the pod and a
+  [rotation of the keys](#rotating-the-session-keys). It needs no secret of its own: whoever
+  has the session keys can make sessions without a login. A session cookie and a login
+  cookie never open as each other, whatever name they are sent under. A copied login cookie
+  works on every pod for its ten minutes, and is of no use without the issuer's code for
+  that login, which the issuer accepts once.
 - **The ID token** must come from the configured issuer, for krm-foyer's client ID,
   unexpired, signed by a key the issuer publishes and carrying this login's nonce. Its
   `email` is shown; the API server decides who it belongs to.
@@ -571,16 +576,11 @@ would succeed without the link its sender relies on.
   never reaches the API server: choosing between two cookies would be a guess.
 - **The keys** come from `-session-keys-file`: one to four keys, one per line, 32
   random bytes each in standard base64. The first seals every new cookie; every one opens
-  the cookies it sealed. Each is used through keys derived from it (HKDF-SHA256), one
-  to encrypt and one for the ID a cookie names it by, never as it is. Without the file,
-  with a key that is not 32 bytes, or with a key repeated, krm-foyer does not start: it
-  never makes keys of its own, which would end every session at the next restart.
-  **To rotate,** put the new key first and keep the old one after it until the cookies
-  it sealed have expired, which takes at most `-session-absolute-timeout`, restarting
-  krm-foyer after each change. Removing a key at once ends every session it sealed: that
-  is the emergency switch, and it is all or nothing, never one user. Putting a removed
-  key back makes its unexpired cookies sessions again, so a rollback to an old key is a
-  decision, not a default.
+  the cookies it sealed. Each is used through keys derived from it (HKDF-SHA256), never as
+  it is: for session cookies and for login cookies apart, one to encrypt and one for the ID
+  a cookie names it by. Without the file, with a key that is not 32 bytes, or with a key
+  repeated, krm-foyer does not start: it never makes keys of its own, which would end every
+  session at the next restart. They are [rotated in three steps](#rotating-the-session-keys).
 - **Login issues a new session**, with a new ID and CSRF token, and ends the responses
   the browser's previous session has open here. A session an attacker planted in the
   browser before login never becomes the signed-in one. The previous cookie is not
@@ -609,9 +609,9 @@ would succeed without the link its sender relies on.
   after logout, after another login, after a restart, and on any process with the key.
   A request already in flight when the logout arrives may complete. The frontend closes
   its streams and forgets its session and CSRF token on logout.
-- **One replica**, replaced on update. The sessions survive it; a login in progress, the
-  per-session [bounds](bounds.md) and logout's reach are each process's own. More
-  replicas need a design for those first ([roadmap](roadmap.md#order-of-work)).
+- **One replica**, replaced on update. Sessions and logins in progress survive it; the
+  per-session [bounds](bounds.md) and logout's reach are each process's own. What more
+  replicas take is in [several replicas](several-replicas.md).
 
 Use a maintained OIDC library. Bind login transactions to the browser; validate issuer,
 audience and callback state; accept only validated local return paths. Issue a new
@@ -646,6 +646,27 @@ cookie to Kubernetes. Pin upstream destinations, verify TLS, bound request/strea
 and avoid credential/body logging. HttpOnly does not prevent malicious same-origin JavaScript
 from making requests as the user.
 
+### Rotating the session keys
+
+krm-foyer reads the keys when it starts, so each step is a change to the Secret and a
+rollout:
+
+1. **Add the new key after the old one.** Every pod learns to open what it seals, and none
+   seals with it yet.
+2. **Move the new key to the front.** New cookies are sealed with it.
+3. **Remove the old key** once everything it sealed has ended. Count from the end of the
+   second rollout, and wait the longer of `-session-absolute-timeout` and the ten minutes a
+   login may take.
+
+It is three steps, not two, because a rollout may run old and new pods side by side. If
+the new key went to the front at once, a pod that still has the old list could not open the
+cookies a new pod sealed: signed-in users would get 401s there, and logins would fail. Pods
+whose keys differ show in a [metric](bounds.md#what-is-measured).
+
+Removing a key at once ends every session and every login in progress it sealed: that is the
+emergency switch, and it is all or nothing, never one user. Putting a removed key back makes
+its unexpired cookies good again, so a rollback to an old key is a decision, not a default.
+
 ### Session lifecycle
 
 A session is its cookie, so what ends one is its expiry; logout ends what the browser
@@ -658,8 +679,9 @@ tracks the rest.
 | --- | --- |
 | Logout | The browser's cookie is cleared before the 204. Nothing is revoked: a copy of the cookie stays a session until its expiry, on this process and any other with the key |
 | Responses and streams open at logout | Those in this process are cut short within the [session-check interval](bounds.md#the-session-check) (`-session-check-interval`, 5 seconds by default, twice that at worst), and cancelled at the API server. A copy of the cookie may open new ones |
-| Restart or replacement, same keys | Established sessions go on, with the same CSRF token and end; open responses end with the process and reconnect. A login in progress is refused and starts again |
-| A key removed | Every session it sealed ends at once, for everyone; there is no per-user revocation |
+| Restart or replacement, same keys | Established sessions go on, with the same CSRF token and end; open responses end with the process and reconnect. A login in progress is finished by the new process |
+| Keys rotated [in three steps](#rotating-the-session-keys) | Every session and every login in progress goes on, on every pod, throughout |
+| A key removed early | Every session and login in progress it sealed ends at once, for everyone; there is no per-user revocation |
 | Token or session expiry | API requests get 401; open responses and streams are cut short within the session-check interval of the token's expiry or the session's, whichever comes first, whether or not krm-foyer ran in between |
 | Logout during a refresh | Planned with refresh: logout wins, and a refreshed token never becomes a cookie the logout cleared |
 | RBAC change | Kubernetes applies it on the next request. Everything open, streams, native watches and followed logs alike, is [checked again](bounds.md#the-recheck) and ends within the [full reauthorization budget](watches.md#revocation), 60 seconds at defaults, including decision reuse, a check and a write |

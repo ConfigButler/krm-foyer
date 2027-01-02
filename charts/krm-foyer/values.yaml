@@ -26,16 +26,21 @@ oidc:
     name: ""
     key: ca.crt
 
-# The Secret holding the keys session cookies are sealed with. Required. The chart
+# The Secret holding the keys session and login cookies are sealed with. Required. The chart
 # never creates or changes it, so the keys, and every session, survive an upgrade or
 # a restart. Create it once, with one key:
 #   kubectl create secret generic krm-foyer-session-keys \
 #     --from-literal=session-keys="$(head -c 32 /dev/urandom | base64)"
 # The value holds up to four keys, one per line: the first seals new cookies, every
-# one opens them. To rotate, put a new key first, keep the old one until the cookies
-# it sealed have expired (sessionAbsoluteTimeout), and restart krm-foyer after each
-# change: it reads the keys when it starts. Whoever reads this Secret can read every
-# user's token from their cookie, and make sessions of their own. See docs/design.md.
+# one opens them. krm-foyer reads them when it starts, so restart it after each change.
+# To rotate, in three steps:
+#   1. Add the new key after the old one: every pod can open its cookies, none seals them yet.
+#   2. Move the new key to the front: new cookies are sealed with it.
+#   3. Remove the old key once what it sealed has ended: after the longer of
+#      sessionAbsoluteTimeout and the ten minutes a login may take.
+# With the new key first at once, a pod that still has the old list cannot open new cookies.
+# Whoever reads this Secret can read every user's token from their cookie, and make
+# sessions of their own. See docs/design.md, "Rotating the session keys".
 sessionKeys:
   secretName: ""
   key: session-keys
@@ -159,9 +164,8 @@ service:
   type: ClusterIP
   nodePort: null
 
-# One replica, which an update replaces. Sessions are in their cookies and survive
-# that; logins in progress and open responses do not. See docs/roadmap.md for more
-# replicas.
+# One replica, which an update replaces. Sessions and logins in progress are in their
+# cookies and survive that; open responses do not. See docs/roadmap.md for more replicas.
 
 podAnnotations: {}
 # Measured (docs/bounds.md): about 30 MiB idle, 250 to 330 MiB with 1800 small streams.

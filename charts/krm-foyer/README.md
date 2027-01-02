@@ -20,14 +20,17 @@ helm install krm-foyer oci://ghcr.io/configbutler/charts/krm-foyer --version <re
   --set sessionKeys.secretName=krm-foyer-session-keys
 ```
 
-Sessions are sealed (AES-GCM) into the browser's cookie with the keys in
-`sessionKeys`, so they survive an upgrade or a restart; nothing about them is stored in
+Sessions, and logins in progress, are sealed (AES-GCM) into the browser's cookies with the
+keys in `sessionKeys`, so they survive an upgrade or a restart; nothing about them is stored in
 the cluster. The chart never creates or changes that Secret: keys it generated would
 change on every upgrade and end every session. Whoever can read it can read every
 user's token from their cookie, so grant `get` on it to no one who should not have that.
-To rotate, put a new key on the first line and keep the old one after it until the
-sessions it sealed have expired, restarting krm-foyer after each change
-([sessions](../../docs/design.md#sessions)).
+
+To rotate, change the Secret and restart krm-foyer three times: add the new key on a line
+after the old one; move it to the first line; remove the old one once what it sealed has
+ended, after the longer of `sessionAbsoluteTimeout` and the ten minutes a login may take.
+With the new key first at once, a pod that still has the old list cannot open new cookies
+([why, and the emergency switch](../../docs/design.md#rotating-the-session-keys)).
 
 A renewed `tls.secretName` is served to new connections within a minute or two, without a
 restart ([a renewed certificate](../../docs/ingress.md#a-renewed-certificate)). A change to a CA
@@ -122,8 +125,8 @@ What the chart will not do:
   pointed at the projected token; the chart refuses, so the pod's account stays bound
   to nothing.
 - **Create the session keys.** They must outlive every upgrade.
-- **Run more than one replica.** Sessions would survive it, but logins in progress,
-  the per-session bounds and logout's reach are still each pod's own
+- **Run more than one replica.** Sessions and logins would survive it, but the
+  per-session bounds and logout's reach are still each pod's own
   ([roadmap](../../docs/roadmap.md#order-of-work)).
 
 The tests are in [cmd/krm-foyer/chart_test.go](../../cmd/krm-foyer/chart_test.go): the

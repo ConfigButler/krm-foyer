@@ -126,7 +126,7 @@ proxy and streams come together, and need:
 | --- | --- |
 | `-public-url` | krm-foyer's origin as browsers reach it, such as `https://app.example.com` |
 | `-oidc-issuer`, `-oidc-client-id`, `-oidc-client-secret-file` | The issuer the API server trusts, and krm-foyer's client there |
-| `-session-keys-file` | The keys session cookies are sealed with: one to four lines, each `head -c 32 /dev/urandom \| base64`, the first sealing. Keep them across restarts ([sessions](docs/design.md#sessions)) |
+| `-session-keys-file` | The keys session and login cookies are sealed with: one to four lines, each `head -c 32 /dev/urandom \| base64`, the first sealing. Keep them across restarts ([sessions](docs/design.md#sessions)) |
 | `-kubernetes-server` | The API server, such as `https://kubernetes.default.svc`, or with the path it is at: `https://api.example.com/clusters/team-a` |
 
 The OIDC redirect URI to register is `<public-url>/auth/callback`. The public URL, issuer and
