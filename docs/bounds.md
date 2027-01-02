@@ -653,7 +653,7 @@ Names as scraped:
 | `krm_foyer_shared_overflows_total` | counter | | Streams that fell behind their shared watch and got a fresh snapshot from its cache |
 | `krm_foyer_access_checks_total` | counter | `identity`, `source`, `result` | Decisions whether a user may still read what they have open: asked as the `user`, or by the `shared` watch identity; from the `api_server` or the `cache`; and `allowed`, `denied` or `error` |
 | `krm_foyer_access_check_duration_seconds` | histogram | `identity` | How long a decision that asked the API server took, with one review or two |
-| `krm_foyer_recheck_calls_total` | counter | `result` | [Calls to check what is open now](live-access.md#a-call-to-check-now): `told` to the other pods, `not_told`, `alone` without Valkey, or `invalid`. Also 0 without that listener, as are the next four |
+| `krm_foyer_recheck_calls_total` | counter | `result` | [Calls to check what is open now](live-access.md#a-call-to-check-now): `told` to the other pods, `not_told`, `alone` without Valkey, or `invalid`. Also 0 without that listener, as are the next two |
 | `krm_foyer_recheck_messages_total` | counter | `result` | Messages about such calls from other pods: `taken`, or `refused` because no pod of this krm-foyer sent it, or it came again. Refused ones rise when pods do not have the same session keys |
 | `krm_foyer_recheck_called_checks_total` | counter | `result` | Checks of an open answer because of a call: `allowed`, `denied` or `error` |
 | `krm_foyer_recheck_listening` | gauge | | 1 while this pod hears of calls to other pods, 0 while it does not. Absent without Valkey |
