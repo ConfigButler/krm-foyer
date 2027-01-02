@@ -134,6 +134,9 @@ KCP_WORKSPACE_$w=$id"
 done
 chmod 600 "$stage"/*.kubeconfig
 
+# Without krm-foyer's webhook, if webhook.sh ran here before.
+"$here/kcp-authorization.sh" null
+
 echo "== krm-foyer in front of kcp"
 kubectl -n krm-foyer create configmap krm-foyer-kcp-ca --from-file=ca.crt="$stage/ca.crt" --dry-run=client -o yaml \
   | kubectl apply -f - >/dev/null

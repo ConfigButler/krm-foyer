@@ -1,0 +1,17 @@
+# On top of foyer-values.yaml and foyer-valkey-values.yaml, for the specs labelled webhook alone
+# (webhook.sh): the main krm-foyer answers the API server whether a token was ended.
+tokenWebhook:
+  enabled: true
+  tls:
+    secretName: krm-foyer-webhook-tls
+  clientCAConfigMap:
+    name: krm-foyer-webhook-client-ca
+  # Dex's own, as docs/token-webhook.md says.
+  tokenLifetime: 24h
+  service:
+    # An address, as the API server on the node does not know the cluster's names. In the part of
+    # the Service range that Kubernetes keeps for fixed ones.
+    clusterIP: 10.43.0.213
+    # And a port for the suite, which attacks it.
+    type: NodePort
+    nodePort: 30458

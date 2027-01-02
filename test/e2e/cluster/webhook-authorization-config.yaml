@@ -1,0 +1,30 @@
+# How the API server decides what somebody may do, with krm-foyer's token webhook
+# (docs/token-webhook.md). Members of system:masters are let through before any of this.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+  # First: was this token ended? krm-foyer says "denied" or "no opinion", and never "allowed".
+  - type: Webhook
+    name: krm-foyer
+    webhook:
+      connectionInfo:
+        type: KubeConfigFile
+        kubeConfigFile: /etc/krm-foyer-e2e/webhook.kubeconfig
+      subjectAccessReviewVersion: v1
+      matchConditionSubjectAccessReviewVersion: v1
+      # krm-foyer answers within a second.
+      timeout: 3s
+      # Without an answer nobody gets in with a token from the issuer.
+      failurePolicy: Deny
+      # How long an answer is kept, "no opinion" too. So this long an ended token goes on.
+      unauthorizedTTL: 5s
+      authorizedTTL: 5s
+      matchConditions:
+        # Only about tokens that the authentication configuration named. Administrators with a
+        # certificate, nodes and service accounts never wait for krm-foyer.
+        - expression: "has(request.extra) && 'configbutler.ai/token/issuer' in request.extra"
+  # Then as without krm-foyer.
+  - type: Node
+    name: node
+  - type: RBAC
+    name: rbac

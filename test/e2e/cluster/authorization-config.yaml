@@ -1,0 +1,10 @@
+# How the API server decides what somebody may do: as k3s does without this file. It is a file so
+# that webhook.sh can put the one with krm-foyer's token webhook in its place, which the API
+# server reads without a restart.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+  - type: Node
+    name: node
+  - type: RBAC
+    name: rbac
