@@ -126,18 +126,21 @@ func TestACallDuringTheOpening(t *testing.T) {
 			}
 			f := newFoyerWith(t, api, credentials{token: userToken}, options)
 			type answer struct {
-				resp *http.Response
-				body []byte
-				err  error
+				status int
+				header http.Header
+				body   []byte
+				err    error
 			}
 			got := make(chan answer, 1)
 			go func() {
 				var a answer
 				r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.url+"/k8s/api/v1/pods?watch=1", nil)
 				if a.err = err; err == nil {
-					if a.resp, a.err = f.client.RoundTrip(r); a.err == nil {
-						a.body, a.err = io.ReadAll(a.resp.Body)
-						_ = a.resp.Body.Close()
+					var resp *http.Response
+					if resp, a.err = f.client.RoundTrip(r); a.err == nil {
+						defer func() { _ = resp.Body.Close() }()
+						a.status, a.header = resp.StatusCode, resp.Header
+						a.body, a.err = io.ReadAll(resp.Body)
 					}
 				}
 				got <- a
@@ -150,9 +153,9 @@ func TestACallDuringTheOpening(t *testing.T) {
 				if a.err != nil {
 					t.Fatalf("the browser is told nothing: %v", a.err)
 				}
-				if a.resp.StatusCode != http.StatusForbidden || a.resp.Header.Get("Krm-Foyer-Interruption") != "AccessEnded" ||
+				if a.status != http.StatusForbidden || a.header.Get("Krm-Foyer-Interruption") != "AccessEnded" ||
 					!strings.Contains(string(a.body), `"reason":"AccessEnded"`) {
-					t.Errorf("%d %v %s", a.resp.StatusCode, a.resp.Header, a.body)
+					t.Errorf("%d %v %s", a.status, a.header, a.body)
 				}
 			case <-time.After(2 * time.Second):
 				t.Error("it is still open")
