@@ -795,7 +795,7 @@ With the token webhook there are [a few more](#ended-tokens-at-the-api-server).
 | | What happens |
 | --- | --- |
 | A session that this pod last saw open in Valkey less than 10 minutes ago | Goes on, streams too |
-| Any other session | 503 `ServiceUnavailable` with `Retry-After`. The cookie stays, so it works again once Valkey is back |
+| Any other session | 503 `ServiceUnavailable` with `Retry-After`, after at most 5 seconds ("How long Valkey may take"). The cookie stays, so it works again once Valkey is back |
 | Signing in | Refused, with an error page that says why (`session-store-unavailable`) |
 | Logout | The cookie is cleared, this pod refuses the session at once, and keeps trying to remove the record. The answer is `202` with `{"confirmed":false}`, and the helper then shows that it is not confirmed everywhere |
 | [Signing out everywhere](#your-own-sessions) | 503: it may have happened or not. The cookie stays, so that the user can try again |
@@ -809,17 +809,27 @@ succeeds.
 
 **How long Valkey may take.** A question gets 1 second, a login or a logout 2, the second attempt
 included. An answer that says no is an answer, and is not asked for again. A request waits longer than
-that second only for its turn, and 5 seconds at most. That is for a pod that has more to do than it has
-CPU for. Nobody waits that long for a Valkey that is down: once that is known, the whole queue goes on.
-The one request in 5 minutes that also writes when its session was last used waits for that too, 1 second
-at most.
+that second only for its turn, or because it has to have an answer and there was none (below), and 5
+seconds at most. That is for a pod that has more to do than it has CPU for. Once Valkey is known to be
+down, nobody waits for a turn any more. The one request in 5 minutes that also writes when its session
+was last used waits for that too, 1 second at most.
 
 **Valkey counts as down** once a question fails: at once if the connection is refused, and after that
 second if nothing comes. The one exception is a question without an answer while Valkey has
-answered somebody who asked later. Then only that one answer is lost: its session goes on as in the
-table, and everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
+answered somebody who asked later. Then only that one answer is lost. If this pod saw the session open
+less than 10 minutes ago, it goes on. If not, as for everybody who comes to this pod for the first
+time, the request asks again within its 5 seconds, 5 questions at most, and gets the 503 only after
+that. Everybody else goes on asking. A Valkey that stops answering has answered nobody who asked
 after that, so it is found out within about a second however many ask, also if answers from before
 still come in; two at worst, if those had every turn.
+
+**Silence is not taken for an outage at once** by a request that cannot go on without an answer, as its
+session is new to this pod. A pod that just started, and gets hundreds of people at once on a node with
+little CPU, can go without any answer for a second or two while Valkey is well. So in the first 5
+seconds after a silent Valkey counts as down, such a request waits until the pod hears from it again, and
+then asks. It gets its 503 when those seconds are over, or its own 5. Whoever comes later gets it at once,
+and so does everybody who comes when Valkey refuses, as that is an answer: whoever waits by then hears of
+it when the pod tries again, a second or so later. Nobody gets in by waiting.
 
 **When Valkey answers and takes no writes** (its disk is full, or a primary has lost its replicas),
 signing in, signing out, here or everywhere, and a pod that starts go as in the table: nobody signs

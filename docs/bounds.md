@@ -678,7 +678,7 @@ Names as scraped:
 | `krm_foyer_recheck_certificate_expiry_timestamp_seconds` | gauge | | When the certificate for calls expires, in seconds since 1970. Absent without that listener |
 | `krm_foyer_subject_reviews_total` | counter | `result` | SelfSubjectReviews before a shared stream: `resolved`, `refused` or `error` |
 | `krm_foyer_responses_cut_short_total` | counter | `cause` | Responses krm-foyer cut short, by why |
-| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` for a request or an open answer that did not get one in time, because too many others were asked first |
+| `krm_foyer_session_store_questions_total` | counter | `result` | Times krm-foyer asked [Valkey](design.md#sessions-in-valkey) whether a session is open: `open`, `ended`, `failed` when there was no answer, or `busy` for a request or an open answer that did not get one in time while Valkey was up: too many others were asked first, or the answers kept coming too late, which `failed` counts as well |
 | `krm_foyer_session_store_question_duration_seconds` | histogram | | How long such a question took. Every request with a session waits for one |
 | `krm_foyer_session_store_reachable` | gauge | | 1 when Valkey answered last, 0 when it did not. Absent without Valkey |
 | `krm_foyer_session_store_writable` | gauge | | 1 when Valkey takes writes, 0 from a write that it did not take until it takes them again. Absent without Valkey |
