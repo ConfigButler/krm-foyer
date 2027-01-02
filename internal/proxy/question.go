@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/api/validate/content"
@@ -26,9 +27,15 @@ func (p *Proxy) again(cluster kubeapi.Cluster, method, path, query string) *gate
 	if !ok {
 		return nil
 	}
-	return &gate.Recheck{Every: every, Ask: func(ctx context.Context, cred gate.Credential) gate.Cause {
-		return cause(p.recheck.Ask(ctx, cluster, cred, q))
-	}}
+	var open *recheck.Open // set before the first question
+	return &gate.Recheck{
+		Every: every,
+		Opened: func(cred gate.Credential, askNow func()) func() {
+			open = p.recheck.Opened(cluster, cred, recheck.OpenOptions{Wake: func(time.Time) { askNow() }})
+			return open.Close
+		},
+		Ask: func(ctx context.Context, _ gate.Credential) gate.Cause { return cause(open.Ask(ctx, q)) },
+	}
 }
 
 // cause is why an answer must be cut short, given what the API server said about its

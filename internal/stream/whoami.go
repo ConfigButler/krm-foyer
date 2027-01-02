@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -100,6 +101,20 @@ func (s *Streams) identify(w http.ResponseWriter, r *http.Request, cluster kubea
 		a.Interrupt(w, unknownIdentity)
 	}
 	return authenticationv1.UserInfo{}, gate.Credential{}, false
+}
+
+// Username is who the user behind cred is to Kubernetes at cluster: recheck.WhoIs, asked as
+// Identify asks it, and with its reused answers.
+func (s *Streams) Username(ctx context.Context, cluster kubeapi.Cluster, cred gate.Credential) (string, error) {
+	if info, ok := s.identities.get(cluster, cred.Token); ok {
+		return info.Username, nil
+	}
+	u := &upstream{streams: s, cluster: cluster, userAgent: "krm-foyer recheck"}
+	info, err := u.selfSubjectReview(ctx, cred)
+	if err == nil && info.Username != "" {
+		s.identities.put(cluster, cred.Token, info, cred.Expires)
+	}
+	return info.Username, err
 }
 
 // route names the route r arrived on, for a log line.

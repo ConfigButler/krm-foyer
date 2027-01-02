@@ -44,6 +44,11 @@ type Metrics struct {
 	tokenAnswers  *prometheus.CounterVec
 	tokenSeconds  prometheus.Histogram
 	webhookExpiry *prometheus.GaugeVec
+	recheckCalls  *prometheus.CounterVec
+	recheckTold   *prometheus.CounterVec
+	recheckHears  *prometheus.GaugeVec
+	calledChecks  *prometheus.CounterVec
+	recheckExpiry *prometheus.GaugeVec
 }
 
 // The bounds, as the bound label of the krm_foyer_bound_* metrics names them.
@@ -136,6 +141,26 @@ const (
 	TokenUnknown = "unknown"
 	// TokenInvalid: the question could not be read.
 	TokenInvalid = "invalid"
+)
+
+// What came of a call to check what is open now: the result label of
+// krm_foyer_recheck_calls_total.
+const (
+	// CallTold: this pod checks, and the session store has the call for the others.
+	CallTold = "told"
+	// CallNotTold: this pod checks, and the others may not know.
+	CallNotTold = "not_told"
+	// CallAlone: this pod checks, and has no session store to tell others through.
+	CallAlone = "alone"
+	// CallInvalid: the call could not be read, or names no cluster that is served.
+	CallInvalid = "invalid"
+)
+
+// What a pod did with what another one passed on: the result label of
+// krm_foyer_recheck_messages_total.
+const (
+	MessageTaken   = "taken"
+	MessageRefused = "refused"
 )
 
 // New returns metrics on a registry of their own, with the Go runtime's and the
@@ -255,6 +280,30 @@ func New() *Metrics {
 			Name: "krm_foyer_token_webhook_certificate_expiry_timestamp_seconds",
 			Help: "When the certificate of the token webhook expires, in seconds since 1970. Absent without the webhook.",
 		}, nil),
+		recheckCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_recheck_calls_total",
+			Help: "Calls to check what somebody has open now, by result: told when the other pods were told too, not_told when " +
+				"they may not know, alone without a session store to tell them through, or invalid when nothing was checked.",
+		}, []string{"result"}),
+		recheckTold: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_recheck_messages_total",
+			Help: "Messages with such calls from other pods, by result: taken, or refused because no pod of this deployment sent " +
+				"them, or not just now. Several calls can be in one.",
+		}, []string{"result"}),
+		recheckHears: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_recheck_listening",
+			Help: "1 when this pod hears of the calls to other pods, 0 when it does not. It checks everything it has open once it " +
+				"does again. Absent without a session store, or if nobody can call.",
+		}, nil),
+		calledChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "krm_foyer_recheck_called_checks_total",
+			Help: "Checks of an open answer because of a call, by result. Each was also counted in krm_foyer_access_checks_total. " +
+				"Denied is an answer that ended because of it.",
+		}, []string{"result"}),
+		recheckExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "krm_foyer_recheck_certificate_expiry_timestamp_seconds",
+			Help: "When the certificate expires that such calls are taken with, in seconds since 1970. Absent if nobody can call.",
+		}, nil),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -283,6 +332,11 @@ func New() *Metrics {
 		m.tokenAnswers,
 		m.tokenSeconds,
 		m.webhookExpiry,
+		m.recheckCalls,
+		m.recheckTold,
+		m.recheckHears,
+		m.calledChecks,
+		m.recheckExpiry,
 	)
 	// Every cause is there from the start, so a dashboard shows a zero rather than
 	// no data.
@@ -312,6 +366,15 @@ func New() *Metrics {
 	}
 	for _, result := range []string{TokenNone, TokenOpen, TokenPresumed, TokenEnded, TokenUnaccounted, TokenUnknown, TokenInvalid} {
 		m.tokenAnswers.WithLabelValues(result)
+	}
+	for _, result := range []string{CallTold, CallNotTold, CallAlone, CallInvalid} {
+		m.recheckCalls.WithLabelValues(result)
+	}
+	for _, result := range []string{MessageTaken, MessageRefused} {
+		m.recheckTold.WithLabelValues(result)
+	}
+	for _, result := range []string{ResultAllowed, ResultDenied, ResultError} {
+		m.calledChecks.WithLabelValues(result)
 	}
 	return m
 }
@@ -528,4 +591,44 @@ func (m *Metrics) WebhookCertificateExpiry(at time.Time) {
 		return
 	}
 	m.webhookExpiry.WithLabelValues().Set(float64(at.Unix()))
+}
+
+// RecheckCall counts one call to check what somebody has open now, by result.
+func (m *Metrics) RecheckCall(result string) {
+	if m == nil {
+		return
+	}
+	m.recheckCalls.WithLabelValues(result).Inc()
+}
+
+// RecheckMessage counts one message from another pod about such calls, by result.
+func (m *Metrics) RecheckMessage(result string) {
+	if m == nil {
+		return
+	}
+	m.recheckTold.WithLabelValues(result).Inc()
+}
+
+// RecheckListening records whether this pod hears of the calls to other pods.
+func (m *Metrics) RecheckListening(yes bool) {
+	if m == nil {
+		return
+	}
+	m.recheckHears.WithLabelValues().Set(oneIf(yes))
+}
+
+// CalledCheck counts one check of an open answer because of a call, by result.
+func (m *Metrics) CalledCheck(result string) {
+	if m == nil {
+		return
+	}
+	m.calledChecks.WithLabelValues(result).Inc()
+}
+
+// RecheckCertificateExpiry records when the certificate expires that such calls are taken with.
+func (m *Metrics) RecheckCertificateExpiry(at time.Time) {
+	if m == nil {
+		return
+	}
+	m.recheckExpiry.WithLabelValues().Set(float64(at.Unix()))
 }

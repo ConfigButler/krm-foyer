@@ -32,19 +32,17 @@ type answer struct {
 	at time.Time
 }
 
-// newAnswers returns answers that are reused for ttl. Nil now means time.Now.
+// newAnswers returns answers that are reused for ttl.
 func newAnswers(ttl time.Duration, now func() time.Time, m *metrics.Metrics) *answers {
-	if now == nil {
-		now = time.Now
-	}
 	return &answers{ttl: ttl, now: now, metrics: m, entries: map[string]*answer{}}
 }
 
 // get answers question: with a recent answer to it, or with what ask, given timeout,
 // returns: nil for yes, or why not. Question must hold everything the answer depends on,
 // the API server and the user among it. It returns when ctx ends, whether or not there is
-// an answer; asking goes on for the others who wait for it.
-func (a *answers) get(ctx context.Context, question string, timeout time.Duration, ask func(context.Context) error) error {
+// an answer; asking goes on for the others who wait for it. An answer that was asked for at since
+// or before is not used, also if it is still being waited for.
+func (a *answers) get(ctx context.Context, question string, since time.Time, timeout time.Duration, ask func(context.Context) error) error {
 	a.mu.Lock()
 	now := a.now()
 	if now.Sub(a.swept) > a.ttl {
@@ -56,7 +54,7 @@ func (a *answers) get(ctx context.Context, question string, timeout time.Duratio
 		a.swept = now
 	}
 	e, reused := a.entries[question]
-	if reused && e.isDone() && now.Sub(e.at) >= a.ttl {
+	if reused && (e.isDone() && now.Sub(e.at) >= a.ttl || !e.at.After(since)) {
 		reused = false
 	}
 	if !reused {

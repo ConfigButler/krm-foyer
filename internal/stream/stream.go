@@ -127,7 +127,17 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if served {
 		targets = []string{scope.Target}
 	}
-	u := &upstream{streams: s, cluster: cluster, userAgent: r.UserAgent()}
+	// The stream's own, so that what stands for it in open is asked about, and nothing else. A call
+	// that comes before the gateway knows of the stream needs no check of it: the watch, or the
+	// question about a shared one, is still to come.
+	rechecks, sharing := new(gateway.Rechecks), scopeErr == nil && s.shared.serves(scope)
+	calls := recheck.OpenOptions{Wake: func(time.Time) { rechecks.Request(nil) }}
+	if sharing {
+		calls = s.shared.calls(rechecks)
+	}
+	open := s.recheck.Opened(cluster, a.Credential, calls)
+	defer open.Close()
+	u := &upstream{streams: s, cluster: cluster, userAgent: r.UserAgent(), open: open}
 	opts := gateway.Options{
 		// The gate has found the user; the gateway only carries the credential back
 		// to Clients.
@@ -155,8 +165,11 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.recheck.Interval() > 0 { // the gateway panics on a WhileOpen that never runs
 		opts.WhileOpen = u
 	}
+	if s.recheck.TakesCalls() {
+		opts.Rechecks = rechecks
+	}
 	// A scope the gateway refuses goes the user's way, and is refused there.
-	if scopeErr == nil && s.shared.serves(scope) {
+	if sharing {
 		sh := s.shared
 		// The user is found again, as Kubernetes knows them, for the reviews.
 		opts.Principal = func(r *http.Request) (gateway.Principal, error) { return u.principal(r.Context(), a.Credential) }
@@ -165,7 +178,11 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is served from it, at each new snapshot, and every recheck interval. That is all
 		// of it: WhileOpen asks with a credential, which this principal is not.
 		opts.Authorizer, opts.WhileOpen = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-			return signedOut(ctx, a.Credential, sh.authorize.Authorize(ctx, p, scope))
+			err := sh.authorize.Authorize(ctx, p, scope)
+			if ctx.Err() == nil {
+				open.Checked(resultOf(err))
+			}
+			return signedOut(ctx, a.Credential, err)
 		}), nil
 		opts.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return sh.backend, nil }
 		// Only the shared resources, never any resource: the shared identity may watch
@@ -228,17 +245,18 @@ type upstream struct {
 	// cluster is where the API server is.
 	cluster   kubeapi.Cluster
 	userAgent string
+	// open is the stream, for the questions about it while it is open.
+	open *recheck.Open
 }
 
 // Authorize asks the API server whether the user behind p may still list or watch scope.
 // It is krm-stream's WhileOpen, asked every recheck interval. Not when a stream opens or at
 // a new snapshot: those open a watch as the user, which the API server decides itself.
 func (u *upstream) Authorize(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-	cred, ok := p.(gate.Credential)
-	if !ok {
+	if _, ok := p.(gate.Credential); !ok {
 		return gateway.Unauthenticated("not signed in")
 	}
-	err := u.streams.recheck.Ask(ctx, u.cluster, cred, questionOf(scope))
+	err := u.open.Ask(ctx, questionOf(scope))
 	switch {
 	case err == nil:
 		return nil

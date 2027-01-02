@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ConfigButler/krm-stream/gateway"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/ConfigButler/krm-foyer/internal/gate"
 	"github.com/ConfigButler/krm-foyer/internal/metrics"
+	"github.com/ConfigButler/krm-foyer/internal/recheck"
 	upstreamerr "github.com/ConfigButler/krm-foyer/internal/upstream"
 )
 
@@ -145,7 +147,12 @@ type shared struct {
 	// confined holds the namespaces a namespaced resource is shared in; a resource
 	// without an entry is shared in every namespace.
 	confined  map[gateway.GroupResource][]string
-	authorize gateway.Authorizer
+	authorize *kube.CachedAuthorizer
+	// called is how many checks there may be because of calls.
+	called flowcontrol.RateLimiter
+
+	forgetting sync.Mutex
+	forgot     time.Time // when authorize last forgot everything
 }
 
 func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
@@ -228,7 +235,7 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 	}
 	m := s.gate.Metrics()
 	observe := observer{m, metrics.IdentityShared}
-	return &shared{
+	sh := &shared{
 		// The backend inside is observed, not the shared one: what is counted is the watches
 		// at the API server. krm-stream sends the browser a terminal INTERNAL when this
 		// identity itself is refused, without the text, which would name it.
@@ -243,7 +250,10 @@ func newShared(cfg SharedConfig, s *Streams) (*shared, error) {
 			TTL:        s.recheck.DecisionTTL(),
 			OnDecision: func(d kube.Decision) { countDecision(m, d) },
 		}),
-	}, nil
+		called: flowcontrol.NewTokenBucketRateLimiter(qps/4, max(1, int(qps/2))),
+	}
+	s.recheck.AlsoForget(sh.forget)
+	return sh, nil
 }
 
 // sharedTransport charges every request by the shared identity to one budget:
@@ -262,6 +272,42 @@ func (t sharedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	return t.next.RoundTrip(r)
+}
+
+// forget has no answer stand in any more that was asked for at since or before.
+func (sh *shared) forget(since time.Time) {
+	sh.forgetting.Lock()
+	defer sh.forgetting.Unlock()
+	if !sh.forgot.After(since) {
+		sh.forgot = time.Now()
+		sh.authorize.Invalidate()
+	}
+}
+
+// calls is how a shared stream is checked because of a call (docs/live-access.md). Each check is
+// two requests of the one identity that asks about everybody, and a question that has to wait too
+// long for its turn ends the stream it is about. So these checks take half of the turns at most.
+func (sh *shared) calls(rechecks *gateway.Rechecks) recheck.OpenOptions {
+	return recheck.OpenOptions{
+		Wake: func(since time.Time) {
+			sh.forget(since)
+			rechecks.Request(nil)
+		},
+		May: sh.called.TryAccept,
+	}
+}
+
+// resultOf is what a check of a shared stream's user came to, for the metrics.
+func resultOf(err error) string {
+	var se *gateway.StreamError
+	switch {
+	case err == nil:
+		return metrics.ResultAllowed
+	case errors.As(err, &se) && (se.Code == gateway.CodeForbidden || se.Code == gateway.CodeUnauthenticated):
+		return metrics.ResultDenied
+	default:
+		return metrics.ResultError
+	}
 }
 
 // serves reports whether streams of scope share a watch. A namespaced resource's do
@@ -348,7 +394,7 @@ func (u *upstream) principal(ctx context.Context, cred gate.Credential) (gateway
 
 // selfSubjectReview asks the API server, with the user's own token and nothing else,
 // who that token belongs to. It is the one place krm-foyer asks: for a shared
-// stream's reviews, and for /auth/whoami. The call is bounded by subjectTimeout, and
+// stream's reviews, for /auth/whoami, and for whom a call is about. The call is bounded by subjectTimeout, and
 // a redirect is refused, not followed.
 func (u *upstream) selfSubjectReview(ctx context.Context, cred gate.Credential) (authenticationv1.UserInfo, error) {
 	cfg := u.userConfig(cred)
