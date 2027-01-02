@@ -296,8 +296,18 @@ bugs are here, where they are cheap to find:
   that never saw the session, signing out here works then too, and the page tells whoever has the cookie
   nothing else. The [helper's tests](../internal/pages/foyer.test.js) sign somebody else in under an open
   page: nothing that the page asks for is done as that person, except signing out of this browser.
-  The [examples' tests](../examples/examples.test.js) do so while a live view opens again, in every
-  order that matters: only an answer to the page's own person is used, and no other stays open.
+  They do so while a live view opens again too, in every order that matters: only an answer to the page's own person is used, and no other stays open.
+  The [examples' test](../examples/examples.test.js) does so while the sign-out dialog counts.
+- **The CSRF proof and other origins.** The helper's `change` takes a URL from the page. Its tests give it other
+  sites in every spelling that a browser resolves to one (backslashes, tabs, `//`, a user name that looks like the
+  host, another port or scheme, a `<base>`), a `Request`, and an object that names another URL the second time. Each is an error, with nothing sent.
+  In Chromium (labels `foyer` and `browser`) a redirect on the origin leads to another site that allows everything: a plain `fetch` takes the proof there, and `change` does not.
+- **A page's change to its own backend** (labels `foyer` and `browser`), in Chromium, behind the nginx, Traefik and
+  Envoy Gateway recipes: it goes through with the helper's proof, also after alice signed in again in another tab. It is never done
+  as bob. A backend that answers in krm-foyer's words is asked once, and the page does not take it for krm-foyer.
+- **The helper's types** are compared with the helper by the TypeScript compiler, both ways: exports, parameters,
+  options, outcomes and what comes back. A page in TypeScript compiles under `strict` with the `tsconfig.json` that
+  [the document](frontend.md#the-helper-in-typescript) gives. A Go test compares the session's fields with what krm-foyer answers.
 - **Return paths** are fuzzed against a model of how a browser resolves a `Location`
   (the WHATWG URL standard's leniencies: backslashes, stripped tabs, any number of
   leading slashes), not against the check itself: whatever is accepted stays on the

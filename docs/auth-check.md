@@ -124,6 +124,10 @@ What the deployment must get right, because krm-foyer cannot check it:
   `authResponseHeaders`, and Envoy Gateway for `headersToBackend`; the nginx recipe below
   overwrites it. The e2e suite sends a forged one through Traefik and Envoy Gateway and checks
   the backend never sees it.
+- **The ingress passes `Krm-Foyer-Interruption` of a refusal on to the browser, and removes the backend's own.** The page's script reads in
+  it that krm-foyer refused, and that the backend was not asked. The [helper](integration.md#your-own-backend) then sends a change with a new
+  proof, if the same user has signed in again. A backend that sends this header could get a change twice. Every
+  recipe below does both, and the e2e suite checks it in Chromium through Traefik, nginx and Envoy Gateway.
 - **Only the ingress reaches the backend,** on a route that always asks the check, so
   that nothing can send it a header the check did not write. A NetworkPolicy admitting only
   the ingress to the backend's port is the way to enforce that.
@@ -323,6 +327,9 @@ function returnTo(r) {
 
 export default { returnTo };
 ```
+
+An `add_header` in a `location` turns off every `add_header` of the `server` block around it. If you
+have some there, such as `Strict-Transport-Security`, repeat them in these locations.
 
 `$request_uri` is the raw request target, so the page comes back exactly as the
 browser asked for it, its own encoding included. Put in the query as it is, it would not: the page's `&` starts a

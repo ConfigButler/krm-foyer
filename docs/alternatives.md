@@ -88,7 +88,7 @@ applications. That is a negative search result, not a proof.
 
 ## Instead of the browser helper
 
-The helper at `/_foyer/foyer.js` is about 120 lines of dependency-free JavaScript
+The helper at `/_foyer/foyer.js` is about 200 lines of dependency-free JavaScript, without its comments
 ([source](../internal/pages/assets/foyer.js), [docs](frontend.md#getting-started-quickly)).
 It reads the session, sends the browser to sign in and out, puts the CSRF header on every
 change, and turns each answer into an outcome. A library could do some of that, so we
